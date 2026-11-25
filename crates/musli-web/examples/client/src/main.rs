@@ -3,7 +3,7 @@
 //! Run with:
 //!
 //! ```sh
-//! trunk serve
+//! trug serve
 //! ```
 //!
 //! [`yew`]: https://yew.rs

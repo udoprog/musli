@@ -128,7 +128,7 @@
 //! You can run the client like this:
 //!
 //! ```sh
-//! cd examples/client && trunk serve
+//! cd examples/client && trug serve
 //! ```
 //!
 //! You can run the server like this:
