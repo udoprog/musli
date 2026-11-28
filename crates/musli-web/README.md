@@ -113,11 +113,17 @@ and does not enable `format-json`. The `formats` feature enables every
 `format-*` feature at once.
 
 [Channel support]: https://docs.rs/musli-web/latest/musli_web/web/struct.Handle.html#method.channel
+[`Format::Descriptive`]: https://docs.rs/musli-web/latest/musli_web/api/enum.Format.html#variant.Descriptive
+[`Format::Json`]: https://docs.rs/musli-web/latest/musli_web/api/enum.Format.html#variant.Json
+[`Format::Packed`]: https://docs.rs/musli-web/latest/musli_web/api/enum.Format.html#variant.Packed
+[`Format::Storage`]: https://docs.rs/musli-web/latest/musli_web/api/enum.Format.html#variant.Storage
+[`Format::Wire`]: https://docs.rs/musli-web/latest/musli_web/api/enum.Format.html#variant.Wire
 [negotiable body format]: https://docs.rs/musli-web/latest/musli_web/api/index.html#wire-format
 [selectable socket mode]: https://docs.rs/musli-web/latest/musli_web/api/index.html#the-text-envelope
 [explicitly versioned]: https://docs.rs/musli-web/latest/musli_web/api/index.html#the-protocol-version
 [application version]: https://docs.rs/musli-web/latest/musli_web/api/index.html#application-versions
 [Typed request errors]: https://docs.rs/musli-web/latest/musli_web/ws/index.html#errors
+[`VERSION`]: https://docs.rs/musli-web/latest/musli_web/api/constant.VERSION.html
 
 <br>
 
@@ -141,12 +147,18 @@ cd examples/server && cargo run
 ```
 
 [`api`]: <https://github.com/udoprog/musli/tree/main/crates/musli-web/examples/api/>
+[`axum08`]: https://docs.rs/musli-web/latest/musli_web/axum08/index.html
 [`axum`]: <https://docs.rs/axum>
 [`client`]: <https://github.com/udoprog/musli/tree/main/crates/musli-web/examples/client/>
-[`Json`]: <https://docs.rs/musli-web/latest/musli-web/Json.struct.html>
+[`Json`]: https://docs.rs/musli-web/latest/musli_web/struct.Json.html
 [`server`]: <https://github.com/udoprog/musli/tree/main/crates/musli-web/examples/server/>
 [`tokio-tungstenite`]: <https://docs.rs/tokio-tungstenite>
+[`tungstenite029`]: https://docs.rs/musli-web/latest/musli_web/tungstenite029/index.html
+[`tungstenite030`]: https://docs.rs/musli-web/latest/musli_web/tungstenite030/index.html
 [`web-sys`]: <https://docs.rs/web-sys>
-[`ws::Server`]: <https://docs.rs/musli-web/latest/musli_web/ws/struct.Server.html>
+[`web03`]: https://docs.rs/musli-web/latest/musli_web/web03/index.html
+[`ws::Server`]: https://docs.rs/musli-web/latest/musli_web/ws/struct.Server.html
+[`yew022`]: https://docs.rs/musli-web/latest/musli_web/yew022/index.html
+[`yew023`]: https://docs.rs/musli-web/latest/musli_web/yew023/index.html
 [`yew`]: <https://yew.rs>
 [Müsli]: <https://github.com/udoprog/musli>

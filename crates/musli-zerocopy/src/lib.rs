@@ -510,28 +510,23 @@
 //!
 //! <br>
 //!
-//! [`aligned_buf(bytes, align)`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/trait.Size.html
+//! [`aligned_buf(bytes, align)`]: crate::pointer::Size
 //! [`benchmarks`]: https://udoprog.github.io/musli/benchmarks/
-//! [`ByteOrder`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/trait.ByteOrder.html
-//! [`hashbrown` crate]: https://docs.rs/phf
+//! [`ByteOrder`]: crate::endian::ByteOrder
+//! [`hashbrown` crate]: https://docs.rs/hashbrown
 //! [`max_align_t`]: https://en.cppreference.com/w/cpp/types/max_align_t.html
-//! [`OwnedBuf::with_size`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/buf/struct.OwnedBuf.html#method.with_size
-//! [`OwnedBuf`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/buf/struct.OwnedBuf.html
-//! [`OwnedBuf`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.OwnedBuf.html
 //! [`phf` crate]: https://docs.rs/phf
-//! [`phf`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/phf/index.html
-//! [`Ref`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
-//! [`Ref<str>`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
-//! [`Ref<T, E, O>`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
-//! [`requested()`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.OwnedBuf.html#method.requested
-//! [`Size`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/trait.Size.html
-//! [`SliceMut`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.SliceMut.html
-//! [`swiss`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/swiss/index.html
-//! [`trie`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/trie/index.html
-//! [`with_byte_order::<E>()`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/buf/struct.OwnedBuf.html#method.with_byte_order
-//! [`ZeroCopy`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/trait.ZeroCopy.html
-//! [derive]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/derive.ZeroCopy.html
-//! [ref-u32]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
+//! [`Ref`]: crate::pointer::Ref
+//! [`Ref<\[T\]>`]: crate::pointer::Ref
+//! [`Ref<str>`]: crate::pointer::Ref
+//! [`Ref<T, E, O>`]: crate::pointer::Ref
+//! [`requested()`]: OwnedBuf::requested
+//! [`Size`]: crate::pointer::Size
+//! [`SliceMut`]: crate::buf::SliceMut
+//! [`with_byte_order::<E>()`]: OwnedBuf::with_byte_order
+//! [`ZeroCopy`]: trait@crate::ZeroCopy
+//! [derive]: derive@crate::ZeroCopy
+//! [ref-u32]: crate::pointer::Ref
 
 #![no_std]
 #![allow(clippy::module_inception)]

@@ -22,8 +22,8 @@
 //! package = "musli-core", .. }`, the derives have to be told the new name with
 //! `#[musli(crate = musli_core01)]`.
 //!
-//! [`Decode`]: https://docs.rs/musli-core/latest/musli_core/derive.Decode.html
-//! [`Encode`]: https://docs.rs/musli-core/latest/musli_core/derive.Encode.html
+//! [`Decode`]: derive@crate::Decode
+//! [`Encode`]: derive@crate::Encode
 //! [Müsli]: https://docs.rs/musli
 
 #![deny(missing_docs)]

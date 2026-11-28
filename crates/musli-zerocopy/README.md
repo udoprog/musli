@@ -460,23 +460,24 @@ buf.store(&Custom { reference, slice, unsize })?;
 
 [`aligned_buf(bytes, align)`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/trait.Size.html
 [`benchmarks`]: https://udoprog.github.io/musli/benchmarks/
-[`ByteOrder`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/trait.ByteOrder.html
-[`hashbrown` crate]: https://docs.rs/phf
+[`ByteOrder`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/endian/trait.ByteOrder.html
+[`hashbrown` crate]: https://docs.rs/hashbrown
 [`max_align_t`]: https://en.cppreference.com/w/cpp/types/max_align_t.html
-[`OwnedBuf::with_size`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/buf/struct.OwnedBuf.html#method.with_size
-[`OwnedBuf`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/buf/struct.OwnedBuf.html
-[`OwnedBuf`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.OwnedBuf.html
 [`phf` crate]: https://docs.rs/phf
-[`phf`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/phf/index.html
 [`Ref`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
+[`Ref<\[T\]>`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
 [`Ref<str>`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
 [`Ref<T, E, O>`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
 [`requested()`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.OwnedBuf.html#method.requested
 [`Size`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/trait.Size.html
-[`SliceMut`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.SliceMut.html
-[`swiss`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/swiss/index.html
-[`trie`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/trie/index.html
-[`with_byte_order::<E>()`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/buf/struct.OwnedBuf.html#method.with_byte_order
+[`SliceMut`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/buf/struct.SliceMut.html
+[`with_byte_order::<E>()`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.OwnedBuf.html#method.with_byte_order
 [`ZeroCopy`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/trait.ZeroCopy.html
 [derive]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/derive.ZeroCopy.html
 [ref-u32]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/struct.Ref.html
+
+[`OwnedBuf`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.OwnedBuf.html
+[`phf`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/phf/index.html
+[`swiss`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/swiss/index.html
+[`trie`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/trie/index.html
+[`OwnedBuf::with_size`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/struct.OwnedBuf.html#method.with_size

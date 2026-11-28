@@ -233,10 +233,10 @@ recursive type, needs a context with a raised limit through
 [`DefaultContext::without_nesting_limit`]. Custom [`Context`]
 implementations can limit nesting through [`Context::enter_nesting`].
 
-[`DefaultContext::with_nesting_limit`]: <https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_nesting_limit>
-[`DefaultContext::without_nesting_limit`]: <https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.without_nesting_limit>
-[`Context`]: <https://docs.rs/musli/latest/musli/trait.Context.html>
-[`Context::enter_nesting`]: <https://docs.rs/musli/latest/musli/trait.Context.html#method.enter_nesting>
+[`DefaultContext::with_nesting_limit`]: https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_nesting_limit
+[`DefaultContext::without_nesting_limit`]: https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.without_nesting_limit
+[`Context`]: https://docs.rs/musli/latest/musli/trait.Context.html
+[`Context::enter_nesting`]: https://docs.rs/musli/latest/musli/trait.Context.html#method.enter_nesting
 
 <br>
 
@@ -257,10 +257,10 @@ context built that way decorates the errors it returns or captures, so the
 same works with the `*_with` functions, custom allocators and other error
 types.
 
-[`json::from_str_traced`]: <https://docs.rs/musli/latest/musli/json/fn.from_str_traced.html>
-[`Encoding::from_slice_traced`]: <https://docs.rs/musli/latest/musli/storage/struct.Encoding.html#method.from_slice_traced>
-[`DefaultContext::with_trace`]: <https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_trace>
-[`DefaultContext::with_error`]: <https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_error>
+[`json::from_str_traced`]: https://docs.rs/musli/latest/musli/json/fn.from_str_traced.html
+[`Encoding::from_slice_traced`]: https://docs.rs/musli/latest/musli/storage/struct.Encoding.html#method.from_slice_traced
+[`DefaultContext::with_trace`]: https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_trace
+[`DefaultContext::with_error`]: https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_error
 
 <br>
 
@@ -508,39 +508,39 @@ safety, extensive testing and fuzzing is performed using `miri`. See
 
 <br>
 
-[`Binary`]: <https://docs.rs/musli/latest/musli/mode/enum.Binary.html>
+[`Binary`]: https://docs.rs/musli/latest/musli/mode/enum.Binary.html
 [`bincode`]: <https://docs.rs/bincode>
-[`data_model`]: <https://docs.rs/musli/latest/musli/_help/data_model/>
+[`data_model`]: https://docs.rs/musli/latest/musli/_help/data_model/index.html
 [`decode_any`]: https://docs.rs/musli/latest/musli/trait.Decoder.html#method.decode_any
 [`Decode`]: <https://docs.rs/musli/latest/musli/de/trait.Decode.html>
 [`Decoder`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html>
-[`derives`]: <https://docs.rs/musli/latest/musli/_help/derives/>
+[`derives`]: https://docs.rs/musli/latest/musli/_help/derives/index.html
 [`Encode`]: <https://docs.rs/musli/latest/musli/en/trait.Encode.html>
 [`Encoder`]: <https://docs.rs/musli/latest/musli/trait.Encoder.html>
 [`csv`]: <https://docs.rs/csv>
-[`musli::csv`]: <https://docs.rs/musli/latest/musli/csv/>
-[`musli::descriptive`]: <https://docs.rs/musli/latest/musli/descriptive/>
-[`musli::json`]: <https://docs.rs/musli/latest/musli/json/>
-[`musli::sqlite_jsonb`]: <https://docs.rs/musli/latest/musli/sqlite_jsonb/>
-[`musli::packed`]: <https://docs.rs/musli/latest/musli/packed/>
-[`musli::serde`]: <https://docs.rs/musli/latest/musli/serde/>
-[`musli::storage`]: <https://docs.rs/musli/latest/musli/storage/>
-[`musli::value`]: <https://docs.rs/musli/latest/musli/value/>
-[`musli::wire`]: <https://docs.rs/musli/latest/musli/wire/>
 [`protobuf`]: <https://developers.google.com/protocol-buffers>
 [`serde`]: <https://serde.rs>
 [`simdutf8`]: <https://docs.rs/simdutf8>
-[`Slice` allocator]: <https://docs.rs/musli/latest/musli/alloc/struct.Slice.html>
+[`musli::csv`]: https://docs.rs/musli/latest/musli/csv/index.html
+[`musli::descriptive`]: https://docs.rs/musli/latest/musli/descriptive/index.html
+[`musli::json`]: https://docs.rs/musli/latest/musli/json/index.html
+[`musli::sqlite_jsonb`]: https://docs.rs/musli/latest/musli/sqlite_jsonb/index.html
+[`musli::packed`]: https://docs.rs/musli/latest/musli/packed/index.html
+[`musli::serde`]: https://docs.rs/musli/latest/musli/serde/index.html
+[`musli::storage`]: https://docs.rs/musli/latest/musli/storage/index.html
+[`musli::value`]: https://docs.rs/musli/latest/musli/value/index.html
+[`musli::wire`]: https://docs.rs/musli/latest/musli/wire/index.html
+[`Slice` allocator]: https://docs.rs/musli/latest/musli/alloc/struct.Slice.html
 [`tests`]: <https://github.com/udoprog/musli/tree/main/tests>
-[`Text`]: <https://docs.rs/musli/latest/musli/mode/enum.Text.html>
+[`Text`]: https://docs.rs/musli/latest/musli/mode/enum.Text.html
 [`Visitor::visit_unknown`]: https://docs.rs/musli/latest/musli/de/trait.Visitor.html#method.visit_unknown
 [benchmarks]: <https://udoprog.github.io/musli/benchmarks/>
 [bit packing]: <https://github.com/udoprog/musli/blob/main/crates/musli/src/descriptive/tag.rs>
 [completely uses visitors]: https://docs.rs/serde/latest/serde/trait.Deserializer.html#tymethod.deserialize_u32
-[default context]: <https://docs.rs/musli/latest/musli/context/new_in.html>
+[default context]: https://docs.rs/musli/latest/musli/context/fn.new_in.html
 [detailed tracing]: <https://udoprog.github.io/rust/2023-05-22/abductive-diagnostics-for-musli.html>
-[musli-name-type]: <https://docs.rs/musli/latest/musli/_help/derives/#muslinametype--type>
+[musli-name-type]: https://docs.rs/musli/latest/musli/_help/derives/index.html#muslinametype--type
 [no-std and no-alloc]: <https://github.com/udoprog/musli/blob/main/no-std/examples/>
-[scoped allocations]: <https://docs.rs/musli/latest/musli/trait.Context.html#tymethod.alloc>
+[scoped allocations]: https://docs.rs/musli/latest/musli/trait.Context.html#tymethod.alloc
 [size comparisons]: <https://udoprog.github.io/musli/benchmarks/#size-comparisons>
 [zerocopy]: <https://docs.rs/musli-zerocopy>

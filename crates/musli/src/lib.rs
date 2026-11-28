@@ -235,10 +235,10 @@
 //! [`DefaultContext::without_nesting_limit`]. Custom [`Context`]
 //! implementations can limit nesting through [`Context::enter_nesting`].
 //!
-//! [`DefaultContext::with_nesting_limit`]: <https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_nesting_limit>
-//! [`DefaultContext::without_nesting_limit`]: <https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.without_nesting_limit>
-//! [`Context`]: <https://docs.rs/musli/latest/musli/trait.Context.html>
-//! [`Context::enter_nesting`]: <https://docs.rs/musli/latest/musli/trait.Context.html#method.enter_nesting>
+//! [`DefaultContext::with_nesting_limit`]: crate::context::DefaultContext::with_nesting_limit
+//! [`DefaultContext::without_nesting_limit`]: crate::context::DefaultContext::without_nesting_limit
+//! [`Context`]: crate::Context
+//! [`Context::enter_nesting`]: crate::Context::enter_nesting
 //!
 //! <br>
 //!
@@ -259,10 +259,10 @@
 //! same works with the `*_with` functions, custom allocators and other error
 //! types.
 //!
-//! [`json::from_str_traced`]: <https://docs.rs/musli/latest/musli/json/fn.from_str_traced.html>
-//! [`Encoding::from_slice_traced`]: <https://docs.rs/musli/latest/musli/storage/struct.Encoding.html#method.from_slice_traced>
-//! [`DefaultContext::with_trace`]: <https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_trace>
-//! [`DefaultContext::with_error`]: <https://docs.rs/musli/latest/musli/context/struct.DefaultContext.html#method.with_error>
+//! [`json::from_str_traced`]: crate::json::from_str_traced
+//! [`Encoding::from_slice_traced`]: method@crate::storage::Encoding::from_slice_traced
+//! [`DefaultContext::with_trace`]: crate::context::DefaultContext::with_trace
+//! [`DefaultContext::with_error`]: crate::context::DefaultContext::with_error
 //!
 //! <br>
 //!
@@ -520,40 +520,40 @@
 //!
 //! <br>
 //!
-//! [`Binary`]: <https://docs.rs/musli/latest/musli/mode/enum.Binary.html>
+//! [`Binary`]: crate::mode::Binary
 //! [`bincode`]: <https://docs.rs/bincode>
-//! [`data_model`]: <https://docs.rs/musli/latest/musli/_help/data_model/>
+//! [`data_model`]: crate::_help::data_model
 //! [`decode_any`]: https://docs.rs/musli/latest/musli/trait.Decoder.html#method.decode_any
 //! [`Decode`]: <https://docs.rs/musli/latest/musli/de/trait.Decode.html>
 //! [`Decoder`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html>
-//! [`derives`]: <https://docs.rs/musli/latest/musli/_help/derives/>
+//! [`derives`]: crate::_help::derives
 //! [`Encode`]: <https://docs.rs/musli/latest/musli/en/trait.Encode.html>
 //! [`Encoder`]: <https://docs.rs/musli/latest/musli/trait.Encoder.html>
 //! [`csv`]: <https://docs.rs/csv>
-//! [`musli::csv`]: <https://docs.rs/musli/latest/musli/csv/>
-//! [`musli::descriptive`]: <https://docs.rs/musli/latest/musli/descriptive/>
-//! [`musli::json`]: <https://docs.rs/musli/latest/musli/json/>
-//! [`musli::sqlite_jsonb`]: <https://docs.rs/musli/latest/musli/sqlite_jsonb/>
-//! [`musli::packed`]: <https://docs.rs/musli/latest/musli/packed/>
-//! [`musli::serde`]: <https://docs.rs/musli/latest/musli/serde/>
-//! [`musli::storage`]: <https://docs.rs/musli/latest/musli/storage/>
-//! [`musli::value`]: <https://docs.rs/musli/latest/musli/value/>
-//! [`musli::wire`]: <https://docs.rs/musli/latest/musli/wire/>
 //! [`protobuf`]: <https://developers.google.com/protocol-buffers>
 //! [`serde`]: <https://serde.rs>
 //! [`simdutf8`]: <https://docs.rs/simdutf8>
-//! [`Slice` allocator]: <https://docs.rs/musli/latest/musli/alloc/struct.Slice.html>
+//! [`musli::csv`]: crate::csv
+//! [`musli::descriptive`]: crate::descriptive
+//! [`musli::json`]: crate::json
+//! [`musli::sqlite_jsonb`]: crate::sqlite_jsonb
+//! [`musli::packed`]: crate::packed
+//! [`musli::serde`]: crate::serde
+//! [`musli::storage`]: crate::storage
+//! [`musli::value`]: crate::value
+//! [`musli::wire`]: crate::wire
+//! [`Slice` allocator]: crate::alloc::Slice
 //! [`tests`]: <https://github.com/udoprog/musli/tree/main/tests>
-//! [`Text`]: <https://docs.rs/musli/latest/musli/mode/enum.Text.html>
+//! [`Text`]: crate::mode::Text
 //! [`Visitor::visit_unknown`]: https://docs.rs/musli/latest/musli/de/trait.Visitor.html#method.visit_unknown
 //! [benchmarks]: <https://udoprog.github.io/musli/benchmarks/>
 //! [bit packing]: <https://github.com/udoprog/musli/blob/main/crates/musli/src/descriptive/tag.rs>
 //! [completely uses visitors]: https://docs.rs/serde/latest/serde/trait.Deserializer.html#tymethod.deserialize_u32
-//! [default context]: <https://docs.rs/musli/latest/musli/context/new_in.html>
+//! [default context]: crate::context::new_in
 //! [detailed tracing]: <https://udoprog.github.io/rust/2023-05-22/abductive-diagnostics-for-musli.html>
-//! [musli-name-type]: <https://docs.rs/musli/latest/musli/_help/derives/#muslinametype--type>
+//! [musli-name-type]: crate::_help::derives#muslinametype--type
 //! [no-std and no-alloc]: <https://github.com/udoprog/musli/blob/main/no-std/examples/>
-//! [scoped allocations]: <https://docs.rs/musli/latest/musli/trait.Context.html#tymethod.alloc>
+//! [scoped allocations]: crate::Context::alloc
 //! [size comparisons]: <https://udoprog.github.io/musli/benchmarks/#size-comparisons>
 //! [zerocopy]: <https://docs.rs/musli-zerocopy>
 

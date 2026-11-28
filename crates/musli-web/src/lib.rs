@@ -109,12 +109,18 @@
 //! and does not enable `format-json`. The `formats` feature enables every
 //! `format-*` feature at once.
 //!
-//! [Channel support]: https://docs.rs/musli-web/latest/musli_web/web/struct.Handle.html#method.channel
-//! [negotiable body format]: https://docs.rs/musli-web/latest/musli_web/api/index.html#wire-format
-//! [selectable socket mode]: https://docs.rs/musli-web/latest/musli_web/api/index.html#the-text-envelope
-//! [explicitly versioned]: https://docs.rs/musli-web/latest/musli_web/api/index.html#the-protocol-version
-//! [application version]: https://docs.rs/musli-web/latest/musli_web/api/index.html#application-versions
-//! [Typed request errors]: https://docs.rs/musli-web/latest/musli_web/ws/index.html#errors
+//! [Channel support]: crate::web::Handle::channel
+//! [`Format::Descriptive`]: crate::api::Format::Descriptive
+//! [`Format::Json`]: crate::api::Format::Json
+//! [`Format::Packed`]: crate::api::Format::Packed
+//! [`Format::Storage`]: crate::api::Format::Storage
+//! [`Format::Wire`]: crate::api::Format::Wire
+//! [negotiable body format]: crate::api#wire-format
+//! [selectable socket mode]: crate::api#the-text-envelope
+//! [explicitly versioned]: crate::api#the-protocol-version
+//! [application version]: crate::api#application-versions
+//! [Typed request errors]: crate::ws#errors
+//! [`VERSION`]: crate::api::VERSION
 //!
 //! <br>
 //!
@@ -140,11 +146,9 @@
 //! [`api`]: <https://github.com/udoprog/musli/tree/main/crates/musli-web/examples/api/>
 //! [`axum`]: <https://docs.rs/axum>
 //! [`client`]: <https://github.com/udoprog/musli/tree/main/crates/musli-web/examples/client/>
-//! [`Json`]: <https://docs.rs/musli-web/latest/musli-web/Json.struct.html>
 //! [`server`]: <https://github.com/udoprog/musli/tree/main/crates/musli-web/examples/server/>
 //! [`tokio-tungstenite`]: <https://docs.rs/tokio-tungstenite>
 //! [`web-sys`]: <https://docs.rs/web-sys>
-//! [`ws::Server`]: <https://docs.rs/musli-web/latest/musli_web/ws/struct.Server.html>
 //! [`yew`]: <https://yew.rs>
 //! [Müsli]: <https://github.com/udoprog/musli>
 
