@@ -2139,7 +2139,7 @@ where
         };
 
         let jitter = probe.interval / 5;
-        let delay = probe.interval - jitter + H::random(jitter.saturating_mul(2));
+        let delay = (probe.interval - jitter).saturating_add(H::random(jitter.saturating_mul(2)));
         let shared = self.handle.shared.clone();
 
         tracing::debug!(delay, "Scheduling probe");
