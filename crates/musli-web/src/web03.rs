@@ -71,7 +71,9 @@ use alloc::string::String;
 use wasm_bindgen02::JsCast;
 use wasm_bindgen02::closure::Closure;
 use web_sys03::js_sys::{ArrayBuffer, Math, Uint8Array};
-use web_sys03::{BinaryType, CloseEvent, ErrorEvent, MessageEvent, WebSocket, Window, window};
+use web_sys03::{
+    BinaryType, CloseEvent, ErrorEvent, MessageEvent, WebSocket, Window, XmlHttpRequest, window,
+};
 
 use crate::api::Mode;
 use crate::web::{
@@ -89,7 +91,7 @@ pub mod prelude {
         pub use crate::api::{ChannelId, Metadata};
         pub use crate::web::{
             Call, ChannelEvent, Connect, EmptyCallback, Error, KeyedRequests, Listener, Packet,
-            RawPacket, Refused, Request, Requests, State, StateListener,
+            Probe, RawPacket, Refused, Request, Requests, State, StateListener, Unreachable,
         };
 
         use crate::web03::Web03Impl;
@@ -191,6 +193,7 @@ impl crate::web::sealed_window::Sealed for Window {}
 impl WindowImpl for Window {
     type Timeout = Timeout;
     type OnBeforeUnload = Event;
+    type Probe = ProbeRequest;
 
     #[inline]
     fn new() -> Result<Self, Error> {
@@ -239,6 +242,58 @@ impl WindowImpl for Window {
             id: Some(id),
             closure: Some(closure),
         })
+    }
+
+    #[inline]
+    fn probe(
+        &self,
+        url: &str,
+        callback: impl Fn(Result<u16, Error>) + 'static,
+    ) -> Result<Self::Probe, Error> {
+        let request = XmlHttpRequest::new()?;
+        request.open_with_async("GET", url, true)?;
+        request.set_request_header("X-Requested-With", "XMLHttpRequest")?;
+
+        let closure = Closure::<dyn Fn()>::new({
+            let request = request.clone();
+
+            move || {
+                // NB: A request which did not complete, such as one which
+                // failed on the network or was refused by the browser, has the
+                // status 0.
+                let result = match request.status() {
+                    Ok(0) => Err(Error::message("Request did not complete")),
+                    Ok(status) => Ok(status),
+                    Err(error) => Err(Error::from(error)),
+                };
+
+                callback(result);
+            }
+        });
+
+        request.set_onloadend(Some(closure.as_ref().unchecked_ref()));
+        request.send()?;
+
+        Ok(ProbeRequest {
+            request,
+            _closure: closure,
+        })
+    }
+}
+
+/// An HTTP request sent by a probe, aborted when dropped.
+#[doc(hidden)]
+pub struct ProbeRequest {
+    request: XmlHttpRequest,
+    _closure: Closure<dyn Fn()>,
+}
+
+impl Drop for ProbeRequest {
+    fn drop(&mut self) {
+        // NB: The handler is cleared first, since aborting a request fires
+        // its `loadend` event straight away.
+        self.request.set_onloadend(None);
+        _ = self.request.abort();
     }
 }
 

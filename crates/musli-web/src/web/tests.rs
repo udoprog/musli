@@ -22,6 +22,12 @@ enum Op {
 thread_local! {
     static OPS: RefCell<Vec<Op>> = const { RefCell::new(Vec::new()) };
     static TIMERS: RefCell<Vec<Option<Rc<dyn Fn()>>>> = const { RefCell::new(Vec::new()) };
+    /// The delay of every timer which has been set, in order.
+    static DELAYS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    /// Whether random numbers are as large as they can be, rather than zero.
+    static RANDOM_MAX: Cell<bool> = const { Cell::new(false) };
+    /// Probes which have been sent and not aborted.
+    static PROBES: RefCell<Vec<Option<MockProbeSlot>>> = const { RefCell::new(Vec::new()) };
     static UNLOAD: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// The protocol of the page, or `None` if looking up the location fails.
     static PROTOCOL: RefCell<Option<&'static str>> = const { RefCell::new(Some("http:")) };
@@ -63,6 +69,44 @@ fn fire_timers() -> usize {
     timers.len()
 }
 
+/// A probe in flight, the URL it was sent to and its callback.
+type MockProbeSlot = (String, Rc<dyn Fn(Result<u16, Error>)>);
+
+/// Take the delays of every timer set so far.
+fn take_delays() -> Vec<u32> {
+    DELAYS.with(|delays| mem::take(&mut *delays.borrow_mut()))
+}
+
+/// The URLs of every probe in flight.
+fn pending_probes() -> Vec<String> {
+    PROBES.with(|probes| {
+        probes
+            .borrow()
+            .iter()
+            .flatten()
+            .map(|(url, _)| url.clone())
+            .collect()
+    })
+}
+
+/// Complete every probe in flight with `result`, returning how many there
+/// were.
+fn complete_probes(result: impl Fn() -> Result<u16, Error>) -> usize {
+    let probes = PROBES.with(|probes| {
+        probes
+            .borrow_mut()
+            .iter_mut()
+            .filter_map(Option::take)
+            .collect::<Vec<_>>()
+    });
+
+    for (_, callback) in &probes {
+        callback(result());
+    }
+
+    probes.len()
+}
+
 /// The number of timers which have been set and not cancelled.
 fn pending_timers() -> usize {
     TIMERS.with(|timers| timers.borrow().iter().filter(|t| t.is_some()).count())
@@ -81,6 +125,19 @@ enum MockImpl {}
 struct MockWindow;
 
 struct MockSocket;
+
+/// A probe which is aborted when dropped, like the web-sys one.
+struct MockProbe(usize);
+
+impl Drop for MockProbe {
+    fn drop(&mut self) {
+        PROBES.with(|probes| {
+            if let Some(slot) = probes.borrow_mut().get_mut(self.0) {
+                *slot = None;
+            }
+        });
+    }
+}
 
 /// A timer which is cancelled when dropped, like the web-sys one.
 struct MockTimeout(usize);
@@ -131,6 +188,7 @@ impl sealed_window::Sealed for MockWindow {}
 impl WindowImpl for MockWindow {
     type Timeout = MockTimeout;
     type OnBeforeUnload = ();
+    type Probe = MockProbe;
 
     fn new() -> Result<Self, Error> {
         Ok(MockWindow)
@@ -148,7 +206,13 @@ impl WindowImpl for MockWindow {
         })
     }
 
-    fn set_timeout(&self, _: u32, callback: impl Fn() + 'static) -> Result<Self::Timeout, Error> {
+    fn set_timeout(
+        &self,
+        millis: u32,
+        callback: impl Fn() + 'static,
+    ) -> Result<Self::Timeout, Error> {
+        DELAYS.with(|delays| delays.borrow_mut().push(millis));
+
         let id = TIMERS.with(|timers| {
             let mut timers = timers.borrow_mut();
             timers.push(Some(Rc::new(callback)));
@@ -162,6 +226,20 @@ impl WindowImpl for MockWindow {
         UNLOAD.with(|unload| *unload.borrow_mut() = Some(Rc::new(callback)));
         Ok(())
     }
+
+    fn probe(
+        &self,
+        url: &str,
+        callback: impl Fn(Result<u16, Error>) + 'static,
+    ) -> Result<Self::Probe, Error> {
+        let id = PROBES.with(|probes| {
+            let mut probes = probes.borrow_mut();
+            probes.push(Some((url.to_string(), Rc::new(callback))));
+            probes.len() - 1
+        });
+
+        Ok(MockProbe(id))
+    }
 }
 
 impl sealed_web::Sealed for MockImpl {}
@@ -174,8 +252,8 @@ impl WebImpl for MockImpl {
     #[allow(private_interfaces)]
     fn handles(_: &Weak<Shared<Self>>) -> Self::Handles {}
 
-    fn random(_: u32) -> u32 {
-        0
+    fn random(range: u32) -> u32 {
+        if RANDOM_MAX.with(Cell::get) { range } else { 0 }
     }
 }
 
@@ -2776,4 +2854,187 @@ fn invalid_metadata_stops_reconnecting() {
     // Opening on purpose tries again.
     service.open();
     assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
+}
+
+/// Build a service with a probe of `/health` every ten seconds, and open it.
+fn probed() -> (Service<MockImpl>, Errors) {
+    let (builder, errors) = builder(Connect::url(String::from(URL)));
+
+    let service = builder
+        .probe(Probe::location("//health").interval(Duration::from_secs(10)))
+        .build();
+
+    take_ops();
+    open_session(&service);
+    (service, errors)
+}
+
+/// The probe only runs once the connection is open, and carries on for as
+/// long as it succeeds.
+#[test]
+fn probe_runs_while_open() {
+    let (builder, errors) = builder(Connect::url(String::from(URL)));
+
+    let service = builder
+        .probe(Probe::location("//health").interval(Duration::from_secs(10)))
+        .build();
+
+    take_ops();
+    assert_eq!(pending_timers(), 0);
+
+    open_session(&service);
+    assert_eq!(take_delays(), vec![8000]);
+    assert!(pending_probes().is_empty());
+
+    for _ in 0..3 {
+        assert_eq!(fire_timers(), 1);
+        assert_eq!(pending_probes(), vec![String::from("/health")]);
+        assert_eq!(pending_timers(), 0);
+
+        assert_eq!(complete_probes(|| Ok(204)), 1);
+        assert_eq!(state(&service), State::Open);
+        assert_eq!(take_delays(), vec![8000]);
+    }
+
+    assert!(take_ops().is_empty());
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+}
+
+/// The wait between probes is the interval give or take a fifth of it.
+#[test]
+fn probe_interval_is_jittered() {
+    RANDOM_MAX.with(|r| r.set(true));
+    let (service, _) = probed();
+    assert_eq!(take_delays(), vec![12000]);
+    drop(service);
+    RANDOM_MAX.with(|r| r.set(false));
+
+    let (_service, _) = probed();
+    assert_eq!(take_delays(), vec![8000]);
+}
+
+/// A probe which is turned away reports the server as unreachable, closes
+/// the connection and stops, until the service is opened again.
+#[test]
+fn unauthorized_probe_is_unreachable() {
+    for status in [401, 403] {
+        let (service, errors) = probed();
+
+        let states = Rc::new(RefCell::new(Vec::new()));
+
+        let (_, _listener) = service.handle().on_state_change({
+            let states = states.clone();
+            move |state: State| states.borrow_mut().push(state)
+        });
+
+        assert_eq!(fire_timers(), 1);
+        assert_eq!(complete_probes(|| Ok(status)), 1);
+
+        let unreachable = State::Unreachable(Unreachable { status });
+        assert!(unreachable.is_unreachable());
+        assert_eq!(state(&service), unreachable);
+        assert_eq!(*states.borrow(), vec![unreachable]);
+        assert_eq!(take_ops(), vec![Op::Close]);
+
+        // Neither reconnecting nor probing.
+        assert_eq!(pending_timers(), 0);
+        assert!(pending_probes().is_empty());
+        assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+
+        // Opening again on purpose starts over, probe included.
+        take_delays();
+        service.open();
+        assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
+        assert_eq!(pending_timers(), 0);
+
+        open_session(&service);
+        assert_eq!(take_delays(), vec![8000]);
+        assert_eq!(fire_timers(), 1);
+        assert_eq!(pending_probes(), vec![String::from("/health")]);
+    }
+}
+
+/// Other failures are reported as errors, and the probe carries on.
+#[test]
+fn failed_probe_carries_on() {
+    let (service, errors) = probed();
+
+    assert_eq!(fire_timers(), 1);
+    assert_eq!(complete_probes(|| Ok(502)), 1);
+    assert_eq!(fire_timers(), 1);
+    assert_eq!(
+        complete_probes(|| Err(Error::message("Request did not complete"))),
+        1
+    );
+
+    assert_eq!(state(&service), State::Open);
+    assert_eq!(pending_timers(), 1);
+
+    assert_eq!(
+        *errors.borrow(),
+        vec![
+            String::from("Probe failed with status 502"),
+            String::from("Probe failed: Request did not complete"),
+        ]
+    );
+}
+
+/// The probe stops when the connection closes, whichever way it does, and a
+/// probe in flight is aborted.
+#[test]
+fn probe_stops_when_closed() {
+    // Closed on purpose, with the timer armed.
+    let (service, _) = probed();
+    assert_eq!(pending_timers(), 1);
+    service.close();
+    assert_eq!(pending_timers(), 0);
+
+    // Closed on purpose, with a probe in flight.
+    let (service, _) = probed();
+    assert_eq!(fire_timers(), 1);
+    assert_eq!(pending_probes().len(), 1);
+    service.close();
+    assert!(pending_probes().is_empty());
+    assert_eq!(pending_timers(), 0);
+
+    // Lost, which leaves only the reconnect timer.
+    let (service, _) = probed();
+    assert_eq!(fire_timers(), 1);
+    take_delays();
+    service.shared.socket_closed(1006, "").unwrap();
+    assert!(pending_probes().is_empty());
+    assert_eq!(take_delays(), vec![INITIAL_TIMEOUT]);
+    assert_eq!(pending_timers(), 1);
+
+    // Reopening starts it again.
+    assert_eq!(fire_timers(), 1);
+    take_ops();
+    take_delays();
+    open_session(&service);
+    assert_eq!(take_delays(), vec![8000]);
+}
+
+/// Dropping the service stops the probe.
+#[test]
+fn probe_stops_on_drop() {
+    let (service, _) = probed();
+    assert_eq!(pending_timers(), 1);
+    drop(service);
+    assert_eq!(pending_timers(), 0);
+
+    let (service, _) = probed();
+    assert_eq!(fire_timers(), 1);
+    drop(service);
+    assert!(pending_probes().is_empty());
+}
+
+/// A service without a probe never sends one.
+#[test]
+fn no_probe_by_default() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    take_ops();
+    open_session(&service);
+    assert_eq!(pending_timers(), 0);
+    assert!(take_delays().is_empty());
 }

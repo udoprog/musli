@@ -19,6 +19,11 @@
 //! [`State::Incompatible`]. The page is out of date and the usual response is
 //! to reload it, see [`ServiceBuilder::app_version`].
 //!
+//! Nor does it reconnect after a [probe](ServiceBuilder::probe) was turned
+//! away, which it reports as [`State::Unreachable`]. The connection works but
+//! the session with a proxy in front of the server has expired, and reloading
+//! the page is again the usual response.
+//!
 //! To tell when that is, every handle exposes a connection generation through
 //! [`Handle::generation`]. It counts how many times the connection has opened
 //! so far, so it starts at `0` and goes up by one each time the connection
@@ -149,6 +154,7 @@ use core::ops::Deref;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use core::task::{Context, Poll, Waker};
+use core::time::Duration;
 use core::{any, fmt};
 use std::collections::VecDeque;
 
@@ -268,6 +274,10 @@ where
     #[doc(hidden)]
     type OnBeforeUnload;
 
+    /// An HTTP request in flight, which is aborted when dropped.
+    #[doc(hidden)]
+    type Probe;
+
     #[doc(hidden)]
     fn new() -> Result<Self, Error>;
 
@@ -283,6 +293,19 @@ where
 
     #[doc(hidden)]
     fn onbeforeunload(&self, callback: impl Fn() + 'static) -> Result<Self::OnBeforeUnload, Error>;
+
+    /// Send an HTTP `GET` request to `url` with `X-Requested-With:
+    /// XMLHttpRequest` set, calling `callback` once with the status the
+    /// request completed with or an error if it did not complete.
+    ///
+    /// The callback is never called from within this function, and never
+    /// once the returned request has been dropped.
+    #[doc(hidden)]
+    fn probe(
+        &self,
+        url: &str,
+        callback: impl Fn(Result<u16, Error>) + 'static,
+    ) -> Result<Self::Probe, Error>;
 }
 
 pub(crate) mod sealed_web {
@@ -338,6 +361,7 @@ where
         mode: Mode::DEFAULT,
         app: 0,
         metadata: None,
+        probe: None,
         _marker: PhantomData,
     }
 }
@@ -374,6 +398,47 @@ pub enum State {
     /// The service stops reconnecting, like for [`State::Incompatible`].
     /// [`Service::open`] tries again, calling the metadata closure again.
     Refused(Refused),
+    /// The [probe](ServiceBuilder::probe) was turned away with `401
+    /// Unauthorized` or `403 Forbidden`, which usually means that the session
+    /// with a proxy in front of the server has expired.
+    ///
+    /// The WebSocket might well still work, but other HTTP requests the page
+    /// makes, such as for images, no longer do. The connection is closed and
+    /// the service stops reconnecting, like for [`State::Incompatible`]. The
+    /// usual thing to do is to ask the user to reload the page, which takes
+    /// them through the proxy's login again. [`Service::open`] tries again.
+    Unreachable(Unreachable),
+}
+
+/// A server which the [probe](ServiceBuilder::probe) could not reach, see
+/// [`State::Unreachable`].
+///
+/// # Examples
+///
+/// ```
+/// use musli_web::web::State;
+///
+/// fn describe(state: &State) -> Option<String> {
+///     let State::Unreachable(unreachable) = state else {
+///         return None;
+///     };
+///
+///     Some(format!("Session expired ({}), reload the page", unreachable.status()))
+/// }
+///
+/// assert_eq!(describe(&State::Closed), None);
+/// ```
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct Unreachable {
+    status: u16,
+}
+
+impl Unreachable {
+    /// The HTTP status the probe was answered with, `401` or `403`.
+    #[inline]
+    pub fn status(&self) -> u16 {
+        self.status
+    }
 }
 
 /// A connection refused by the server, see [`State::Refused`].
@@ -446,6 +511,20 @@ impl State {
     /// ```
     pub fn is_refused(&self) -> bool {
         matches!(self, Self::Refused(..))
+    }
+
+    /// Check if the [probe](ServiceBuilder::probe) could not reach the
+    /// server, see [`State::Unreachable`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_web::web::State;
+    ///
+    /// assert!(!State::Closed.is_unreachable());
+    /// ```
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Unreachable(..))
     }
 }
 
@@ -874,6 +953,56 @@ impl fmt::Debug for Connect {
     }
 }
 
+/// The default interval between probes, see [`Probe::interval`].
+const DEFAULT_PROBE_INTERVAL: u32 = 30_000;
+
+/// An HTTP health check of the server, see [`ServiceBuilder::probe`].
+#[derive(Debug)]
+pub struct Probe {
+    url: String,
+    interval: u32,
+}
+
+impl Probe {
+    /// Probe a path on the same host as the page.
+    ///
+    /// Like for [`Connect::location`], any number of `/` prefixes are ignored
+    /// and the path is relative to the root of the current host.
+    #[inline]
+    pub fn location(path: impl AsRef<str>) -> Self {
+        Self {
+            url: ForcePrefix(path.as_ref(), '/').to_string(),
+            interval: DEFAULT_PROBE_INTERVAL,
+        }
+    }
+
+    /// Probe the specified URL.
+    ///
+    /// Note that the request is subject to the browser's cross-origin rules.
+    /// Since it sets a custom header, a URL on another origin has to answer a
+    /// preflight request which allows it.
+    #[inline]
+    pub fn url(url: String) -> Self {
+        Self {
+            url,
+            interval: DEFAULT_PROBE_INTERVAL,
+        }
+    }
+
+    /// Set the interval between probes.
+    ///
+    /// Each wait is shortened or lengthened by up to a fifth of the interval
+    /// at random, so that many pages loaded at once do not probe in lockstep.
+    /// Intervals longer than [`u32::MAX`] milliseconds are cut down to it.
+    ///
+    /// Defaults to 30 seconds.
+    #[inline]
+    pub fn interval(mut self, interval: Duration) -> Self {
+        self.interval = u32::try_from(interval.as_millis()).unwrap_or(u32::MAX);
+        self
+    }
+}
+
 /// Generic but shared fields which do not depend on specialization over `H`.
 struct Generic {
     state_listeners: RefCell<StateListeners>,
@@ -913,6 +1042,14 @@ where
     requested_mode: Mode,
     /// The application version this client states, or zero for none.
     app: u32,
+    /// The probe to run while the connection is open.
+    probe: Option<Probe>,
+    /// Counts probes sent, so that a stale probe result can be told apart.
+    probe_serial: Cell<u32>,
+    /// The timer which sends the next probe.
+    probe_timeout: RefCell<Option<<H::Window as WindowImpl>::Timeout>>,
+    /// The probe in flight.
+    probe_request: RefCell<Option<<H::Window as WindowImpl>::Probe>>,
     handle: Handle<H>,
     pub(crate) on_error: Box<dyn Callback<Error>>,
     window: H::Window,
@@ -975,6 +1112,7 @@ where
     mode: Mode,
     app: u32,
     metadata: Option<Box<dyn Fn(&mut api::Metadata)>>,
+    probe: Option<Probe>,
     _marker: PhantomData<H>,
 }
 
@@ -996,6 +1134,7 @@ where
             mode: self.mode,
             app: self.app,
             metadata: self.metadata,
+            probe: self.probe,
             _marker: self._marker,
         }
     }
@@ -1146,6 +1285,55 @@ where
         self
     }
 
+    /// Check that the server can be reached over HTTP while the connection is
+    /// open.
+    ///
+    /// A WebSocket can stay connected well after the session with a proxy in
+    /// front of the server has expired, which leaves the page working except
+    /// for other HTTP requests it makes, such as for images. With a probe the
+    /// service sends a `GET` request to the given URL at the [interval] it
+    /// sets, for as long as the connection is open.
+    ///
+    /// The request sets `X-Requested-With: XMLHttpRequest`, which tells most
+    /// proxies to answer with `401 Unauthorized` rather than redirect to a
+    /// login page once the session has expired. A probe answered with `401` or
+    /// `403` reports [`State::Unreachable`], closes the connection and stops
+    /// both reconnecting and probing until [`Service::open`] is called.
+    ///
+    /// Any other status outside of `200..=299`, or a request which does not
+    /// complete at all, is reported through [`ServiceBuilder::on_error`] and
+    /// the probe carries on, since it is as likely to be a server which is
+    /// restarting, and the connection reports that on its own.
+    ///
+    /// The URL should be cheap to answer, and pass through the proxy in the
+    /// same way as the requests the page cares about.
+    ///
+    /// [interval]: Probe::interval
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use musli_web::web03::prelude::*;
+    ///
+    /// let service = ws::connect(ws::Connect::location("ws"))
+    ///     .probe(ws::Probe::location("health").interval(Duration::from_secs(60)))
+    ///     .build();
+    ///
+    /// let (_, listener) = service.handle().on_state_change(|state: ws::State| {
+    ///     if state.is_unreachable() {
+    ///         // Ask the user to reload the page.
+    ///     }
+    /// });
+    /// # drop(listener);
+    /// ```
+    #[inline]
+    pub fn probe(mut self, probe: Probe) -> Self {
+        self.probe = Some(probe);
+        self
+    }
+
     /// Install an event handler which will try to close the WebSocket
     /// connection on page unload.
     ///
@@ -1206,6 +1394,10 @@ where
                 mode: Cell::new(self.mode),
                 requested_mode: self.mode,
                 app: self.app,
+                probe: self.probe,
+                probe_serial: Cell::new(0),
+                probe_timeout: RefCell::new(None),
+                probe_request: RefCell::new(None),
                 handle: Handle {
                     shared: shared.clone(),
                 },
@@ -1904,6 +2096,12 @@ where
         *self.state.borrow_mut() = state.clone();
 
         if state == State::Open {
+            self.start_probe();
+        } else {
+            self.stop_probe();
+        }
+
+        if state == State::Open {
             self.negotiating.set(false);
 
             // NB: Bumped before any listener runs, so that every listener sees
@@ -1932,6 +2130,117 @@ where
                 callback.call(state.clone());
             }
         }
+    }
+
+    /// Arm the timer which sends the next probe, if there is a probe.
+    fn start_probe(&self) {
+        let Some(probe) = &self.probe else {
+            return;
+        };
+
+        let jitter = probe.interval / 5;
+        let delay = probe.interval - jitter + H::random(jitter.saturating_mul(2));
+        let shared = self.handle.shared.clone();
+
+        tracing::debug!(delay, "Scheduling probe");
+
+        let result = self.window.set_timeout(delay, move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.send_probe();
+            }
+        });
+
+        match result {
+            Ok(timeout) => {
+                drop(self.probe_timeout.borrow_mut().replace(timeout));
+            }
+            Err(error) => {
+                self.on_error.call(Error::message(format_args!(
+                    "Failed to schedule probe: {error}"
+                )));
+            }
+        }
+    }
+
+    /// Stop probing, cancelling any probe in flight.
+    fn stop_probe(&self) {
+        self.probe_serial
+            .set(self.probe_serial.get().wrapping_add(1));
+
+        // NB: Dropped outside of the borrows, since dropping them runs
+        // foreign code.
+        let timeout = self.probe_timeout.borrow_mut().take();
+        drop(timeout);
+        let request = self.probe_request.borrow_mut().take();
+        drop(request);
+    }
+
+    /// Send a probe, called when the probe timer fires.
+    fn send_probe(self: &Rc<Self>) {
+        let Some(probe) = &self.probe else {
+            return;
+        };
+
+        if !self.state.borrow().is_open() {
+            return;
+        }
+
+        let serial = self.probe_serial.get().wrapping_add(1);
+        self.probe_serial.set(serial);
+
+        let shared = Rc::downgrade(self);
+
+        tracing::debug!(url = probe.url, "Sending probe");
+
+        let result = self.window.probe(&probe.url, move |result| {
+            if let Some(shared) = shared.upgrade() {
+                shared.probe_done(serial, result);
+            }
+        });
+
+        match result {
+            Ok(request) => {
+                drop(self.probe_request.borrow_mut().replace(request));
+            }
+            Err(error) => {
+                self.on_error.call(Error::message(format_args!(
+                    "Failed to send probe: {error}"
+                )));
+                self.start_probe();
+            }
+        }
+    }
+
+    /// Handle the outcome of the probe with the given serial.
+    fn probe_done(self: &Rc<Self>, serial: u32, result: Result<u16>) {
+        if serial != self.probe_serial.get() || !self.state.borrow().is_open() {
+            return;
+        }
+
+        let request = self.probe_request.borrow_mut().take();
+        drop(request);
+
+        match result {
+            Ok(status @ (401 | 403)) => {
+                tracing::debug!(status, "Probe unauthorized");
+                self.give_up(State::Unreachable(Unreachable { status }));
+                return;
+            }
+            Ok(200..=299) => {
+                tracing::debug!("Probe succeeded");
+            }
+            Ok(status) => {
+                self.on_error.call(Error::message(format_args!(
+                    "Probe failed with status {status}"
+                )));
+            }
+            Err(error) => {
+                self.on_error
+                    .call(Error::message(format_args!("Probe failed: {error}")));
+            }
+        }
+
+        self.start_probe();
     }
 
     #[inline]
@@ -4920,7 +5229,10 @@ where
             State::Open => {
                 self.connect();
             }
-            State::Closed | State::Incompatible { .. } | State::Refused(..) => {
+            State::Closed
+            | State::Incompatible { .. }
+            | State::Refused(..)
+            | State::Unreachable(..) => {
                 // NB: Dropped outside of the borrow, since dropping a request
                 // touches the shared request table.
                 let connect = mem::take(&mut *self.connect.borrow_mut());

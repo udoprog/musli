@@ -16,7 +16,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::{WebSocket, WebSocketUpgrade};
 use axum::response::Response;
-use axum::routing::any;
+use axum::routing::{any, get};
 use musli_web::api::ChannelId;
 use musli_web::axum08;
 use musli_web::ws;
@@ -145,7 +145,10 @@ async fn main() -> Result<()> {
 
     let (sender, _) = tokio::sync::broadcast::channel::<Broadcast>(1024);
 
-    let app = Router::new().route("/ws", any(handler).with_state(sender.clone()));
+    let app = Router::new()
+        .route("/ws", any(handler).with_state(sender.clone()))
+        // Probed by the client to check that it can still reach the server.
+        .route("/api/health", get(|| async { "ok" }));
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
 
     let mut serve = pin!(axum::serve(listener, app).into_future());

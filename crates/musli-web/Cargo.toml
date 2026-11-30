@@ -90,7 +90,7 @@ optional = true
 package = "web-sys"
 version = "0.3.0"
 default-features = false
-features = ["WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "ErrorEvent", "Window", "Location"]
+features = ["WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "ErrorEvent", "Window", "Location", "EventTarget", "XmlHttpRequest", "XmlHttpRequestEventTarget"]
 optional = true
 
 [dev-dependencies]

@@ -53,6 +53,9 @@ impl Component for App {
 
     fn create(ctx: &Context<Self>) -> Self {
         let service = ws::connect(ws::Connect::location("ws"))
+            // NB: Reports `ws::State::Unreachable` if the server turns the
+            // probe away, such as when a proxy session has expired.
+            .probe(ws::Probe::location("api/health"))
             .close_before_unload()
             .on_error(ctx.link().callback(Msg::Error))
             .build();
