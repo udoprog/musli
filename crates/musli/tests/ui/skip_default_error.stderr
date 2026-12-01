@@ -42,7 +42,6 @@ note: required by a bound in `musli::__priv::is_default`
   --> $WORKSPACE/crates/musli-core/src/lib.rs
    |
    |     pub fn is_default<T>(value: &T) -> bool
-   |            ---------- required by a bound in this function
    |     where
    |         T: ::core::default::Default + ::core::cmp::PartialEq,
    |                                       ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `is_default`

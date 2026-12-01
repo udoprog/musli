@@ -47,6 +47,7 @@ fn test_byte_order() {
 #[derive(ZeroCopy, PartialEq, Debug, Clone, Copy)]
 #[zero_copy(crate)]
 #[repr(u32)]
+#[allow(dead_code)]
 enum EnumNonSwapBytes {
     A = 1,
     A_ = u32::swap_bytes(1),

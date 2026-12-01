@@ -1,4 +1,8 @@
 #![no_std]
+// facets derive macro emits `'ʄ` as a lifetime name.
+#![cfg_attr(feature = "facet", allow(confusable_idents))]
+// zerocopy's derive macro emits identifiers containing `ẕ`.
+#![cfg_attr(feature = "zerocopy", allow(uncommon_codepoints))]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;

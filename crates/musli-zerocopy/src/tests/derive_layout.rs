@@ -144,6 +144,7 @@ fn nested_struct_in_packed_accepts_valid_field() {
 #[derive(Clone, Copy, ZeroCopy)]
 #[repr(u8)]
 #[zero_copy(crate)]
+#[allow(dead_code)]
 enum Enum {
     A(u16, bool),
 }
@@ -177,6 +178,7 @@ fn nested_enum_in_packed_accepts_valid_field() {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ZeroCopy)]
 #[repr(u16)]
 #[zero_copy(crate)]
+#[allow(dead_code)]
 enum Enum16 {
     A = 0,
     B = 1,
