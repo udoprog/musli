@@ -1,5 +1,6 @@
 use alloc::vec::Vec;
 
+use crate::phf::{Entry, MapRef, SetRef};
 use crate::{OwnedBuf, phf};
 
 /// Every key stored in a perfect hash map must be found again.
@@ -138,4 +139,48 @@ fn set_lookup_is_exhaustive() {
     for key in keys {
         assert!(set.contains(&key).unwrap(), "key {key}");
     }
+}
+
+// Corrupt references with displacements but no entries.
+
+fn corrupt_map(buf: &mut OwnedBuf) -> MapRef<u32, u32> {
+    let displacements = buf.store_slice(&[Entry::new(0u32, 0u32)]).unwrap();
+    let entries = buf.store_slice::<Entry<u32, u32>>(&[]).unwrap();
+    MapRef::new(0, entries, displacements)
+}
+
+fn corrupt_set(buf: &mut OwnedBuf) -> SetRef<u32> {
+    let displacements = buf.store_slice(&[Entry::new(0u32, 0u32)]).unwrap();
+    let entries = buf.store_slice::<u32>(&[]).unwrap();
+    SetRef::new(0, entries, displacements)
+}
+
+#[test]
+fn map_ref_without_entries() {
+    let mut buf = OwnedBuf::new();
+    let map = corrupt_map(&mut buf);
+    assert!(map.get(&buf, &1u32).is_err());
+}
+
+#[test]
+fn bound_map_without_entries() {
+    let mut buf = OwnedBuf::new();
+    let map = corrupt_map(&mut buf);
+    let map = buf.bind(map).unwrap();
+    assert!(map.get(&1u32).is_err());
+}
+
+#[test]
+fn set_ref_without_entries() {
+    let mut buf = OwnedBuf::new();
+    let set = corrupt_set(&mut buf);
+    assert!(set.contains(&buf, &1u32).is_err());
+}
+
+#[test]
+fn bound_set_without_entries() {
+    let mut buf = OwnedBuf::new();
+    let set = corrupt_set(&mut buf);
+    let set = buf.bind(set).unwrap();
+    assert!(set.contains(&1u32).is_err());
 }

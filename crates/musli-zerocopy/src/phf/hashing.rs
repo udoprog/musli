@@ -37,13 +37,24 @@ where
     })
 }
 
+/// Reduce `hash` to an index within `len`, which might be zero if the data being
+/// accessed is corrupt.
+#[inline]
+fn checked_index(hash: usize, len: usize) -> Result<usize, Error> {
+    let Some(index) = hash.checked_rem(len) else {
+        return Err(Error::new(ErrorKind::IndexOutOfBounds { index: hash, len }));
+    };
+
+    Ok(index)
+}
+
 #[inline]
 pub(crate) fn get_index(
     &Hashes { g, f1, f2 }: &Hashes,
     displacements: &[Entry<u32, u32>],
     len: usize,
 ) -> Result<usize, Error> {
-    let index = g % displacements.len();
+    let index = checked_index(g, displacements.len())?;
 
     let Some(&Entry { key: d1, value: d2 }) = displacements.get(index) else {
         return Err(Error::new(ErrorKind::IndexOutOfBounds {
@@ -52,7 +63,7 @@ pub(crate) fn get_index(
         }));
     };
 
-    Ok(displace(f1, f2, d1, d2) as usize % len)
+    checked_index(displace(f1, f2, d1, d2) as usize, len)
 }
 
 #[inline]
@@ -65,7 +76,7 @@ pub(crate) fn get_custom_index<'a, D>(
 where
     D: FnOnce(usize) -> Result<Option<&'a Entry<u32, u32>>, Error>,
 {
-    let index = g % displacements_len;
+    let index = checked_index(g, displacements_len)?;
 
     let Some(&Entry { key: d1, value: d2 }) = get(index)? else {
         return Err(Error::new(ErrorKind::IndexOutOfBounds {
@@ -74,5 +85,5 @@ where
         }));
     };
 
-    Ok(displace(f1, f2, d1, d2) as usize % len)
+    checked_index(displace(f1, f2, d1, d2) as usize, len)
 }
