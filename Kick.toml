@@ -1,3 +1,5 @@
+kick = "1.0"
+
 [[version_group]]
 crates = ["musli-zerocopy", "musli-zerocopy-macros"]
 
