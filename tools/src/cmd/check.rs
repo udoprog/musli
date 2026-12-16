@@ -1,10 +1,11 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use because::Context;
 use clap::Parser;
 
 use crate::bins::BinArgs;
+use crate::error::{Message, Result};
 use crate::tests;
 use crate::{Manifest, SharedArgs};
 
@@ -25,7 +26,7 @@ pub(crate) fn entry(a: &Args, manifest: &Manifest, target: &Path, output: &Path)
 
         b.tests()?
             .run(&["--iter", "1"], &[])
-            .context("Sanity check failed")?;
+            .context(Message::SanityCheck)?;
 
         b.comparison()?.run(&[], &[])?;
     }
@@ -37,6 +38,9 @@ pub(crate) fn entry(a: &Args, manifest: &Manifest, target: &Path, output: &Path)
         ok |= build.report();
     }
 
-    ensure!(ok, "Check failed");
+    if !ok {
+        return Err(Message::CheckFailed.into());
+    }
+
     Ok(())
 }

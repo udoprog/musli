@@ -1,8 +1,9 @@
 use std::ffi::OsString;
 
-use anyhow::{Result, ensure};
+use because::Context;
 use clap::Parser;
 
+use crate::error::{Message, Result};
 use crate::{Manifest, SharedArgs, command};
 
 #[derive(Parser)]
@@ -18,9 +19,15 @@ pub(crate) fn entry(args: &Args, manifest: &Manifest) -> Result<()> {
     for report in manifest.reports(&args.shared) {
         let mut child = command::cargo(report, "bench", None::<OsString>, &args.remaining[..])?;
         command::print(&child);
-        ok &= child.status()?.success();
+        ok &= child
+            .status()
+            .with_context(|| Message::Running("cargo".into()))?
+            .success();
     }
 
-    ensure!(ok, "Bench failed");
+    if !ok {
+        return Err(Message::BenchFailed.into());
+    }
+
     Ok(())
 }

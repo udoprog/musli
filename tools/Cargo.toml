@@ -13,7 +13,7 @@ no-nonunit-variant = []
 [dependencies]
 tests = { path = "../tests" }
 
-anyhow = "1.0.81"
+because = "0.2.2"
 clap = { version = "4.5.4", features = ["derive"] }
 serde = { version = "1.0.197", features = ["derive"] }
 serde_json = "1.0.114"

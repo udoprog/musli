@@ -3,17 +3,19 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fmt::Write;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use because::Context;
 use clap::Parser;
 use criterion::Criterion;
 use serde::{Deserialize, Serialize};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 use crate::bins::{BinArgs, Binary, Bins};
+use crate::error::{Message, Result};
 use crate::manifest::{Group, Kind, Link, ReportEnv};
 use crate::{Manifest, REPO, Report, ReportRef, SharedArgs, command};
 
@@ -71,14 +73,16 @@ pub(crate) fn entry(args: &Args, manifest: &Manifest, target: &Path, output: &Pa
 
                 println!("{}: Failed benchmark", bins.report.id);
 
-                for error in error.chain() {
+                let error: &dyn std::error::Error = &error;
+
+                for error in iter::successors(Some(error), |&e| e.source()) {
                     println!("  Caused by: {error}");
                 }
             }
         }
 
         if errored > 0 {
-            bail!("{errored} builds failed");
+            return Err(Message::BuildsFailed(errored).into());
         }
     }
 
@@ -88,7 +92,7 @@ pub(crate) fn entry(args: &Args, manifest: &Manifest, target: &Path, output: &Pa
 
             bins.tests()?
                 .run(&["--iter", "1"], &[])
-                .context("Sanity check failed")?;
+                .context(Message::SanityCheck)?;
         }
 
         for bins in &bins {
@@ -99,7 +103,7 @@ pub(crate) fn entry(args: &Args, manifest: &Manifest, target: &Path, output: &Pa
                 binary_sizes.push((bins.report, m.len()));
             }
 
-            let size_set = collect_size_sets(bins.tests()?).context("Collecting size sets")?;
+            let size_set = collect_size_sets(bins.tests()?).context(Message::CollectingSizeSets)?;
             sizes.push((bins.report, size_set));
         }
     }
@@ -198,17 +202,17 @@ pub(crate) fn entry(args: &Args, manifest: &Manifest, target: &Path, output: &Pa
     if let Some(dir) = report.parent()
         && !dir.is_dir()
     {
-        fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
+        fs::create_dir_all(dir).with_context(|| Message::Path(dir.to_owned()))?;
     }
 
-    fs::write(report, o.as_bytes())?;
+    fs::write(&report, o.as_bytes()).with_context(|| Message::Path(report.clone()))?;
     Ok(())
 }
 
 fn build_report(a: &Args, bins: &Bins<'_>, filter: Option<&str>) -> Result<()> {
     if !bins.paths.images.is_dir() {
         fs::create_dir_all(&bins.paths.images)
-            .with_context(|| anyhow!("{}", bins.paths.images.display()))?;
+            .with_context(|| Message::Path(bins.paths.images.clone()))?;
     }
 
     let done_path = bins.paths.criterion_output.join(".done");
@@ -246,7 +250,7 @@ fn build_report(a: &Args, bins: &Bins<'_>, filter: Option<&str>) -> Result<()> {
         .final_summary();
 
     if ran_benchmarks {
-        fs::File::create(&done_path).with_context(|| done_path.display().to_string())?;
+        fs::File::create(&done_path).with_context(|| Message::Path(done_path.clone()))?;
     }
 
     Ok(())
@@ -270,12 +274,16 @@ fn output_plots<'a>(bins: &Bins<'a>) -> Result<Vec<(&'a Group, HashMap<&'a str, 
                 .join("report")
                 .join("violin.svg");
 
-            ensure!(from.is_file(), "Missing {}", from.display());
+            if !from.is_file() {
+                return Err(Message::MissingFile(from).into());
+            }
 
             let name = format!("{kind}_{group}_{}.svg", bins.report.id);
             let to = bins.paths.images.join(&name);
-            copy_svg(&from, to)
-                .with_context(|| anyhow!("{}: {}", bins.report.id, from.display()))?;
+            copy_svg(&from, to).with_context(|| Message::CopyingPlot {
+                id: bins.report.id.clone(),
+                path: from.clone(),
+            })?;
             plots.insert(kind.as_str(), name);
         }
 
@@ -360,8 +368,8 @@ where
 
                 let mut estimates = Vec::new();
 
-                for e in fs::read_dir(&outcome)? {
-                    let e = e?;
+                for e in fs::read_dir(&outcome).with_context(|| Message::Path(outcome.clone()))? {
+                    let e = e.with_context(|| Message::Path(outcome.clone()))?;
                     let p = e.path();
 
                     let Some(file_name) = p.file_name().and_then(|f| f.to_str()) else {
@@ -372,8 +380,11 @@ where
                         continue;
                     }
 
-                    let bytes = fs::read(p.join("new").join("estimates.json"))?;
-                    let data: Estimates = serde_json::from_slice(&bytes)?;
+                    let estimates_path = p.join("new").join("estimates.json");
+                    let bytes = fs::read(&estimates_path)
+                        .with_context(|| Message::Path(estimates_path.clone()))?;
+                    let data: Estimates = serde_json::from_slice(&bytes)
+                        .with_context(|| Message::Path(estimates_path.clone()))?;
                     estimates.push((file_name.to_owned(), data));
                 }
 
@@ -631,7 +642,7 @@ where
     Ok(())
 }
 
-fn copy_svg(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<()> {
+fn copy_svg(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     use std::io::Write;
 
     let from = from.as_ref();
@@ -665,20 +676,32 @@ fn collect_size_sets(path: Binary<'_>) -> Result<Vec<SizeSet>> {
 
     command::print(&child);
 
-    let mut child = child.spawn()?;
+    let program = path.path();
 
-    let stdout = BufReader::new(child.stdout.take().context("missing stdout")?);
+    let mut child = child
+        .spawn()
+        .with_context(|| Message::Running(program.to_owned()))?;
+
+    let stdout = BufReader::new(child.stdout.take().context(Message::MissingStdout)?);
 
     let mut size_sets = Vec::new();
 
     for line in stdout.lines() {
-        let line = line?;
-        size_sets.push(serde_json::from_str(&line)?);
+        let line = line.with_context(|| Message::ReadingOutput(program.to_owned()))?;
+        size_sets.push(
+            serde_json::from_str(&line)
+                .with_context(|| Message::ParsingOutput(program.to_owned()))?,
+        );
     }
 
-    let status = child.wait()?;
+    let status = child
+        .wait()
+        .with_context(|| Message::Running(program.to_owned()))?;
 
-    ensure!(status.success(), "Command failed: {}", status.success());
+    if !status.success() {
+        return Err(Message::CommandFailed(status).into());
+    }
+
     Ok(size_sets)
 }
 
@@ -755,7 +778,7 @@ where
             .with_memory(MemoryRefreshKind::everything())
             .with_cpu(CpuRefreshKind::everything()),
     )
-    .context("Reading system information")?;
+    .context(Message::SystemInformation)?;
 
     writeln!(o, "## System Information")?;
     writeln!(o)?;

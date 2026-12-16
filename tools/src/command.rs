@@ -1,9 +1,8 @@
 use std::ffi::OsStr;
 use std::process::Command;
 
-use anyhow::Result;
-
 use crate::ReportRef;
+use crate::error::Result;
 
 pub(crate) fn cargo(
     report: ReportRef<'_>,

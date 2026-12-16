@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 
-use anyhow::{Result, ensure};
 use clap::Parser;
 
+use crate::error::{Message, Result};
 use crate::tests::{self};
 use crate::{Manifest, SharedArgs};
 
@@ -21,6 +21,9 @@ pub(crate) fn entry(args: &Args, manifest: &Manifest) -> Result<()> {
         ok &= build.report();
     }
 
-    ensure!(ok, "Clippy failed");
+    if !ok {
+        return Err(Message::ClippyFailed.into());
+    }
+
     Ok(())
 }

@@ -4,11 +4,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::path::Path;
 
-use anyhow::Result;
 use serde::Deserialize;
 
 use crate::SharedArgs;
 use crate::bins::{BinArgs, Bins};
+use crate::error::Result;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Manifest {

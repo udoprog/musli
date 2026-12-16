@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 
-use anyhow::{Context, Result};
+use because::Context;
 use serde::Deserialize;
 
+use crate::error::{Message, Result};
 use crate::{ReportRef, command};
 
 pub(crate) struct CustomBuild<'a> {
@@ -92,9 +93,13 @@ pub(crate) fn build<'a>(
 
     command::print(&child);
 
-    let mut child = child.spawn()?;
+    let program = Path::new("cargo");
 
-    let stdout = child.stdout.take().context("missing stdout")?;
+    let mut child = child
+        .spawn()
+        .with_context(|| Message::Running(program.to_owned()))?;
+
+    let stdout = child.stdout.take().context(Message::MissingStdout)?;
     let stdout = BufReader::new(stdout);
 
     let mut all = Vec::new();
@@ -102,12 +107,14 @@ pub(crate) fn build<'a>(
     let mut bad_features = Vec::new();
 
     for line in stdout.lines() {
-        let line = line?;
-        let line: Line = serde_json::from_str(&line)?;
+        let line = line.with_context(|| Message::ReadingOutput(program.to_owned()))?;
+        let line: Line = serde_json::from_str(&line)
+            .with_context(|| Message::ParsingOutput(program.to_owned()))?;
 
         match line.reason.as_str() {
             "compiler-message" => {
-                let message: CompilerMessage = serde_json::from_value(line.extra)?;
+                let message: CompilerMessage = serde_json::from_value(line.extra)
+                    .with_context(|| Message::ParsingOutput(program.to_owned()))?;
 
                 if print {
                     println!("{}", message.message.rendered);
@@ -116,7 +123,8 @@ pub(crate) fn build<'a>(
                 messages.push(message.message.rendered);
             }
             "compiler-artifact" => {
-                let a: CompilerArtifact = serde_json::from_value(line.extra.clone())?;
+                let a: CompilerArtifact = serde_json::from_value(line.extra.clone())
+                    .with_context(|| Message::ParsingOutput(program.to_owned()))?;
 
                 let Some((_, last)) = a.package_id.rsplit_once('/') else {
                     continue;
@@ -194,7 +202,9 @@ pub(crate) fn build<'a>(
         }
     }
 
-    let status = child.wait()?;
+    let status = child
+        .wait()
+        .with_context(|| Message::Running(program.to_owned()))?;
 
     Ok(CustomBuild {
         status,
@@ -233,11 +243,11 @@ struct CompilerArtifact {
 }
 
 #[derive(Deserialize)]
-struct Message {
+struct Diagnostic {
     rendered: String,
 }
 
 #[derive(Deserialize)]
 struct CompilerMessage {
-    message: Message,
+    message: Diagnostic,
 }

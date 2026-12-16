@@ -3,17 +3,22 @@
 mod bins;
 mod cmd;
 mod command;
+mod error;
 mod manifest;
 mod tests;
 
 use std::env;
+use std::error::Error as _;
 use std::fs;
+use std::iter;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
-use anyhow::{Context, Result, anyhow};
+use because::Context;
 use clap::{Parser, Subcommand};
 use manifest::ReportRef;
 
+use crate::error::{Message, Result};
 use crate::manifest::{Manifest, Report};
 
 const REPO: &str = "https://raw.githubusercontent.com/udoprog/musli";
@@ -54,23 +59,44 @@ struct Args {
     command: Option<Cmd>,
 }
 
-fn main() -> Result<()> {
-    let root =
-        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").context("missing `CARGO_MANIFEST_DIR`")?);
+fn main() -> ExitCode {
+    let Err(error) = run() else {
+        return ExitCode::SUCCESS;
+    };
 
-    let root = root.parent().context("Missing root directory")?;
+    eprintln!("Error: {error}");
+
+    let mut causes = iter::successors(error.source(), |&e| e.source()).peekable();
+
+    if causes.peek().is_some() {
+        eprintln!();
+        eprintln!("Caused by:");
+
+        for cause in causes {
+            eprintln!("    {cause}");
+        }
+    }
+
+    ExitCode::FAILURE
+}
+
+fn run() -> Result<()> {
+    let root =
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").context(Message::MissingManifestDir)?);
+
+    let root = root.parent().context(Message::MissingRootDirectory)?;
 
     let target = root.join("target");
 
-    let mut args = Args::try_parse()?;
+    let mut args = Args::try_parse().map_err(Message::Arguments)?;
 
     let command = args.command.take().unwrap_or_default();
 
     let reports_path = root.join("tools").join("report.toml");
     let reports =
-        fs::read_to_string(&reports_path).with_context(|| anyhow!("{}", reports_path.display()))?;
+        fs::read_to_string(&reports_path).with_context(|| Message::Path(reports_path.clone()))?;
     let manifest: Manifest =
-        toml::from_str(&reports).with_context(|| anyhow!("{}", reports_path.display()))?;
+        toml::from_str(&reports).with_context(|| Message::Path(reports_path.clone()))?;
 
     let output = match &command {
         Cmd::Report(cmd::report::Args {

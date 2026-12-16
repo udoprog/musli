@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 
-use anyhow::{Result, ensure};
 use clap::Parser;
 
+use crate::error::{Message, Result};
 use crate::{Manifest, SharedArgs, tests};
 
 #[derive(Parser)]
@@ -20,6 +20,9 @@ pub(crate) fn entry(args: &Args, manifest: &Manifest) -> Result<()> {
         ok |= build.report();
     }
 
-    ensure!(ok, "Build failed");
+    if !ok {
+        return Err(Message::BuildFailed.into());
+    }
+
     Ok(())
 }

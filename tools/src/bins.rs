@@ -5,10 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use because::Context;
 use clap::Parser;
 
 use crate::command;
+use crate::error::{Message, Result};
 use crate::manifest::ReportRef;
 use crate::tests;
 
@@ -54,7 +55,7 @@ impl<'a> Bins<'a> {
 
         let path = Ref::filter_map(self.bins.tests.borrow(), |f| f.as_deref())
             .ok()
-            .context("Missing tests binary")?;
+            .context(Message::MissingTestsBinary)?;
 
         Ok(Binary {
             path,
@@ -67,7 +68,7 @@ impl<'a> Bins<'a> {
 
         let path = Ref::filter_map(self.bins.comparison.borrow(), |f| f.as_deref())
             .ok()
-            .context("Missing comparison binary")?;
+            .context(Message::MissingComparisonBinary)?;
 
         Ok(Binary {
             path,
@@ -112,8 +113,14 @@ impl Binary<'_> {
 
         command::print(&command);
 
-        let status = command.status()?;
-        ensure!(status.success(), "Command failed: {status}");
+        let status = command
+            .status()
+            .with_context(|| Message::Running(self.path.to_path_buf()))?;
+
+        if !status.success() {
+            return Err(Message::CommandFailed(status).into());
+        }
+
         Ok(())
     }
 }
@@ -146,7 +153,10 @@ struct InteriorBins<'a> {
 impl InteriorBins<'_> {
     fn build(&self) -> Result<()> {
         fn rename(path: &Path, to: &Path) -> Result<()> {
-            fs::rename(path, to).with_context(|| anyhow!("{} to {}", path.display(), to.display()))
+            fs::rename(path, to).with_context(|| Message::Renaming {
+                from: path.to_owned(),
+                to: to.to_owned(),
+            })
         }
 
         if self.tests.borrow().is_some() && self.comparison.borrow().is_some() {
@@ -163,12 +173,12 @@ impl InteriorBins<'_> {
         let to_tests = binaries.join(format!("tests-{}{EXE_SUFFIX}", self.report.id));
 
         if !binaries.is_dir() {
-            fs::create_dir_all(&binaries).with_context(|| anyhow!("{}", binaries.display()))?;
+            fs::create_dir_all(&binaries).with_context(|| Message::Path(binaries.clone()))?;
         }
 
         if self.args.clean {
-            for f in fs::read_dir(&binaries)? {
-                let f = f?;
+            for f in fs::read_dir(&binaries).with_context(|| Message::Path(binaries.clone()))? {
+                let f = f.with_context(|| Message::Path(binaries.clone()))?;
                 _ = fs::remove_file(f.path());
             }
         }
@@ -183,15 +193,17 @@ impl InteriorBins<'_> {
             false,
         )?;
 
-        ensure!(build.report(), "Build failed");
+        if !build.report() {
+            return Err(Message::BuildFailed.into());
+        }
 
         let tests = build
             .bin("bin", "tests")
-            .with_context(|| "missing tests binary")?;
+            .context(Message::MissingTestsBinary)?;
 
         let comparison = build
             .bin("bench", "comparison")
-            .context("missing comparison binary")?;
+            .context(Message::MissingComparisonBinary)?;
 
         rename(&comparison, &to_comparison)?;
         rename(&tests, &to_tests)?;
