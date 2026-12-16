@@ -376,6 +376,10 @@ const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 const CLOSE_POLICY_VIOLATION: u16 = 1008;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
+/// A shorter ping interval would keep [`Server::run`] busy doing nothing else.
+const MIN_PING_INTERVAL: Duration = Duration::from_millis(1);
+/// Stands in for a deadline too far out to be represented by an [`Instant`].
+const FAR_FUTURE: Duration = Duration::from_secs(86400 * 365 * 30);
 const DEFAULT_SEED: u64 = 0xdeadbeef;
 
 /// A websocket message.
@@ -1649,6 +1653,14 @@ where
     }
 }
 
+/// The instant `after` from `now`, without overflowing on durations such as
+/// [`Duration::MAX`].
+fn deadline(now: Instant, after: Duration) -> Instant {
+    now.checked_add(after)
+        .or_else(|| now.checked_add(FAR_FUTURE))
+        .unwrap_or(now)
+}
+
 struct Pinned<S> {
     socket: S,
     close_sleep: Sleep,
@@ -1927,6 +1939,8 @@ where
     max_in_flight: usize,
     max_outbound: usize,
     max_channels: usize,
+    ping_interval: Duration,
+    close_timeout: Duration,
     /// Formats this server is willing to negotiate, or `None` to accept every
     /// format it was built with support for.
     formats: Option<&'static [Format]>,
@@ -1951,6 +1965,8 @@ where
             max_in_flight: DEFAULT_MAX_IN_FLIGHT,
             max_outbound: DEFAULT_MAX_OUTBOUND,
             max_channels: DEFAULT_MAX_CHANNELS,
+            ping_interval: PING_TIMEOUT,
+            close_timeout: CLOSE_TIMEOUT,
             formats: None,
             app: 0,
         }
@@ -1992,6 +2008,8 @@ where
             max_in_flight: self.max_in_flight,
             max_outbound: self.max_outbound,
             max_channels: self.max_channels,
+            ping_interval: self.ping_interval,
+            close_timeout: self.close_timeout,
             formats: self.formats,
             app: self.app,
         }
@@ -2188,6 +2206,32 @@ where
         self.max_channels = max_channels;
         self
     }
+
+    /// Modify how often the peer is pinged.
+    ///
+    /// This should be well below [`Connect::close_timeout`], since only the
+    /// answer to a ping keeps the connection open. Intervals below one
+    /// millisecond are raised to it.
+    ///
+    /// By default, the interval is 10 seconds.
+    #[inline]
+    pub fn ping_interval(mut self, ping_interval: Duration) -> Self {
+        self.ping_interval = ping_interval.max(MIN_PING_INTERVAL);
+        self
+    }
+
+    /// Modify how long the connection stays open without the peer answering a
+    /// ping.
+    ///
+    /// Once the connection is closing, this also bounds how long the server
+    /// waits to send what it has left.
+    ///
+    /// By default, the timeout is 30 seconds.
+    #[inline]
+    pub fn close_timeout(mut self, close_timeout: Duration) -> Self {
+        self.close_timeout = close_timeout;
+        self
+    }
 }
 
 impl<S, H, C> Connect<S, H, C>
@@ -2225,8 +2269,8 @@ where
             handler: self.handler,
             pinned: Box::pin(Pinned {
                 socket: self.socket,
-                close_sleep: tokio::time::sleep_until(now + CLOSE_TIMEOUT),
-                ping_sleep: tokio::time::sleep_until(now + PING_TIMEOUT),
+                close_sleep: tokio::time::sleep_until(deadline(now, self.close_timeout)),
+                ping_sleep: tokio::time::sleep_until(deadline(now, self.ping_interval)),
             }),
             channels: OwnedChannels::new(self.channels, self.max_channels),
             closing: false,
@@ -2235,6 +2279,8 @@ where
             outbound_bytes: 0,
             max_in_flight: self.max_in_flight,
             max_outbound: self.max_outbound,
+            ping_interval: self.ping_interval,
+            close_timeout: self.close_timeout,
             error: String::new(),
             error_payload: Vec::new(),
             error_typed: false,
@@ -2304,6 +2350,8 @@ where
     max_in_flight: usize,
     /// Reading stops while this many bytes are queued in `outbound`.
     max_outbound: usize,
+    ping_interval: Duration,
+    close_timeout: Duration,
     /// The message of the error response being sent.
     error: String,
     /// The typed payload of the error response being sent, which is only
@@ -3262,7 +3310,7 @@ where
         self.closing = true;
 
         let (close_sleep, _, _) = self.pinned.as_mut().project();
-        close_sleep.reset(Instant::now() + CLOSE_TIMEOUT);
+        close_sleep.reset(deadline(Instant::now(), self.close_timeout));
     }
 
     #[tracing::instrument(skip(self))]
@@ -3280,7 +3328,7 @@ where
             .push_back(S::ping(Bytes::from_owner(Vec::from(payload))));
 
         let now = Instant::now();
-        ping_sleep.as_mut().reset(now + PING_TIMEOUT);
+        ping_sleep.as_mut().reset(deadline(now, self.ping_interval));
         Ok(())
     }
 
@@ -3302,8 +3350,8 @@ where
 
         let now = Instant::now();
 
-        close_sleep.reset(now + CLOSE_TIMEOUT);
-        ping_sleep.reset(now + PING_TIMEOUT);
+        close_sleep.reset(deadline(now, self.close_timeout));
+        ping_sleep.reset(deadline(now, self.ping_interval));
         self.last_ping = None;
         Ok(())
     }
@@ -4162,6 +4210,8 @@ mod tests {
             outbound_bytes: 0,
             max_in_flight: DEFAULT_MAX_IN_FLIGHT,
             max_outbound: DEFAULT_MAX_OUTBOUND,
+            ping_interval: PING_TIMEOUT,
+            close_timeout: CLOSE_TIMEOUT,
             error: String::new(),
             error_payload: Vec::new(),
             error_typed: false,
@@ -4282,6 +4332,71 @@ mod tests {
         assert!(socket(&mut server).sent.is_empty());
         assert_eq!(server.outbound.len(), 1);
         assert!(!server.socket_recv);
+    }
+
+    /// Negotiate a connection with the given timeouts against a peer which says
+    /// nothing else.
+    async fn connect_timed(
+        ping_interval: Duration,
+        close_timeout: Duration,
+    ) -> Server<TestServerImpl, TestHandler, Channels> {
+        let mut socket = TestSocket::default();
+        socket.incoming.push_back(negotiation(
+            Mode::Binary,
+            Format::DEFAULT.to_u8(),
+            &encoded(Mode::Binary, &Metadata::new()),
+        ));
+
+        let mut server =
+            Connect::<TestServerImpl, TestHandler>::new(socket, TestHandler::default())
+                .ping_interval(ping_interval)
+                .close_timeout(close_timeout)
+                .connect()
+                .await
+                .unwrap();
+
+        self::socket(&mut server).sent.clear();
+        server
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn custom_close_timeout_closes_the_connection() {
+        let window = Duration::from_secs(2);
+        let mut server = connect_timed(Duration::from_secs(60), window).await;
+        let start = Instant::now();
+
+        server.run().await.unwrap();
+
+        assert_eq!(start.elapsed(), window);
+        assert_eq!(socket(&mut server).sent, [TestMessage::Close(CLOSE_NORMAL)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn custom_ping_interval_sends_pings() {
+        let interval = Duration::from_secs(2);
+        let mut server = connect_timed(interval, Duration::from_secs(60)).await;
+
+        let result = tokio::time::timeout(Duration::from_secs(5), server.run()).await;
+        assert!(result.is_err(), "The connection should still be up");
+
+        let sent = socket(&mut server).sent.as_slice();
+        assert!(matches!(
+            sent,
+            [TestMessage::Ping(..), TestMessage::Ping(..)]
+        ));
+    }
+
+    /// A zero ping interval must not starve the rest of the connection, and
+    /// an unrepresentable close timeout must not overflow.
+    #[tokio::test(start_paused = true)]
+    async fn extreme_timeouts_are_bounded() {
+        let mut server = connect_timed(Duration::ZERO, Duration::MAX).await;
+
+        let result = tokio::time::timeout(Duration::from_millis(10), server.run()).await;
+        assert!(result.is_err(), "The connection should still be up");
+
+        let sent = socket(&mut server).sent.as_slice();
+        assert!(!sent.is_empty() && sent.len() <= 10);
     }
 
     /// A request as a peer would send it.
