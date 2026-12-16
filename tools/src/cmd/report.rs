@@ -500,8 +500,14 @@ where
 
         for set in size_sets {
             rows.insert(set.framework.clone());
-            let replaced = index.insert((set.suite.clone(), set.framework.clone()), set);
-            assert!(replaced.is_none());
+            let key = (set.suite.clone(), set.framework.clone());
+
+            if index.contains_key(&key) {
+                let (suite, framework) = key;
+                return Err(Message::DuplicateSizeSet { suite, framework }.into());
+            }
+
+            index.insert(key, set);
         }
 
         write!(o, "| **framework** |")?;

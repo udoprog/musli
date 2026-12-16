@@ -47,6 +47,8 @@ pub(crate) enum Message {
     Formatting,
     #[message("Missing {0}")]
     MissingFile(PathBuf),
+    #[message("Duplicate size set for {framework} in {suite}")]
+    DuplicateSizeSet { suite: String, framework: String },
     #[message("{id}: {path}")]
     CopyingPlot { id: String, path: PathBuf },
     #[message("{0} builds failed")]

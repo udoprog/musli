@@ -35,7 +35,7 @@ pub(crate) fn entry(a: &Args, manifest: &Manifest, target: &Path, output: &Path)
 
     for report in manifest.reports(&a.shared) {
         let build = tests::build(report, "build", [], &a.remaining[..], true)?;
-        ok |= build.report();
+        ok &= build.report();
     }
 
     if !ok {
