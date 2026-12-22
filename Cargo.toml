@@ -24,3 +24,11 @@ default-members = [
     "tests-core",
     "tools",
 ]
+
+# Full debug info makes builds several times larger. A backtrace still has its
+# lines in these crates, and function names elsewhere.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
