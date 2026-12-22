@@ -209,6 +209,8 @@ unsafe impl<'a> Allocator for &'a Slice<'_> {
     #[inline]
     fn alloc<T>(self, value: T) -> Result<Self::Alloc<T>, AllocError> {
         if size_of::<T>() == 0 {
+            // The allocation owns the value from here on.
+            forget(value);
             return Ok(SliceAlloc::ZST);
         }
 
@@ -396,6 +398,11 @@ impl<T> Alloc<T> for SliceAlloc<'_, T> {
 
             let actual = region.capacity();
 
+            // Only what is inside of the region can be kept if it's moved.
+            if len > actual {
+                return Err(AllocError);
+            }
+
             // Region can already fit in the requested bytes.
             if actual >= requested {
                 self.cap = actual / size_of::<T>();
@@ -427,13 +434,21 @@ impl<T> Alloc<T> for SliceAlloc<'_, T> {
             return Err(buf);
         };
 
-        let this_len = this_len * size_of::<T>();
-        let other_len = other_len * size_of::<T>();
-
         // NB: Placing these here to make miri happy, since accessing the
         // slice will mean mutably accessing the internal state.
         let other_ptr = buf.as_ptr().cast();
         let other_capacity = buf.capacity();
+
+        if this_len > self.capacity() || other_len > other_capacity {
+            return Err(buf);
+        }
+
+        let (Some(this_len), Some(other_len)) = (
+            this_len.checked_mul(size_of::<T>()),
+            other_len.checked_mul(size_of::<T>()),
+        ) else {
+            return Err(buf);
+        };
 
         // An empty region has no unique address, since every empty region
         // starts wherever the free region does. Such a buffer cannot be
@@ -445,8 +460,6 @@ impl<T> Alloc<T> for SliceAlloc<'_, T> {
         unsafe {
             let i = &mut *internal.get();
             let mut this = i.region(region);
-
-            debug_assert!(this.capacity() >= this_len);
 
             // If this region immediately follows the other region, we can
             // optimize the write by simply growing the current region and
@@ -461,6 +474,10 @@ impl<T> Alloc<T> for SliceAlloc<'_, T> {
             };
 
             let next = i.region(next);
+
+            if other_len > next.capacity() {
+                return Err(buf);
+            }
 
             // The following region might be an empty region which merely starts
             // at the same address as the buffer being merged in, in which case
@@ -801,6 +818,10 @@ impl Internal {
                 let mut region = self.alloc_header(aligned_start)?;
 
                 self.push_back(&mut region);
+
+                // Nobody owns the gap, so it can be used by an allocation it
+                // fits, and is freed along with the region following it.
+                self.occupied = Some(region.id);
             }
         }
 

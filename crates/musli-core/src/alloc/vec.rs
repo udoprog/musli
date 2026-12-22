@@ -229,16 +229,22 @@ where
     /// ```
     #[inline]
     pub fn push(&mut self, item: T) -> Result<(), AllocError> {
+        let Some(len) = self.len.checked_add(1) else {
+            return Err(AllocError);
+        };
+
         if size_of::<T>() != 0 {
             self.buf.resize(self.len, 1)?;
-
-            // SAFETY: The call to reserve ensures that we have enough capacity.
-            unsafe {
-                self.buf.as_mut_ptr().add(self.len).write(item);
-            }
         }
 
-        self.len += 1;
+        // SAFETY: The call to resize ensures that we have enough capacity. If
+        // `T` is zero-sized the write does nothing except take ownership of
+        // `item`, so that it is only dropped once.
+        unsafe {
+            self.buf.as_mut_ptr().add(self.len).write(item);
+        }
+
+        self.len = len;
         Ok(())
     }
 
@@ -523,6 +529,10 @@ where
     /// ```
     #[inline]
     pub fn extend_from_slice(&mut self, items: &[T]) -> Result<(), AllocError> {
+        let Some(len) = self.len.checked_add(items.len()) else {
+            return Err(AllocError);
+        };
+
         if size_of::<T>() != 0 {
             self.buf.resize(self.len, items.len())?;
 
@@ -535,7 +545,7 @@ where
             }
         }
 
-        self.len += items.len();
+        self.len = len;
         Ok(())
     }
 
@@ -564,6 +574,10 @@ where
     /// ```
     #[inline]
     pub fn extend(&mut self, other: Vec<T, A>) -> Result<(), AllocError> {
+        let Some(len) = self.len.checked_add(other.len) else {
+            return Err(AllocError);
+        };
+
         let (other, other_len) = other.into_raw_parts();
 
         // Try to merge one buffer with another.
@@ -574,7 +588,7 @@ where
             return self.extend_from_slice(other.as_slice());
         }
 
-        self.len += other_len;
+        self.len = len;
         Ok(())
     }
 }

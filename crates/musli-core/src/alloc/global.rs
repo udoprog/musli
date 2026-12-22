@@ -131,11 +131,10 @@ unsafe impl Allocator for Global {
     fn alloc<T>(self, value: T) -> Result<Self::Alloc<T>, AllocError> {
         let mut raw = GlobalAlloc::<T>::alloc()?;
 
-        if size_of::<T>() != 0 {
-            // SAFETY: The above ensures the data has been allocated.
-            unsafe {
-                raw.as_mut_ptr().write(value);
-            }
+        // SAFETY: The above ensures the data has been allocated. If `T` is
+        // zero-sized the write does nothing except take ownership of `value`.
+        unsafe {
+            raw.as_mut_ptr().write(value);
         }
 
         Ok(raw)
