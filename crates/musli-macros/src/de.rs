@@ -359,7 +359,7 @@ fn decode_untagged_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<T
         };
 
         #leave
-        Ok(#output_var)
+        #result::Ok(#output_var)
     }};
 
     Ok(decode)
@@ -458,7 +458,7 @@ fn decode_default_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<To
         })?;
 
         #leave
-        Ok(#output_var)
+        #result::Ok(#output_var)
     }};
 
     Ok(decode)
@@ -1503,6 +1503,7 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
         default_function,
         pack_decoder_t,
         option,
+        result,
         ..
     } = b.tokens;
 
@@ -1576,7 +1577,7 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
         #enter
 
         let #output_var = #decoder_t::decode_pack(#decoder_var, move |#pack| {
-            Ok(#path { #(#assign),* })
+            #result::Ok(#path { #(#assign),* })
         })?;
 
         #leave
