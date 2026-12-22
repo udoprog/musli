@@ -2749,6 +2749,76 @@ async fn running_handlers_do_not_time_out_the_connection() {
     task.abort();
 }
 
+/// The channel of a request says who made it, so a client cannot make one over
+/// a channel which belongs to another connection, or one it has closed.
+#[tokio::test]
+async fn a_request_over_a_channel_which_is_not_open_is_refused() {
+    use musli_web::api::{RequestHeader, VERSION};
+
+    let mut server = TestServer::new().await;
+    let client = TestClient::new(&server.url());
+    let handle = client.open().await;
+
+    let channel = timeout!(handle.channel()).expect("Failed to open channel");
+    assert_eq!(server.event().await, Event::OpenChannel(channel.id()));
+
+    let mut raw = raw::RawClient::connect(&server.url()).await;
+    let frame = raw.frame().await;
+    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    raw.negotiate(1, Format::Wire).await;
+    assert_eq!(raw.frame().await.header.serial, 1);
+
+    let request = |serial, id: MessageId, channel| RequestHeader {
+        version: VERSION,
+        serial,
+        id: id.get(),
+        format: Format::Wire.to_u8(),
+        channel,
+        app: 0,
+    };
+
+    // NB: Reported as handled without a response, so the message of the error
+    // tells whether the request reached the handler.
+    let silent = <api::Silent as musli_web::api::Endpoint>::ID;
+    let refused = "Channel is not open";
+    let handled = format!("Handler for request {} wrote no response", silent.get());
+
+    let message = |frame: &raw::Frame| {
+        assert_eq!(frame.header.error, MessageId::ERROR_MESSAGE.get());
+        musli::wire::from_slice::<musli_web::api::ErrorMessage<'_>>(frame.body())
+            .expect("Failed to decode error")
+            .message
+            .to_owned()
+    };
+
+    raw.send(request(2, silent, channel.id())).await;
+    let frame = raw.frame().await;
+    assert_eq!(frame.header.serial, 2);
+    assert_eq!(message(&frame), refused);
+
+    raw.send(request(3, MessageId::CONNECT, ChannelId::NONE))
+        .await;
+    let own = raw.frame().await.header.channel;
+    assert_eq!(server.event().await, Event::OpenChannel(own));
+
+    raw.send(request(4, silent, own)).await;
+    assert_eq!(message(&raw.frame().await), handled);
+
+    raw.send(request(5, MessageId::DISCONNECT, own)).await;
+    raw.send(request(6, silent, own)).await;
+    let frame = raw.frame().await;
+    assert_eq!(frame.header.serial, 6);
+    assert_eq!(message(&frame), refused);
+
+    // No channel at all is fine.
+    raw.send(request(7, silent, ChannelId::NONE)).await;
+    assert_eq!(message(&raw.frame().await), handled);
+
+    drop(channel);
+    client.close().await;
+    server.shutdown().await;
+}
+
 /// Once a mode is settled, a frame of the other type carries an envelope the
 /// connection has no way to read, so it is a protocol violation.
 #[tokio::test]
