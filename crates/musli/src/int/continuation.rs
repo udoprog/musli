@@ -34,6 +34,14 @@ where
         }
 
         b = r.read_byte(cx)?;
+
+        // The last group might only fit partially.
+        let remaining = T::BITS - shift;
+
+        if remaining < 7 && (b & MASK_BYTE) >> remaining != 0 {
+            return Err(cx.message("Bits overflow"));
+        }
+
         value = value.wrapping_add(T::from_byte(b & MASK_BYTE).wrapping_shl(shift));
     }
 

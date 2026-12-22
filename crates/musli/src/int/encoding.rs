@@ -175,8 +175,14 @@ where
             macro_rules! fixed {
                 ($signed:ty, $unsigned:ty) => {{
                     let value = <$unsigned as UnsignedOps>::read_bytes(cx, reader, bo)?;
+
                     // NB: sign extended through the signed type of the width.
-                    Ok(value as $signed as isize)
+                    #[allow(irrefutable_let_patterns)]
+                    let Ok(value) = isize::try_from(value as $signed) else {
+                        return Err(cx.message("Value type out of bounds for isize"));
+                    };
+
+                    Ok(value)
                 }};
             }
 
