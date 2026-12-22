@@ -79,7 +79,7 @@ mod error;
 #[doc(hidden)]
 pub mod test;
 
-/// Convenient result alias for use with `musli::storage`.
+/// Convenient result alias for use with `musli::packed`.
 ///
 /// # Examples
 ///

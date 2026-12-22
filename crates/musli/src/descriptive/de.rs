@@ -29,7 +29,7 @@ pub struct SelfDecoder<const OPT: Options, R, C, M> {
 }
 
 impl<const OPT: Options, R, C, M> SelfDecoder<OPT, R, C, M> {
-    /// Construct a new fixed width message encoder.
+    /// Construct a new decoder.
     #[inline]
     pub(crate) fn new(cx: C, reader: R) -> Self {
         Self {

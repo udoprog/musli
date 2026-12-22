@@ -89,9 +89,10 @@
 //! say how many bytes of big-endian payload size follow.
 //!
 //! Numbers are stored as ASCII text, exactly as they would appear in a JSON
-//! document. Integers use the `INT` type. Floats use the `FLOAT` type, except
-//! for infinities and NaN which have no canonical JSON representation and are
-//! stored as the JSON5 `FLOAT5` values `Infinity`, `-Infinity` and `NaN`.
+//! document. Integers use the `INT` type. Floats use the `FLOAT` type, where
+//! infinities are spelled the way SQLite does, as `9e999` and `-9e999`. NaN has
+//! no canonical JSON representation and is stored as the JSON5 `FLOAT5` value
+//! `NaN`.
 //!
 //! Strings are stored without delimiters. A string which needs no escaping to
 //! be rendered as JSON uses the `TEXT` type, one which does uses `TEXTRAW`,

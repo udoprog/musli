@@ -20,7 +20,7 @@ use super::error::ErrorMessage;
 use super::type_hint::{FloatKind, IntegerKind, NumberHint, TypeHint};
 use super::{AsValueDecoder, NumberKind, Value, ValueKind};
 
-/// Encoder for a single value.
+/// Decoder for a single value.
 pub struct ValueDecoder<'de, const OPT: Options, C, A, M>
 where
     C: Context,

@@ -29,7 +29,7 @@ where
     C: Context,
     M: 'static,
 {
-    /// Construct a new fixed width message encoder.
+    /// Construct a new decoder.
     #[inline]
     pub(crate) fn new(cx: C, reader: R) -> Self {
         Self {

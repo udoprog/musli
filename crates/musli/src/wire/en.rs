@@ -27,7 +27,7 @@ where
     C: Context,
     M: 'static,
 {
-    /// Construct a new fixed width message encoder.
+    /// Construct a new encoder.
     #[inline]
     pub(crate) fn new(cx: C, writer: W) -> Self {
         Self {
@@ -81,7 +81,7 @@ impl<const OPT: Options, W, C, M> WirePackEncoder<OPT, W, C, M>
 where
     C: Context,
 {
-    /// Construct a new fixed width message encoder.
+    /// Construct a new encoder.
     #[inline]
     pub(crate) fn new(cx: C, writer: W) -> Self {
         Self {

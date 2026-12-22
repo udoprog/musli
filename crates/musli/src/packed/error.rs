@@ -1,4 +1,4 @@
 crate::macros::implement_error! {
-    /// Error raised during storage encoding.
+    /// Error raised during packed encoding.
     pub struct Error;
 }

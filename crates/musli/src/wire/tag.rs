@@ -24,7 +24,7 @@ pub(crate) enum Kind {
     Prefix = 0b01_000000,
     /// A length-prefixed sequence of values. Data contains the length of the
     /// sequence if it's short enough to fit in 6 bits. All bits as 1s is
-    /// reserved to indicate when it's empty.
+    /// reserved to indicate that the length follows the tag.
     Sequence = 0b10_000000,
     /// A continuation-encoded value. Data is the immediate value embedded if
     /// it's small enough to fit in 6 bits. All bits as 1s is reserved to
@@ -34,7 +34,7 @@ pub(crate) enum Kind {
 
 /// A type tag.
 ///
-/// The [Kind] of the element is indicates by its 2 MSBs, and remaining 6 bits
+/// The [Kind] of the element is indicated by its 2 MSBs, and remaining 6 bits
 /// is the data field. The exact use of the data field depends on the [Kind] in
 /// question. It is primarily used to smuggle extra data for the kind in
 /// question.
