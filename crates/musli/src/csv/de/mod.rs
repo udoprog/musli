@@ -294,7 +294,9 @@ where
     M: 'static,
 {
     #[inline]
-    pub(crate) fn new(cx: C, parser: P, cfg: Config) -> Self {
+    pub(crate) fn new(cx: C, mut parser: P, cfg: Config) -> Self {
+        parser::skip_bom(cx, &mut parser);
+
         Self {
             cx,
             parser,

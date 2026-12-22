@@ -250,6 +250,21 @@ impl<'a, 'de> IntoParser<'de> for &'a mut &'de [u8] {
     }
 }
 
+/// The byte order mark which some programs begin UTF-8 documents with.
+pub(crate) const BOM: &[u8] = b"\xef\xbb\xbf";
+
+/// Skip over a byte order mark, which is only done at the start of a document.
+#[inline]
+pub(crate) fn skip_bom<'de, P, C>(cx: C, parser: &mut P)
+where
+    P: ?Sized + Parser<'de>,
+    C: Context,
+{
+    if parser.remaining().starts_with(BOM) {
+        parser.advance(cx, BOM.len());
+    }
+}
+
 /// A parsed field.
 pub(crate) enum Field<'de, 'scratch> {
     /// The field was borrowed from the input.

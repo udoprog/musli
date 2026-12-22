@@ -734,6 +734,121 @@ fn options() {
         &vec![Some((1u32, 2u32)), None, Some((3, 4))],
         "1,2\n\"\"\n3,4\n",
     );
+    rt(NO_HEADERS, &vec![None, Some((1u32, 2u32))], "\"\"\n1,2\n");
+    rt(
+        DEFAULT,
+        &vec![Some(person("A", 1)), None, Some(person("B", 2))],
+        "name,age\nA,1\n\"\"\nB,2\n",
+    );
+}
+
+/// The header row is written from the first record, so it can't be missing.
+#[test]
+fn options_first_record_with_headers() {
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    #[musli(crate)]
+    struct One {
+        name: String,
+    }
+
+    const EXPECTED: &str = "Cannot encode `None` as the first CSV record";
+
+    encode_err(DEFAULT, &vec![None, Some(person("A", 1))], EXPECTED);
+    encode_err(
+        DEFAULT,
+        &vec![
+            None,
+            Some(One {
+                name: "x".to_string(),
+            }),
+        ],
+        EXPECTED,
+    );
+    encode_err(DEFAULT, &vec![None, Some(1u32)], EXPECTED);
+    encode_err(DEFAULT, &vec![None::<Person>], EXPECTED);
+
+    let mut data = Vec::new();
+    let mut writer = DEFAULT.writer(&mut data);
+    assert!(writer.serialize(&None::<Person>).is_err());
+    // Nothing has been written, so the header row can still be.
+    writer.serialize(&person("A", 1)).unwrap();
+    writer.serialize(&None::<Person>).unwrap();
+    assert_eq!(data, b"name,age\nA,1\n\"\"\n");
+}
+
+#[test]
+fn byte_order_mark() {
+    let expected = vec![person("x", 1)];
+
+    for input in [
+        "\u{feff}name,age\nx,1\n",
+        "\u{feff}\"name\",age\nx,1\n",
+        "\u{feff}\r\nname,age\r\nx,1\r\n",
+    ] {
+        assert_eq!(DEFAULT.from_str::<Vec<Person>>(input).unwrap(), expected);
+        assert_eq!(
+            DEFAULT.from_slice::<Vec<Person>>(input.as_bytes()).unwrap(),
+            expected
+        );
+
+        let mut cursor = input.as_bytes();
+        assert_eq!(
+            DEFAULT.decode::<_, Vec<Person>>(&mut cursor).unwrap(),
+            expected
+        );
+        assert!(cursor.is_empty());
+
+        let mut reader = DEFAULT.reader(input);
+        let headers = reader.headers().unwrap().unwrap();
+        assert!(headers.iter().eq(["name", "age"]));
+        assert_eq!(
+            reader.next_record::<Person>().unwrap(),
+            Some(person("x", 1))
+        );
+    }
+
+    // A single record, and a document without headers.
+    assert_eq!(
+        DEFAULT
+            .from_str::<Person>("\u{feff}name,age\nx,1\n")
+            .unwrap(),
+        person("x", 1)
+    );
+    assert_eq!(
+        NO_HEADERS.from_str::<Vec<u32>>("\u{feff}1\n2\n").unwrap(),
+        [1, 2]
+    );
+
+    // Nothing but the mark is an empty document.
+    assert!(
+        DEFAULT
+            .from_str::<Vec<Person>>("\u{feff}")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(DEFAULT.reader("\u{feff}").is_done());
+
+    // Anywhere else it is part of the field.
+    assert_eq!(
+        NO_HEADERS
+            .from_str::<Vec<String>>("a\n\u{feff}b\n")
+            .unwrap(),
+        ["a", "\u{feff}b"]
+    );
+
+    // A field which starts with one is quoted, so that it is kept.
+    rt(
+        NO_HEADERS,
+        &vec!["\u{feff}a".to_string()],
+        "\"\u{feff}a\"\n",
+    );
+}
+
+/// A tuple at the top level is a sequence of records, like any other sequence.
+#[test]
+fn top_level_tuple() {
+    rt(DEFAULT, &(1u32, 2u32), "0\n1\n2\n");
+    rt(NO_HEADERS, &((1u32, 2u32), (3u32, 4u32)), "1,2\n3,4\n");
 }
 
 #[test]
