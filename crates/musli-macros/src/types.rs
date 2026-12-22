@@ -155,6 +155,7 @@ impl ToTokens for Item {
 }
 
 pub(super) struct Types {
+    attrs: Vec<syn::Attribute>,
     impl_token: Token![impl],
     generics: syn::Generics,
     trait_: syn::Path,
@@ -172,6 +173,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         None => ident_path(syn::Ident::new(default_crate, Span::call_site())),
     };
 
+    let attrs = input.call(syn::Attribute::parse_outer)?;
     let impl_token = input.parse::<Token![impl]>()?;
     let mut generics = input.parse::<syn::Generics>()?;
     let trait_ = input.parse::<syn::Path>()?;
@@ -379,8 +381,8 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
             Extra::TryCloneFn => {
                 quote! {
                     #[inline]
-                    fn try_clone(&self) -> Option<Self::TryClone> {
-                        None
+                    fn try_clone(&self) -> ::core::option::Option<Self::TryClone> {
+                        ::core::option::Option::None
                     }
                 }
             }
@@ -433,6 +435,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
     });
 
     Ok(Types {
+        attrs,
         impl_token,
         generics,
         trait_,
@@ -446,6 +449,10 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
 
 impl ToTokens for Types {
     fn to_tokens(&self, tokens: &mut TokenStream) {
+        for attr in &self.attrs {
+            attr.to_tokens(tokens);
+        }
+
         self.impl_token.to_tokens(tokens);
         self.generics.to_tokens(tokens);
         self.trait_.to_tokens(tokens);
