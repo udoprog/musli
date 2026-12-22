@@ -384,11 +384,13 @@ where
             let mut index = 0;
 
             while let Some(item) = seq.try_decode_next()? {
-                if index <= N {
-                    bytes[index] = item.decode_u8()?;
+                if let Some(byte) = bytes.get_mut(index) {
+                    *byte = item.decode_u8()?;
+                } else {
+                    item.skip()?;
                 }
 
-                index += 1;
+                index = index.saturating_add(1);
             }
 
             if index != N {
