@@ -209,11 +209,6 @@ impl ServerImpl for AxumServer {
     }
 
     #[inline]
-    fn pong(data: Bytes) -> Self::Message {
-        Message::Pong(data)
-    }
-
-    #[inline]
     fn binary(data: &[u8]) -> Self::Message {
         Message::Binary(Bytes::from(data.to_vec()))
     }
@@ -259,7 +254,7 @@ impl SocketImpl for WebSocket {
         let message = match message {
             Message::Text(data) => ws::Message::Text(Bytes::from(data)),
             Message::Binary(data) => ws::Message::Binary(data),
-            Message::Ping(data) => ws::Message::Ping(data),
+            Message::Ping(..) => ws::Message::Ping,
             Message::Pong(data) => ws::Message::Pong(data),
             Message::Close(..) => ws::Message::Close,
         };

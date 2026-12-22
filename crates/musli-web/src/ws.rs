@@ -390,7 +390,7 @@ pub(crate) enum Message {
     /// A binary message.
     Binary(Bytes),
     /// A ping message.
-    Ping(Bytes),
+    Ping,
     /// A pong message.
     Pong(Bytes),
     /// A close message.
@@ -452,9 +452,6 @@ where
 
     #[doc(hidden)]
     fn ping(data: Bytes) -> Self::Message;
-
-    #[doc(hidden)]
-    fn pong(data: Bytes) -> Self::Message;
 
     #[doc(hidden)]
     fn binary(data: &[u8]) -> Self::Message;
@@ -2289,6 +2286,7 @@ where
             out: VecDeque::new(),
             socket_send: false,
             socket_flush: false,
+            pong_pending: false,
             socket_recv: true,
             set: JoinSet::new(),
             format: Format::DEFAULT,
@@ -2364,6 +2362,13 @@ where
     out: VecDeque<S::Message>,
     socket_send: bool,
     socket_flush: bool,
+    /// Whether the peer has sent a ping whose pong is yet to be flushed.
+    ///
+    /// The socket answers pings by itself, but into a buffer which has no
+    /// limit. Nothing more is read or sent until that buffer has been flushed,
+    /// or a peer which sends pings and never reads would grow it for as long as
+    /// the connection lasts.
+    pong_pending: bool,
     /// Whether the peer's stream might still produce a message.
     ///
     /// A stream which has ended reports `Ready(None)` on every poll and
@@ -2473,7 +2478,10 @@ where
                     // NB: Only one negotiation is ever read, so the hook runs
                     // exactly once and anything the client sent after it is
                     // left for `run`.
-                    wants_socket_recv: self.socket_recv && !negotiated && failure.is_none(),
+                    wants_socket_recv: self.socket_recv
+                        && !self.pong_pending
+                        && !negotiated
+                        && failure.is_none(),
                     wants_socket_send: !self.socket_send,
                     wants_socket_flush: self.socket_flush,
                     set: &mut self.set,
@@ -2505,8 +2513,8 @@ where
                     let negotiation = match message {
                         Message::Text(bytes) => Some((Mode::Text, bytes)),
                         Message::Binary(bytes) => Some((Mode::Binary, bytes)),
-                        Message::Ping(payload) => {
-                            self.out.push_back(S::pong(payload));
+                        Message::Ping => {
+                            self.flush_pong();
                             None
                         }
                         Message::Pong(data) => {
@@ -2532,6 +2540,7 @@ where
                 Output::Flushed(result) => {
                     result?;
                     self.socket_flush = false;
+                    self.pong_pending = false;
                 }
                 Output::Handle(..) => {
                     // NB: No handler can have been spawned yet, since requests
@@ -2739,7 +2748,7 @@ where
             // than it is answered, or which never reads what it is sent. The
             // deadlines, the handlers and the write side are still driven, so
             // the connection keeps making progress towards reading again.
-            let wants_socket_recv = self.socket_recv && !self.is_saturated();
+            let wants_socket_recv = self.socket_recv && !self.pong_pending && !self.is_saturated();
 
             let result = {
                 let inner = Select::<S::Socket, H> {
@@ -2805,8 +2814,8 @@ where
                                 self.handle_message(bytes).await?;
                             }
                         }
-                        Message::Ping(payload) => {
-                            self.out.push_back(S::pong(payload));
+                        Message::Ping => {
+                            self.flush_pong();
                         }
                         Message::Pong(data) => {
                             self.handle_pong(data)?;
@@ -2829,6 +2838,7 @@ where
                     };
 
                     self.socket_flush = false;
+                    self.pong_pending = false;
                 }
                 Output::Handle(result, written, header, buf) => {
                     let err = 'err: {
@@ -3310,9 +3320,25 @@ where
         close_sleep.reset(deadline(Instant::now(), self.close_timeout));
     }
 
+    /// Have the pong which the socket queued for a ping flushed before anything
+    /// else is read or sent.
+    fn flush_pong(&mut self) {
+        self.socket_flush = true;
+        self.pong_pending = true;
+    }
+
     #[tracing::instrument(skip(self))]
     fn handle_ping(&mut self) -> Result<(), Error> {
         let (_, mut ping_sleep, _) = self.pinned.as_mut().project();
+
+        let now = Instant::now();
+        ping_sleep.as_mut().reset(deadline(now, self.ping_interval));
+
+        // NB: A ping which is still waiting to be sent serves just as well, and
+        // queueing another would grow the queue while the peer is not reading.
+        if !self.out.is_empty() {
+            return Ok(());
+        }
 
         let payload = self.rng.random::<u32>();
         let payload = payload.to_ne_bytes();
@@ -3323,9 +3349,6 @@ where
 
         self.out
             .push_back(S::ping(Bytes::from_owner(Vec::from(payload))));
-
-        let now = Instant::now();
-        ping_sleep.as_mut().reset(deadline(now, self.ping_interval));
         Ok(())
     }
 
@@ -3355,6 +3378,10 @@ where
 
     #[tracing::instrument(skip(self))]
     fn handle_send(&mut self) -> Result<(), Error> {
+        if self.pong_pending {
+            return Ok(());
+        }
+
         let (_, _, mut socket) = self.pinned.as_mut().project();
 
         if self.socket_send {
@@ -3985,7 +4012,6 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum TestMessage {
         Ping(Bytes),
-        Pong(Bytes),
         Binary(Vec<u8>),
         Text(Vec<u8>),
         Close(u16),
@@ -4076,10 +4102,6 @@ mod tests {
 
         fn ping(data: Bytes) -> Self::Message {
             TestMessage::Ping(data)
-        }
-
-        fn pong(data: Bytes) -> Self::Message {
-            TestMessage::Pong(data)
         }
 
         fn binary(data: &[u8]) -> Self::Message {
@@ -4217,6 +4239,7 @@ mod tests {
             out: VecDeque::new(),
             socket_send: false,
             socket_flush: false,
+            pong_pending: false,
             socket_recv: true,
             set: JoinSet::new(),
             format: Format::DEFAULT,
@@ -4496,6 +4519,60 @@ mod tests {
             sent.iter()
                 .all(|m| matches!(m, TestMessage::Binary(..) | TestMessage::Text(..)))
         );
+    }
+
+    /// A peer which sends pings but never reads the pongs must stop being read
+    /// from, or the pongs grow the server's memory without bound.
+    #[tokio::test]
+    async fn ping_flood_is_bounded() {
+        const PINGS: usize = 100_000;
+
+        fn flood(server: &mut Server<TestServerImpl, TestHandler, Channels>) {
+            let socket = socket(server);
+            socket.write_blocked = true;
+            socket.incoming.extend((0..PINGS).map(|_| Message::Ping));
+        }
+
+        let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
+        flood(&mut server);
+        run_until_idle(&mut server).await;
+        assert!(server.out.is_empty());
+        assert_eq!(socket(&mut server).incoming.len(), PINGS - 1);
+
+        // Before the format is negotiated.
+        let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
+        flood(&mut server);
+        let result = tokio::time::timeout(Duration::from_millis(100), server.negotiate()).await;
+        assert!(result.is_err(), "The connection should still be up");
+        assert!(server.out.is_empty());
+        assert_eq!(socket(&mut server).incoming.len(), PINGS - 1);
+    }
+
+    /// A peer which reads its pongs is not held back by the pings it sends.
+    #[tokio::test]
+    async fn pings_do_not_stop_reading() {
+        let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
+
+        socket(&mut server)
+            .incoming
+            .extend((0..10).map(|_| Message::Ping));
+
+        run_until_idle(&mut server).await;
+        assert!(socket(&mut server).incoming.is_empty());
+        assert!(!server.pong_pending);
+    }
+
+    /// Pings do not pile up while the peer is not reading them.
+    #[tokio::test(start_paused = true)]
+    async fn unsent_pings_do_not_pile_up() {
+        let mut server = connect_timed(Duration::from_secs(1), Duration::from_secs(60)).await;
+        socket(&mut server).write_blocked = true;
+        // NB: The sink reported that it is ready once already.
+        server.socket_send = false;
+
+        let result = tokio::time::timeout(Duration::from_secs(10), server.run()).await;
+        assert!(result.is_err(), "The connection should still be up");
+        assert_eq!(server.out.len(), 1);
     }
 
     /// The ids handed out by every clone of one pool are distinct while held,
