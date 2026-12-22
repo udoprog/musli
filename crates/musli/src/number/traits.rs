@@ -36,15 +36,8 @@ pub(crate) trait Unsigned: Sized + Copy + fmt::Debug {
     /// Calculate `self * RADIX + digit`, checking for overflow.
     fn checked_mul_add<const RADIX: u32>(self, digit: u8) -> Option<Self>;
 
-    fn is_zero(&self) -> bool;
-
     /// Calculate `self * 10 ** e`.
     fn checked_pow10(self, e: u32) -> Option<Self>;
-
-    /// Calculate `self / 10 ** e`, which fails if the division is not exact.
-    fn checked_neg_pow10(self, e: u32) -> Option<Self>;
-
-    fn checked_add(self, other: Self) -> Option<Self>;
 
     /// Reinterpret as the negative signed value of the same magnitude.
     fn negate(self) -> Option<Self::Signed>;
@@ -154,11 +147,6 @@ macro_rules! unsigned {
             }
 
             #[inline]
-            fn is_zero(&self) -> bool {
-                *self == 0
-            }
-
-            #[inline]
             fn checked_pow10(self, e: u32) -> Option<Self> {
                 static POWS: [$unsigned; count!(() $($pows)*)] = [
                     $($pows),*
@@ -171,23 +159,6 @@ macro_rules! unsigned {
                 };
 
                 self.checked_mul(n)
-            }
-
-            #[inline]
-            fn checked_neg_pow10(self, e: u32) -> Option<Self> {
-                const ONE: $unsigned = 1;
-                let div = ONE.checked_pow10(e)?;
-
-                if self % div != 0 {
-                    None
-                } else {
-                    Some(self / div)
-                }
-            }
-
-            #[inline]
-            fn checked_add(self, other: Self) -> Option<Self> {
-                <$unsigned>::checked_add(self, other)
             }
 
             #[inline]

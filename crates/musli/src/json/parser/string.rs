@@ -199,9 +199,12 @@ where
                         }
                     }
 
-                    // Every u16 outside of the surrogate ranges above is guaranteed
-                    // to be a legal char.
-                    n => char::from_u32(n as u32).unwrap(),
+                    n => match char::from_u32(n as u32) {
+                        Some(c) => c,
+                        None => {
+                            return Err(self.cx.message_at(&start, "Invalid unicode"));
+                        }
+                    },
                 };
 
                 scratch
@@ -395,6 +398,10 @@ where
 
     /// Reader implementation from a slice.
     pub(crate) fn skip_string(&mut self) -> Result<(), C::Error> {
+        let start = self.cx.mark();
+        // Index of the first byte of the string.
+        let string = self.index;
+
         loop {
             while let Some(b) = self.slice.get(self.index) {
                 if ESCAPE[*b as usize] {
@@ -405,11 +412,15 @@ where
                 self.cx.advance(1);
             }
 
+            let end = self.index;
             let b = self.next()?;
 
             match b {
                 b'"' => {
-                    return Ok(());
+                    // Escape sequences only ever consist of ASCII, so the raw
+                    // string can be validated in one go.
+                    let bytes = self.slice.get(string..end).unwrap_or_default();
+                    return self.check_utf8(bytes, &start);
                 }
                 b'\\' => {
                     self.skip_escape(true)?;

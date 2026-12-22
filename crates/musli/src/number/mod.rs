@@ -36,8 +36,8 @@ pub(crate) use self::error::Error;
 
 mod parse;
 pub(crate) use self::parse::{
-    Any, parse_any, parse_float, parse_signed, parse_signed_base, parse_unsigned,
-    parse_unsigned_base, skip,
+    Any, parse_any, parse_float, parse_float_strict, parse_signed, parse_signed_base,
+    parse_unsigned, parse_unsigned_base, skip,
 };
 
 mod swar;

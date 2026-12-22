@@ -5,7 +5,7 @@
 
 use crate::Context;
 use crate::json::parser::Parser;
-use crate::number::{self, Json, Signed, Unsigned};
+use crate::number::{self, Any, Json, Signed, Unsigned};
 
 /// Parse a number out of `p`, advancing it past the number and anchoring any
 /// diagnostic at the byte the number started on.
@@ -64,8 +64,10 @@ parse! {
 }
 
 /// Parse a number without being told which type it is wanted as.
+///
+/// A negative zero is a float, since no integer holds its sign.
 #[inline]
-pub(crate) fn parse_any<'de, C, P>(cx: C, p: &mut P) -> Result<number::Any, C::Error>
+pub(crate) fn parse_any<'de, C, P>(cx: C, p: &mut P) -> Result<Any, C::Error>
 where
     C: Context,
     P: ?Sized + Parser<'de>,
@@ -77,7 +79,11 @@ where
     match number::parse_any::<Json>(p.remaining()) {
         Ok((any, len)) => {
             p.skip(cx, len)?;
-            Ok(any)
+
+            Ok(match any {
+                Any::Signed(0) => Any::Float(-0.0),
+                any => any,
+            })
         }
         Err(error) => Err(report(cx, p, &start, error)),
     }
@@ -110,7 +116,7 @@ where
 {
     let start = cx.mark();
 
-    match number::parse_float::<Json, F>(p.remaining()) {
+    match number::parse_float_strict::<F>(p.remaining()) {
         Ok((value, len)) => {
             p.skip(cx, len)?;
             Ok(value)

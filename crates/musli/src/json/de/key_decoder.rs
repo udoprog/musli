@@ -4,9 +4,10 @@ use core::marker::PhantomData;
 use crate::Context;
 use crate::alloc::Vec;
 use crate::de::{Decoder, SizeHint, Skip, UnsizedVisitor, Visitor};
+use crate::number::{Integer, Json};
 
 use super::super::parser::{Parser, Token};
-use super::{JsonDecoder, KeySignedVisitor, KeyUnsignedVisitor, StringReference};
+use super::JsonDecoder;
 
 /// A JSON object key decoder for Müsli.
 pub(crate) struct JsonKeyDecoder<P, C, M> {
@@ -31,16 +32,24 @@ where
         }
     }
 
+    /// Decode an integer which makes up the whole key.
     #[inline]
-    fn decode_escaped_bytes<V>(mut self, visitor: V) -> Result<V::Ok, V::Error>
+    fn decode_integer<T>(mut self) -> Result<T, C::Error>
     where
-        V: UnsizedVisitor<'de, C, [u8], Error = C::Error, Allocator = C::Allocator>,
+        T: Integer,
     {
-        let mut scratch = Vec::new_in(self.cx.alloc());
+        let cx = self.cx;
+        self.parser.skip_whitespace(cx);
+        let start = cx.mark();
 
-        match self.parser.parse_string(self.cx, true, &mut scratch)? {
-            StringReference::Borrowed(string) => visitor.visit_borrowed(self.cx, string.as_bytes()),
-            StringReference::Scratch(string) => visitor.visit_ref(self.cx, string.as_bytes()),
+        let mut scratch = Vec::new_in(cx.alloc());
+        let string = self.parser.parse_string(cx, true, &mut scratch)?;
+        let bytes = string.as_str().as_bytes();
+
+        match T::parse::<Json>(bytes) {
+            Ok((value, len)) if len == bytes.len() => Ok(value),
+            Ok(..) => Err(cx.message_at(&start, "Expected an object key which is only a number")),
+            Err(error) => Err(cx.message_at(&start, error)),
         }
     }
 }
@@ -86,62 +95,67 @@ where
 
     #[inline]
     fn decode_u8(self) -> Result<u8, Self::Error> {
-        self.decode_escaped_bytes(KeyUnsignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_u16(self) -> Result<u16, Self::Error> {
-        self.decode_escaped_bytes(KeyUnsignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_u32(self) -> Result<u32, Self::Error> {
-        self.decode_escaped_bytes(KeyUnsignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_u64(self) -> Result<u64, Self::Error> {
-        self.decode_escaped_bytes(KeyUnsignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_u128(self) -> Result<u128, Self::Error> {
-        self.decode_escaped_bytes(KeyUnsignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_i8(self) -> Result<i8, Self::Error> {
-        self.decode_escaped_bytes(KeySignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_i16(self) -> Result<i16, Self::Error> {
-        self.decode_escaped_bytes(KeySignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_i32(self) -> Result<i32, Self::Error> {
-        self.decode_escaped_bytes(KeySignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_i64(self) -> Result<i64, Self::Error> {
-        self.decode_escaped_bytes(KeySignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_i128(self) -> Result<i128, Self::Error> {
-        self.decode_escaped_bytes(KeySignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_usize(self) -> Result<usize, Self::Error> {
-        self.decode_escaped_bytes(KeyUnsignedVisitor::new())
+        self.decode_integer()
     }
 
     #[inline]
     fn decode_isize(self) -> Result<isize, Self::Error> {
-        self.decode_escaped_bytes(KeySignedVisitor::new())
+        self.decode_integer()
+    }
+
+    #[inline]
+    fn decode_char(self) -> Result<char, Self::Error> {
+        JsonDecoder::<_, _, M>::new(self.cx, self.parser).decode_char()
     }
 
     #[inline]

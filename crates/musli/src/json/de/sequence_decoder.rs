@@ -45,28 +45,30 @@ where
 
     fn parse_next_value(&mut self) -> Result<bool, C::Error> {
         let first = mem::take(&mut self.first);
+        let mut token = self.parser.lex(self.cx);
 
-        loop {
-            let token = self.parser.lex(self.cx);
-
-            if token.is_value() {
-                return Ok(true);
-            }
-
-            match token {
-                Token::Comma if !first => {
-                    self.parser.skip(self.cx, 1)?;
-                }
-                Token::CloseBracket => {
-                    return Ok(false);
-                }
-                _ => {
-                    return Err(self.cx.message(format_args!(
-                        "Expected value or closing bracket `]`, but found {token}"
-                    )));
-                }
-            }
+        if matches!(token, Token::CloseBracket) {
+            return Ok(false);
         }
+
+        if !first {
+            if !matches!(token, Token::Comma) {
+                return Err(self.cx.message(format_args!(
+                    "Expected `,` or closing bracket `]`, but found {token}"
+                )));
+            }
+
+            self.parser.skip(self.cx, 1)?;
+            token = self.parser.lex(self.cx);
+        }
+
+        if !token.is_value() {
+            return Err(self
+                .cx
+                .message(format_args!("Expected value, but found {token}")));
+        }
+
+        Ok(true)
     }
 
     #[inline]

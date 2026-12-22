@@ -10,9 +10,11 @@
 ///
 /// This governs integers exactly. Floats are only steered by it as far as
 /// deciding what to pick off before the digits reach the conversion in
-/// [`dec2flt`], which accepts a superset of all of them.
+/// [`dec2flt`], which accepts a superset of all of them. JSON documents are held
+/// to it by [`parse_float_strict`].
 ///
 /// [`dec2flt`]: crate::dec2flt
+/// [`parse_float_strict`]: super::parse_float_strict
 pub(crate) trait Syntax {
     /// Whether a number may carry a leading `+`.
     ///
