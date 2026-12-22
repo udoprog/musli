@@ -1571,6 +1571,37 @@ async fn close_stops_the_service() {
     server.shutdown().await;
 }
 
+/// Nothing keeps waiting for a service which has finished, although the value
+/// itself is still around.
+#[tokio::test]
+async fn a_finished_service_leaves_nobody_waiting() {
+    let server = TestServer::new().await;
+    let mut service = tungstenite029::connect(server.url()).build();
+    let handle = service.handle().clone();
+
+    let task = tokio::spawn({
+        let handle = handle.clone();
+
+        async move {
+            timeout!(handle.wait_until_open()).expect("Failed to open connection");
+            handle.close();
+        }
+    });
+
+    timeout!(service.run()).expect("Client service failed");
+    timeout!(task).expect("Closing task panicked");
+
+    let mut listener = handle.on_broadcast::<api::Tick>();
+    let error = timeout!(handle.wait_until_open()).expect_err("Nothing opens the connection");
+    assert!(error.is_not_connected(), "{error}");
+    assert!(timeout!(listener.recv()).is_none());
+
+    // Running it again returns at once.
+    timeout!(service.run()).expect("Client service failed");
+    drop(service);
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn multiple_clients() {
     let server = TestServer::new().await;

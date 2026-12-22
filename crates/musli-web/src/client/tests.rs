@@ -449,3 +449,72 @@ async fn backoff_starts_over_once_open() {
     negotiated(&mut service);
     assert_eq!(service.timeout, INITIAL_TIMEOUT);
 }
+
+struct MockTick;
+
+impl api::Broadcast for MockTick {
+    const ID: MessageId = MessageId::CONNECT;
+
+    fn __do_not_implement_broadcast() {}
+}
+
+/// Once the service has finished, nothing keeps waiting for it although the
+/// value is still around, and it cannot be used again.
+#[tokio::test]
+async fn finished_service_is_gone() {
+    let mut service = connect::<MockImpl>("mock://").build();
+    let mut rx = negotiating(&mut service).await;
+    negotiated(&mut service);
+
+    let handle = service.handle().clone();
+    let mut states = handle.on_state_change();
+    let mut unchanged = handle.on_state_change();
+    let mut listener = handle.on_broadcast::<MockTick>();
+    assert_eq!(states.state(), State::Open);
+
+    handle.close();
+
+    // Queued behind the close, so it is never sent.
+    let (command, mut queued) = request(&service, 101);
+    assert!(handle.shared.send(command).is_ok());
+
+    service.run().await.unwrap();
+
+    let error = rx.try_recv().unwrap().unwrap_err();
+    assert!(error.is_connection_lost(), "{error}");
+
+    let error = queued.try_recv().unwrap().unwrap_err();
+    assert!(error.is_not_connected(), "{error}");
+
+    let error = handle.wait_until_open().await.unwrap_err();
+    assert!(error.is_not_connected(), "{error}");
+
+    assert!(listener.recv_raw().await.is_none());
+    let mut late = handle.on_broadcast::<MockTick>();
+    assert!(late.recv_raw().await.is_none());
+
+    // The state it ended in is still reported.
+    assert_eq!(states.changed().await, Some(State::Closed));
+    assert_eq!(states.changed().await, None);
+    assert!(!states.wait_until(State::Open).await);
+    assert!(unchanged.wait_until(State::Closed).await);
+    assert_eq!(unchanged.changed().await, None);
+
+    let error = service.try_connect().await.unwrap_err();
+    assert!(error.is_not_connected(), "{error}");
+    service.run().await.unwrap();
+    assert!(service.socket.is_none());
+}
+
+/// A listener made after the service was dropped is closed from the start.
+#[tokio::test]
+async fn broadcast_listener_after_drop_is_closed() {
+    let service = connect::<MockImpl>("mock://").build();
+    let handle = service.handle().clone();
+    let mut states = handle.on_state_change();
+    drop(service);
+
+    let mut listener = handle.on_broadcast::<MockTick>();
+    assert!(listener.recv_raw().await.is_none());
+    assert_eq!(states.changed().await, None);
+}

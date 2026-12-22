@@ -409,6 +409,12 @@ impl Error {
         Self::new(ErrorKind::NotConnected("Client is not connected"))
     }
 
+    /// There is no service to send anything.
+    #[inline]
+    const fn service_down() -> Self {
+        Self::new(ErrorKind::NotConnected("Client service is down"))
+    }
+
     /// Check if the error is caused by an empty packet.
     ///
     /// # Examples
@@ -431,7 +437,7 @@ impl Error {
     /// connection to send it over.
     ///
     /// This is the error which is produced if a request is performed while the
-    /// service is not connected, after it has been dropped, or over a
+    /// service is not connected, after it has finished or been dropped, or over a
     /// [`Channel`] from before the service reconnected. Since the server
     /// never saw the request, it is safe to send it again once the connection
     /// is open. See [`Handle::wait_until_open`] for how to wait until the
@@ -875,8 +881,8 @@ struct Shared {
     generation: AtomicU32,
     state: watch::Sender<State>,
     broadcasts: Mutex<Broadcasts>,
-    /// Set once the service driving this state is gone, at which point no
-    /// further state changes can be observed.
+    /// Set once the service driving this state is gone or has finished, at
+    /// which point no further state changes happen.
     gone: AtomicBool,
     /// The format which is actually in effect, as agreed by the [negotiation
     /// protocol]. This can differ from the requested format if the server did
@@ -933,7 +939,8 @@ impl Shared {
         self.gone.load(Ordering::Acquire)
     }
 
-    /// Mark the service as gone and wake up anyone waiting for a state change.
+    /// Mark the service as gone, wake up anyone waiting for a state change and
+    /// close every broadcast listener.
     fn set_gone(&self) {
         self.gone.store(true, Ordering::Release);
         // NB: Unlike `send_if_modified` this always notifies, which is needed
@@ -944,14 +951,19 @@ impl Shared {
                 *state = State::Closed;
             }
         });
+
+        // NB: Cleared after the flag is set, which `Handle::on_broadcast` looks
+        // at under the same lock, so that no listener is added after this.
+        self.broadcasts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     #[inline]
     fn send(&self, command: Command) -> Result<()> {
         if self.tx.send(command).is_err() {
-            return Err(Error::new(ErrorKind::NotConnected(
-                "Client service is down",
-            )));
+            return Err(Error::service_down());
         }
 
         Ok(())
@@ -1388,7 +1400,11 @@ where
     /// at that point are failed.
     ///
     /// This returns once [`Handle::close`] has been called, or the connection
-    /// has been lost while reconnecting is disabled.
+    /// has been lost while reconnecting is disabled. The service has then
+    /// finished and never connects again: calling this again returns at once,
+    /// and [`Service::try_connect`] fails. Every [`Handle`] sees the service as
+    /// gone just as if it had been dropped, so nothing keeps waiting for it. To
+    /// connect again, build another service.
     ///
     /// # Errors
     ///
@@ -1404,14 +1420,24 @@ where
     /// Errors right away, without connecting, if a header was passed to
     /// [`ServiceBuilder::header`] which cannot be sent.
     pub async fn run(&mut self) -> Result<()> {
+        if self.invalid_header.is_none() {
+            self.drive().await;
+        }
+
+        self.shutdown().await;
+
         if let Some(header) = &self.invalid_header {
             return Err(Error::new(ErrorKind::InvalidHeader(header.clone())));
         }
 
-        if let Some(stopped) = &self.stopped {
-            return Err(stopped.error());
+        match &self.stopped {
+            Some(stopped) => Err(stopped.error()),
+            None => Ok(()),
         }
+    }
 
+    /// Drive the connection until the service is closed.
+    async fn drive(&mut self) {
         while !self.closed {
             let output = {
                 let rx = &mut self.rx;
@@ -1441,8 +1467,8 @@ where
                 }
                 Output::Command(command) => {
                     let Some(command) = command else {
-                        // Every handle has been dropped and no more commands
-                        // can be received.
+                        // No more commands can be received.
+                        self.closed = true;
                         break;
                     };
 
@@ -1486,13 +1512,6 @@ where
                     }
                 }
             }
-        }
-
-        self.shutdown().await;
-
-        match &self.stopped {
-            Some(stopped) => Err(stopped.error()),
-            None => Ok(()),
         }
     }
 
@@ -1584,10 +1603,19 @@ where
     ///
     /// Errors without connecting if a header was passed to
     /// [`ServiceBuilder::header`] which cannot be sent, see
-    /// [`Error::is_invalid_header`].
+    /// [`Error::is_invalid_header`], or if the service has finished, see
+    /// [`Service::run`].
     pub async fn try_connect(&mut self) -> Result<()> {
         if let Some(header) = &self.invalid_header {
             return Err(Error::new(ErrorKind::InvalidHeader(header.clone())));
+        }
+
+        if let Some(stopped) = &self.stopped {
+            return Err(stopped.error());
+        }
+
+        if self.closed {
+            return Err(Error::service_down());
         }
 
         if self.socket.is_some() {
@@ -1655,16 +1683,28 @@ where
 
     /// Shut the service down for good.
     async fn shutdown(&mut self) {
-        if let Some(mut socket) = self.socket.take() {
+        self.closed = true;
+        let socket = self.socket.take();
+        self.finish();
+
+        if let Some(mut socket) = socket {
             _ = socket.close().await;
         }
+    }
 
-        // NB: Kept, since it is what explains why the service stopped.
-        if !self.shared.state.borrow().is_terminal() {
-            self.emit_state(State::Closed);
-        }
-
+    /// Tell everyone who is waiting for the service that it is gone.
+    fn finish(&mut self) {
+        self.shared.set_gone();
         self.close_pending(|| Error::new(ErrorKind::ConnectionLost("Client service closed")));
+
+        // NB: Closed first, so that nothing is queued behind what is drained.
+        self.rx.close();
+
+        while let Ok(command) = self.rx.try_recv() {
+            if let Command::Send { pending, .. } = command {
+                pending.error(Error::service_down());
+            }
+        }
     }
 
     fn schedule_reconnect(&mut self) {
@@ -2063,19 +2103,7 @@ where
     T: ClientImpl,
 {
     fn drop(&mut self) {
-        self.shared.set_gone();
-
-        for (_, pending) in self.pending.drain() {
-            pending.error(Error::new(ErrorKind::ConnectionLost(
-                "Client service closed",
-            )));
-        }
-
-        self.shared
-            .broadcasts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        self.finish();
     }
 }
 
@@ -2146,8 +2174,12 @@ impl Handle {
     /// through [`State::Refused`].
     #[inline]
     pub fn on_state_change(&self) -> StateListener {
+        let rx = self.shared.state.subscribe();
+        let last = rx.borrow().clone();
+
         StateListener {
-            rx: self.shared.state.subscribe(),
+            last,
+            rx,
             shared: self.shared.clone(),
         }
     }
@@ -2158,11 +2190,13 @@ impl Handle {
     /// before performing the first request unless you are prepared to handle
     /// the [`Error::is_not_connected`] error.
     ///
-    /// This errors if the [`Service`] driving the connection is gone, since the
-    /// connection can then never be established, and with an error for which
+    /// This errors if the [`Service`] driving the connection is gone or has
+    /// [finished], since the connection can then never be established, and with an error for which
     /// [`Error::is_incompatible`] holds if the server states another
     /// application version, see [`ServiceBuilder::app_version`], or one for
     /// which [`Error::is_refused`] holds if the server refused the connection.
+    ///
+    /// [finished]: Service::run
     pub async fn wait_until_open(&self) -> Result<()> {
         let mut rx = self.shared.state.subscribe();
 
@@ -2179,9 +2213,7 @@ impl Handle {
             }
 
             if self.shared.is_gone() || rx.changed().await.is_err() {
-                return Err(Error::new(ErrorKind::NotConnected(
-                    "Client service is down",
-                )));
+                return Err(Error::service_down());
             }
         }
     }
@@ -2373,7 +2405,11 @@ impl Handle {
     /// keeps accumulating broadcasts. Drop or [`clear`] a listener which is no
     /// longer of interest.
     ///
+    /// If the [`Service`] is gone or has [finished], [`Listener::recv`] returns
+    /// `None` right away.
+    ///
     /// [`clear`]: Listener::clear
+    /// [finished]: Service::run
     pub fn on_broadcast<T>(&self) -> Listener<T>
     where
         T: api::Broadcast,
@@ -2387,13 +2423,19 @@ impl Handle {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
 
-            broadcasts.entry(T::ID).or_default().insert(tx)
+            // NB: Nothing would ever remove it, so the sender is dropped, which
+            // closes the listener.
+            if self.shared.is_gone() {
+                None
+            } else {
+                Some(broadcasts.entry(T::ID).or_default().insert(tx))
+            }
         };
 
         Listener {
-            shared: Some(self.shared.clone()),
+            shared: index.is_some().then(|| self.shared.clone()),
             id: T::ID,
-            index,
+            index: index.unwrap_or_default(),
             rx,
             _marker: PhantomData,
         }
@@ -2401,7 +2443,8 @@ impl Handle {
 
     /// Close the service.
     ///
-    /// This causes [`Service::run`] to return.
+    /// This causes [`Service::run`] to return, after which the service has
+    /// finished and does not connect again.
     #[inline]
     pub fn close(&self) {
         _ = self.shared.tx.send(Command::Close);
@@ -2695,6 +2738,8 @@ impl<T> fmt::Debug for Listener<T> {
 ///
 /// Constructed through [`Handle::on_state_change`].
 pub struct StateListener {
+    /// The last state which was returned.
+    last: State,
     rx: watch::Receiver<State>,
     shared: Arc<Shared>,
 }
@@ -2708,29 +2753,37 @@ impl StateListener {
 
     /// Wait for the state to change and return the new state.
     ///
-    /// Returns `None` if the [`Service`] driving the connection is gone.
+    /// Returns `None` once the [`Service`] driving the connection is gone or has
+    /// [finished], and the state it ended in has been returned.
+    ///
+    /// [finished]: Service::run
     #[inline]
     pub async fn changed(&mut self) -> Option<State> {
-        if self.shared.is_gone() {
+        if !self.shared.is_gone() {
+            self.rx.changed().await.ok()?;
+        }
+
+        let state = self.rx.borrow_and_update().clone();
+
+        // NB: Going away wakes up the listener whether or not the state changed
+        // along with it.
+        if self.shared.is_gone() && state == self.last {
             return None;
         }
 
-        self.rx.changed().await.ok()?;
-
-        if self.shared.is_gone() {
-            return None;
-        }
-
-        Some(self.rx.borrow_and_update().clone())
+        self.last = state.clone();
+        Some(state)
     }
 
     /// Wait until the observed state is `state`.
     ///
-    /// Returns `false` if the [`Service`] driving the connection is gone before
-    /// the state could be observed.
+    /// Returns `false` if the [`Service`] driving the connection is gone or has
+    /// finished before the state could be observed.
     pub async fn wait_until(&mut self, state: State) -> bool {
         loop {
-            if *self.rx.borrow_and_update() == state {
+            self.last = self.rx.borrow_and_update().clone();
+
+            if self.last == state {
                 return true;
             }
 
@@ -2749,6 +2802,7 @@ impl Clone for StateListener {
     #[inline]
     fn clone(&self) -> Self {
         Self {
+            last: self.last.clone(),
             rx: self.rx.clone(),
             shared: self.shared.clone(),
         }
