@@ -1,14 +1,15 @@
 use std::cell::RefCell;
+#[cfg(not(feature = "verbose"))]
 use std::collections::HashMap;
 use std::fmt::{self, Write};
 
 use proc_macro2::Span;
 
-use super::attr::{ModeIdent, ModeKind};
+use super::attr::ModeIdent;
 
 struct Inner {
     b1: String,
-    modes: HashMap<ModeKind, ModeIdent>,
+    modes: Vec<ModeIdent>,
     errors: Vec<syn::Error>,
     #[cfg(not(feature = "verbose"))]
     names: HashMap<String, usize>,
@@ -26,7 +27,7 @@ impl Ctxt {
         Self {
             inner: RefCell::new(Inner {
                 b1: String::new(),
-                modes: HashMap::new(),
+                modes: Vec::new(),
                 errors: Vec::new(),
                 #[cfg(not(feature = "verbose"))]
                 names: HashMap::new(),
@@ -36,12 +37,13 @@ impl Ctxt {
         }
     }
 
-    /// Register a new mode.
+    /// Register a mode, unless it already is.
     pub(crate) fn register_mode(&self, mode: ModeIdent) {
-        self.inner
-            .borrow_mut()
-            .modes
-            .insert(mode.kind.clone(), mode);
+        let mut inner = self.inner.borrow_mut();
+
+        if !inner.modes.iter().any(|m| m.kind == mode.kind) {
+            inner.modes.push(mode);
+        }
     }
 
     /// Test if context contains errors.
@@ -70,9 +72,9 @@ impl Ctxt {
         std::mem::take(&mut self.inner.borrow_mut().errors)
     }
 
-    /// Get all extra modes specified.
+    /// Get all extra modes specified, in the order they were registered.
     pub(crate) fn modes(&self) -> Vec<ModeIdent> {
-        self.inner.borrow().modes.values().cloned().collect()
+        self.inner.borrow().modes.clone()
     }
 
     pub(crate) fn reset(&self) {
