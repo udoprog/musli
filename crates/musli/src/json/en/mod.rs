@@ -29,7 +29,7 @@ pub(crate) struct JsonEncoder<W, C, M> {
 }
 
 impl<W, C, M> JsonEncoder<W, C, M> {
-    /// Construct a new fixed width message encoder.
+    /// Construct a new encoder.
     #[inline]
     pub(crate) fn new(cx: C, writer: W) -> Self {
         Self {

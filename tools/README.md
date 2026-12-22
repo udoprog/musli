@@ -1,7 +1,7 @@
 # Tools used with Müsli development
 
-Note that the `--report <id>` argument is available to filter out to use
-parameters for one specific report (by `id`).
+Note that the `--report <id>` argument is available to only use the parameters
+for one specific report (by `id`).
 
 ```sh
 cargo run -p tools -- bench --report full

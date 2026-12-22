@@ -154,7 +154,7 @@ pub(crate) enum Kind {
 
 /// A type tag.
 ///
-/// The [Kind] of the element is indicates by its 2 MSBs, and remaining 6 bits
+/// The [Kind] of the element is indicated by its 3 MSBs, and remaining 5 bits
 /// is the data field. The exact use of the data field depends on the [Kind] in
 /// question. It is primarily used to smuggle extra data for the kind in
 /// question.

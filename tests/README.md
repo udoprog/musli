@@ -11,14 +11,12 @@ This does include a fairly sophisticated benchmarking suite.
 To run the benchmarks included in this crate, use the separate [`tools`
 crate].
 
-```rust
-cargo run -p tools -- --bench --force
+```sh
+cargo run -p tools -- report --release
 ```
 
-> **Note:** `--force` will overwriting existing violing plots.
-
 This will ensure that only crates with comparable feature sets are grouped
-together, and at the end generate a `benchmarks-new/index.md` report.
+together, and at the end generate a `benchmarks/index.md` report.
 
 <br>
 

@@ -16,7 +16,7 @@ mod value;
 
 use core::marker;
 
-/// Convenient result alias for use with `musli_value`.
+/// Convenient result alias for use with `musli::value`.
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub type Result<T, E = Error> = core::result::Result<T, E>;

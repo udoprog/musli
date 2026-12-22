@@ -23,7 +23,7 @@ where
 }
 
 impl<const OPT: Options, const PACK: bool, R, C, M> StorageDecoder<OPT, PACK, R, C, M> {
-    /// Construct a new fixed width message decoder.
+    /// Construct a new decoder.
     #[inline]
     pub(crate) fn new(cx: C, reader: R) -> Self {
         Self {

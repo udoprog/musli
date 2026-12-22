@@ -3,7 +3,7 @@ use core::fmt;
 use super::type_hint::{NumberHint, TypeHint};
 
 crate::macros::implement_error! {
-    /// Error raised during wire encoding.
+    /// Error raised during value encoding.
     pub struct Error;
 }
 
