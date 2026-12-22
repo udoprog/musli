@@ -96,7 +96,7 @@ pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
             .push(syn::parse_quote!(#allocator_ident: #allocator_t));
     }
 
-    if !b.bounds.is_empty() && !b.decode_bounds.is_empty() {
+    if !b.bounds.is_empty() || !b.decode_bounds.is_empty() {
         generics.make_where_clause().predicates.extend(
             b.bounds
                 .iter()
@@ -386,8 +386,10 @@ fn decode_default_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<To
     let variant_tag_var = b.cx.ident("variant_tag");
     let tag_static = b.cx.ident("TAG");
 
+    let content = quote!(#variant_decoder_t::decode_value(#variant_decoder_var)?);
+
     let (decode_name, output_enum, name_type, output_arms, fallback) =
-        decode_variant_name(cx, b, en, &variant_decoder_var, &variant_tag_var)?;
+        decode_variant_name(cx, b, en, &variant_decoder_var, &variant_tag_var, &content)?;
 
     let arms = output_arms.iter().flat_map(|(v, pat, tag_value)| {
         let name = v.st.name.value;
@@ -503,8 +505,14 @@ fn decode_internal(
     let tag_static = b.cx.ident("TAG");
     let mark_var = b.cx.ident("mark");
 
-    let (decode_name, output_enum, name_type, output_arms, fallback) =
-        decode_variant_name(cx, b, en, &variant_decoder_var, &variant_tag_var)?;
+    let (decode_name, output_enum, name_type, output_arms, fallback) = decode_variant_name(
+        cx,
+        b,
+        en,
+        &variant_decoder_var,
+        &variant_tag_var,
+        decoder_var,
+    )?;
 
     let tag_value = tag.value;
 
@@ -695,6 +703,7 @@ fn decode_adjacent(
     let field_name = b.cx.ident("field_name");
     let field_name_var = b.cx.ident("field_name");
     let field_var = b.cx.ident("field");
+    let is_fallback_var = b.cx.ident("is_fallback");
     let outcome_type = b.cx.type_with_span("Outcome", Span::call_site());
     let buf_type = b.cx.type_with_span("B", Span::call_site());
     let outcome_var = b.cx.ident("outcome");
@@ -709,8 +718,36 @@ fn decode_adjacent(
 
     let type_name = en.name.value;
 
-    let (decode_name, output_enum, name_type, output_arms, fallback) =
-        decode_variant_name(cx, b, en, &variant_decoder_var, &variant_tag_var)?;
+    let (decode_name, output_enum, name_type, output_arms, fallback) = decode_variant_name(
+        cx,
+        b,
+        en,
+        &variant_decoder_var,
+        &variant_tag_var,
+        &body_decoder_var,
+    )?;
+
+    // An unknown variant might not have any content, in which case there is
+    // nothing to skip over.
+    let missing_content = en.fallback.map(|ident| {
+        let known = output_arms
+            .iter()
+            .filter(|(v, _, _)| v.ident != ident)
+            .map(|(_, pat, _)| quote!(#pat => false));
+
+        quote! {
+            if let #option::Some(#variant_tag_var) = #name_var {
+                let #is_fallback_var = match #variant_tag_var {
+                    #(#known,)*
+                    _ => true,
+                };
+
+                if #is_fallback_var {
+                    break #result::Ok(Self::#ident {});
+                }
+            }
+        }
+    });
 
     let tag_value = tag.value;
     let content_value = content.value;
@@ -770,7 +807,7 @@ fn decode_adjacent(
                     }
                     #content_arm => {
                         let #option::Some(#variant_tag_var) = #name_var else {
-                            return #result::Err(#messages::missing_adjacent_tag(#ctx_var, #type_name, &#content_value));
+                            return #result::Err(#messages::missing_adjacent_tag(#ctx_var, #type_name, &#tag_value));
                         };
 
                         let #body_decoder_var = #entry_decoder_t::decode_value(#entry_var)?;
@@ -817,7 +854,7 @@ fn decode_adjacent(
                     }
                     #outcome_type::Content => {
                         let #option::Some(#variant_tag_var) = #name_var else {
-                            return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#tag_value));
+                            return #result::Err(#messages::missing_adjacent_tag(#ctx_var, #type_name, &#tag_value));
                         };
 
                         let #body_decoder_var = #entry_decoder_t::decode_value(#entry_var)?;
@@ -864,10 +901,11 @@ fn decode_adjacent(
         #enter
 
         #decoder_t::decode_map_hint(#decoder_var, #struct_hint_static, move |#struct_decoder_var| {
-            let mut #name_var = #option::None;
+            let mut #name_var: #option<#name_type> = #option::None;
 
             let #output_var = loop {
                 let #option::Some(mut #entry_var) = #map_decoder_t::decode_entry(#struct_decoder_var)? else {
+                    #missing_content
                     return #result::Err(#messages::expected_field_adjacent(#ctx_var, #type_name, &#tag_static, &#content_static));
                 };
 
@@ -884,12 +922,17 @@ fn decode_adjacent(
     Ok(decode)
 }
 
+/// Decode the name of a variant.
+///
+/// The `content` expression is the decoder for the content of the variant, which
+/// is skipped over if the fallback variant is used.
 fn decode_variant_name<'a>(
     cx: &Ctxt<'_>,
     b: &Build<'_>,
     en: &'a Enum<'a>,
     variant_decoder_var: &syn::Ident,
     variant_tag_var: &syn::Ident,
+    content: &dyn ToTokens,
 ) -> Result<(
     TokenStream,
     TokenStream,
@@ -905,7 +948,6 @@ fn decode_variant_name<'a>(
         result,
         messages,
         skip,
-        variant_decoder_t,
         ..
     } = b.tokens;
 
@@ -919,7 +961,7 @@ fn decode_variant_name<'a>(
     let mut fallback = match en.fallback {
         Some(ident) => {
             quote! {{
-                if #skip(#variant_decoder_t::decode_value(#variant_decoder_var)?)? {
+                if #skip(#content)? {
                     return #result::Err(#messages::invalid_variant_tag(#ctx_var, #type_name, &#variant_tag_var));
                 }
 

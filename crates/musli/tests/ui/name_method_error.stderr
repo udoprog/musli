@@ -1,0 +1,5 @@
+error: #[musli(name(method = ..))]: Bad value, expected one of "sized", "unsized", "unsized_bytes"
+ --> tests/ui/name_method_error.rs:4:35
+  |
+4 | #[musli(name(type = u32, method = "value"))]
+  |                                   ^^^^^^^

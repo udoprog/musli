@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
@@ -99,7 +99,7 @@ pub(crate) enum BuildData<'a> {
 impl BuildData<'_> {
     fn validate(
         &self,
-        _: Only,
+        only: Only,
         cx: &Ctxt,
         mode: &Mode<'_>,
         enum_tag: Option<Span>,
@@ -125,7 +125,7 @@ impl BuildData<'_> {
                     );
                 }
 
-                body.validate(cx, mode, "struct", "structs");
+                body.validate(only, cx, mode, "struct", "structs");
             }
             BuildData::Enum(en) => {
                 match en.packing {
@@ -155,11 +155,22 @@ impl BuildData<'_> {
                             cx.error_span(span, format_args!("In {mode} a #[{ATTR}(untagged)] enum cannot use #[{ATTR}(content)]"));
                         }
                     }
-                    _ => (),
+                    (_, Packing::Tagged) => {
+                        if let (None, Some(span)) = (enum_tag, enum_content) {
+                            cx.error_span(
+                                span,
+                                format_args!(
+                                    "In {mode} the #[{ATTR}(content)] attribute requires #[{ATTR}(tag)] to be specified"
+                                ),
+                            );
+                        }
+                    }
                 }
 
+                en.validate_names(only, cx, mode);
+
                 for v in &en.variants {
-                    v.st.validate(cx, mode, "variant", "variants");
+                    v.st.validate(only, cx, mode, "variant", "variants");
 
                     if let ((_, Packing::Packed), Some(span)) = (v.st.packing, enum_tag) {
                         cx.error_span(
@@ -234,13 +245,53 @@ impl<'a> Body<'a> {
         Ok(f)
     }
 
+    /// Validate that no two fields have the same name.
+    fn validate_names(&self, only: Only, cx: &Ctxt, mode: &Mode<'_>, singular: &'static str) {
+        let (_, Packing::Tagged) = self.packing else {
+            return;
+        };
+
+        let mut names = HashMap::new();
+
+        for f in self.unskipped_fields() {
+            // A pattern replaces the name when decoding.
+            if matches!(only, Only::Decode) && f.pattern.is_some() {
+                continue;
+            }
+
+            let Some(name) = LiteralName::new(&f.name) else {
+                continue;
+            };
+
+            // Fields which are all conditionally encoded can share a name, since
+            // only one of them might be encoded at a time.
+            let shared = matches!(only, Only::Encode) && f.skip_encoding_if.is_some();
+            let others = names.entry(name).or_insert(None);
+
+            if matches!(*others, Some(others) if !(shared && others)) {
+                cx.error_span(
+                    f.name_span.unwrap_or(f.span),
+                    format_args!(
+                        "In {mode} the {singular} has more than one field with the name {}",
+                        f.name.to_token_stream()
+                    ),
+                );
+            }
+
+            *others = Some(shared && others.unwrap_or(true));
+        }
+    }
+
     pub(crate) fn validate(
         &self,
+        only: Only,
         cx: &Ctxt,
         mode: &Mode<'_>,
         singular: &'static str,
         plural: &'static str,
     ) {
+        self.validate_names(only, cx, mode, singular);
+
         match self.packing {
             (_, Packing::Packed) => {
                 let mut last_default = None;
@@ -363,10 +414,82 @@ pub(crate) struct Enum<'a> {
     pub(crate) fallback: Option<&'a syn::Ident>,
 }
 
+impl Enum<'_> {
+    /// Validate that no two variants have the same name.
+    ///
+    /// This only applies to decoding, where the latter variant could never be
+    /// decoded. Encoding several variants as the same name is not ambiguous.
+    fn validate_names(&self, only: Only, cx: &Ctxt, mode: &Mode<'_>) {
+        if !matches!(only, Only::Decode) {
+            return;
+        }
+
+        // Untagged variants have no name, unless every variant is empty.
+        if let (EnumTagging::Default, (_, Packing::Untagged)) = (&self.enum_tagging, self.packing) {
+            return;
+        }
+
+        let mut names = HashSet::new();
+
+        for v in &self.variants {
+            // A pattern replaces the name when decoding.
+            if v.pattern.is_some() {
+                continue;
+            }
+
+            let Some(name) = LiteralName::new(&v.name) else {
+                continue;
+            };
+
+            if !names.insert(name) {
+                cx.error_span(
+                    v.name_span.unwrap_or(v.span),
+                    format_args!(
+                        "In {mode} the enum has more than one variant with the name {}",
+                        v.name.to_token_stream()
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// The value of a name which is a literal, which can be compared to others.
+#[derive(PartialEq, Eq, Hash)]
+enum LiteralName {
+    Str(String),
+    Bytes(Vec<u8>),
+    Byte(u8),
+    Char(char),
+    Int(String),
+    Bool(bool),
+}
+
+impl LiteralName {
+    fn new(expr: &syn::Expr) -> Option<Self> {
+        let syn::Expr::Lit(syn::ExprLit { lit, .. }) = expr else {
+            return None;
+        };
+
+        Some(match lit {
+            syn::Lit::Str(lit) => Self::Str(lit.value()),
+            syn::Lit::ByteStr(lit) => Self::Bytes(lit.value()),
+            syn::Lit::Byte(lit) => Self::Byte(lit.value()),
+            syn::Lit::Char(lit) => Self::Char(lit.value()),
+            // This excludes the suffix, which does not affect the value.
+            syn::Lit::Int(lit) => Self::Int(lit.base10_digits().to_owned()),
+            syn::Lit::Bool(lit) => Self::Bool(lit.value),
+            _ => return None,
+        })
+    }
+}
+
 pub(crate) struct Variant<'a> {
     pub(crate) span: Span,
     pub(crate) index: usize,
+    pub(crate) ident: &'a syn::Ident,
     pub(crate) name: syn::Expr,
+    pub(crate) name_span: Option<Span>,
     pub(crate) pattern: Option<&'a syn::Pat>,
     pub(crate) st: Body<'a>,
     pub(crate) patterns: Punctuated<syn::FieldPat, Token![,]>,
@@ -610,7 +733,8 @@ fn setup_variant<'a>(
         e.type_attr.name_method(mode),
     );
 
-    let (name, _) = expander::expand_name(data, mode, type_name_all, Some(data.ident));
+    let (name, variant_name_span) =
+        expander::expand_name(data, mode, type_name_all, Some(data.ident));
 
     let pattern = data.attr.pattern(mode).map(|(_, p)| p);
 
@@ -658,7 +782,9 @@ fn setup_variant<'a>(
     Variant {
         span: data.span,
         index: data.index,
+        ident: data.ident,
         name,
+        name_span: variant_name_span,
         pattern,
         patterns,
         st,

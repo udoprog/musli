@@ -835,6 +835,18 @@ pub(crate) enum FieldEncoding {
     Default,
 }
 
+impl fmt::Display for FieldEncoding {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FieldEncoding::Packed => write!(f, "packed"),
+            FieldEncoding::Bytes => write!(f, "bytes"),
+            FieldEncoding::Trace => write!(f, "trace"),
+            FieldEncoding::Default => write!(f, "default"),
+        }
+    }
+}
+
 layer! {
     Field, FieldNew, FieldLayer {
         /// Module to use when decoding.
@@ -860,6 +872,44 @@ layer! {
 }
 
 impl Field {
+    /// Report field encodings which are never used, since a custom path is
+    /// always used instead.
+    fn validate_encoding(&self, cx: &Ctxt) {
+        let layers = core::iter::once((&self.root, None))
+            .chain(self.modes.values().map(|m| (m, Some(&self.root))));
+
+        for (layer, base) in layers {
+            let encode =
+                |l: &FieldLayer| l.encode_path.encode.is_some() || l.encode_path.any.is_some();
+            let decode =
+                |l: &FieldLayer| l.decode_path.decode.is_some() || l.decode_path.any.is_some();
+
+            let encode = encode(layer) || base.is_some_and(encode);
+            let decode = decode(layer) || base.is_some_and(decode);
+
+            let unused = [
+                (&layer.encoding.any, encode && decode),
+                (&layer.encoding.encode, encode),
+                (&layer.encoding.decode, decode),
+            ];
+
+            for (encoding, unused) in unused {
+                let Some((span, encoding)) = encoding else {
+                    continue;
+                };
+
+                if unused {
+                    cx.error_span(
+                        *span,
+                        format_args!(
+                            "#[{ATTR}({encoding})] cannot be combined with #[{ATTR}(with = <path>)], which is used instead of it"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
     /// Expand encode of the given field.
     pub(crate) fn encode_path_expanded<'a>(
         &self,
@@ -1115,6 +1165,7 @@ pub(crate) fn field_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> Field {
         attr.merge_with(cx, new, only);
     }
 
+    attr.validate_encoding(cx);
     attr
 }
 

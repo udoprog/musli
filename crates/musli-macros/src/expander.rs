@@ -89,7 +89,7 @@ impl Parse for NameMethod {
             "unsized_bytes" => Ok(Self::Unsized(UnsizedMethod::Bytes)),
             _ => Err(syn::Error::new_spanned(
                 string,
-                "#[musli(name(method = ..))]: Bad value, expected one of \"value\", \"unsized\", \"unsized_bytes\"",
+                "#[musli(name(method = ..))]: Bad value, expected one of \"sized\", \"unsized\", \"unsized_bytes\"",
             )),
         }
     }
