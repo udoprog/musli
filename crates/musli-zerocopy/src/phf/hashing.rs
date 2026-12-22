@@ -1,10 +1,12 @@
 use core::hash::Hash;
 
 use crate::buf::{Buf, Visit};
+use crate::endian::ByteOrder;
 use crate::error::{Error, ErrorKind};
-use crate::phf::Entry;
+use crate::phf::{Displacement, Entry};
 use crate::sip::{Hash128, Hasher128, SipHasher13};
 
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub(crate) struct Hashes {
     pub(crate) g: usize,
@@ -45,53 +47,56 @@ where
     })
 }
 
+#[inline]
+pub(crate) fn out_of_bounds(index: usize, len: usize) -> Error {
+    Error::new(ErrorKind::IndexOutOfBounds { index, len })
+}
+
 /// Reduce `hash` to an index within `len`, which might be zero if the data being
 /// accessed is corrupt.
 #[inline]
-fn checked_index(hash: usize, len: usize) -> Result<usize, Error> {
+pub(crate) fn checked_index(hash: usize, len: usize) -> Result<usize, Error> {
     let Some(index) = hash.checked_rem(len) else {
-        return Err(Error::new(ErrorKind::IndexOutOfBounds { index: hash, len }));
+        return Err(out_of_bounds(hash, len));
     };
 
     Ok(index)
 }
 
 #[inline]
-pub(crate) fn get_index(
+pub(crate) fn get_index<E>(
     &Hashes { g, f1, f2 }: &Hashes,
-    displacements: &[Entry<u32, u32>],
+    displacements: &[Displacement<E>],
     len: usize,
-) -> Result<usize, Error> {
+) -> Result<usize, Error>
+where
+    E: ByteOrder,
+{
     let index = checked_index(g, displacements.len())?;
 
     let Some(&Entry { key: d1, value: d2 }) = displacements.get(index) else {
-        return Err(Error::new(ErrorKind::IndexOutOfBounds {
-            index,
-            len: displacements.len(),
-        }));
+        return Err(out_of_bounds(index, displacements.len()));
     };
 
-    checked_index(displace(f1, f2, d1, d2) as usize, len)
+    checked_index(displace(f1, f2, d1.to_ne(), d2.to_ne()) as usize, len)
 }
 
 #[inline]
-pub(crate) fn get_custom_index<'a, D>(
+pub(crate) fn get_custom_index<'a, D, E>(
     &Hashes { g, f1, f2 }: &Hashes,
     get: D,
     displacements_len: usize,
     len: usize,
 ) -> Result<usize, Error>
 where
-    D: FnOnce(usize) -> Result<Option<&'a Entry<u32, u32>>, Error>,
+    D: FnOnce(usize) -> Result<Option<&'a Displacement<E>>, Error>,
+    E: ByteOrder,
 {
     let index = checked_index(g, displacements_len)?;
 
     let Some(&Entry { key: d1, value: d2 }) = get(index)? else {
-        return Err(Error::new(ErrorKind::IndexOutOfBounds {
-            index,
-            len: displacements_len,
-        }));
+        return Err(out_of_bounds(index, displacements_len));
     };
 
-    checked_index(displace(f1, f2, d1, d2) as usize, len)
+    checked_index(displace(f1, f2, d1.to_ne(), d2.to_ne()) as usize, len)
 }

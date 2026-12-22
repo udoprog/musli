@@ -16,7 +16,6 @@
 use core::borrow::Borrow;
 use core::convert::identity as likely;
 use core::hash::{Hash, Hasher};
-use core::mem::size_of;
 
 use crate::buf::{Bindable, Buf, Visit};
 use crate::endian::{ByteOrder, DefaultEndian};
@@ -319,7 +318,7 @@ where
     /// ```
     #[inline]
     pub fn len(&self) -> usize {
-        self.table.len.to_ne()
+        <usize as TryFrom<_>>::try_from(self.table.len.to_ne()).unwrap_or(usize::MAX)
     }
 
     /// Test if the map is empty.
@@ -407,6 +406,31 @@ where
 {
 }
 
+/// Load the group of control bytes at `pos`, which might be out of bounds if the
+/// data being accessed is corrupt.
+#[inline]
+fn load_group(ctrl: &[u8], pos: usize) -> Result<Group, Error> {
+    let range = pos..pos.saturating_add(Group::WIDTH);
+
+    let Some(bytes) = ctrl.get(range.clone()) else {
+        return Err(Error::new(ErrorKind::ControlRangeOutOfBounds {
+            range,
+            len: ctrl.len(),
+        }));
+    };
+
+    // SAFETY: We've made sure to provide this load with a buffer of the
+    // appropriate size.
+    Ok(unsafe { Group::load(bytes.as_ptr()) })
+}
+
+/// Convert a stored length, which might not fit in a `usize`.
+#[inline]
+fn to_usize(len: u64) -> Result<usize, Error> {
+    <usize as TryFrom<_>>::try_from(len)
+        .map_err(|_| Error::new(ErrorKind::TableLengthOverflow { len }))
+}
+
 pub(crate) struct RawTable<'a, T> {
     ctrl: &'a [u8],
     entries: &'a [T],
@@ -456,23 +480,12 @@ impl<'a, T> RawTable<'a, T> {
         let mut probe_seq = probe_seq(self.bucket_mask, hash);
 
         loop {
-            let range = probe_seq.pos..probe_seq.pos + size_of::<Group>();
-
-            let Some(bytes) = self.ctrl.get(range.clone()) else {
-                return Err(Error::new(ErrorKind::ControlRangeOutOfBounds {
-                    range,
-                    len: self.ctrl.len(),
-                }));
-            };
-
-            // SAFETY: We've made sure to provide this load with a buffer of the
-            // appropriate size.
-            let group = unsafe { Group::load(bytes.as_ptr()) };
+            let group = load_group(self.ctrl, probe_seq.pos)?;
 
             for bit in group.match_byte(h2_hash) {
                 // This is the same as `(probe_seq.pos + bit) % self.buckets()` because the number
                 // of buckets is a power of two, and `self.bucket_mask = self.buckets() - 1`.
-                let index = (probe_seq.pos + bit) & self.bucket_mask;
+                let index = probe_seq.pos.wrapping_add(bit) & self.bucket_mask;
 
                 if likely(eq(index)?) {
                     return Ok(Some(index));
@@ -499,8 +512,8 @@ where
 {
     ctrl: Ref<[u8], E, O>,
     entries: Ref<[T], E, O>,
-    bucket_mask: Endian<usize, E>,
-    len: Endian<usize, E>,
+    bucket_mask: Endian<u64, E>,
+    len: Endian<u64, E>,
 }
 
 impl<T, E, O> RawTableRef<T, E, O>
@@ -520,8 +533,8 @@ where
         Self {
             ctrl,
             entries,
-            bucket_mask: Endian::new(bucket_mask),
-            len: Endian::new(len),
+            bucket_mask: Endian::new(bucket_mask as u64),
+            len: Endian::new(len as u64),
         }
     }
 
@@ -530,8 +543,8 @@ where
         Ok(RawTable {
             ctrl: buf.load(self.ctrl)?,
             entries: buf.load(self.entries)?,
-            bucket_mask: self.bucket_mask.to_ne(),
-            len: self.len.to_ne(),
+            bucket_mask: to_usize(self.bucket_mask.to_ne())?,
+            len: to_usize(self.len.to_ne())?,
         })
     }
 
@@ -572,26 +585,18 @@ where
         eq: &mut dyn FnMut(usize) -> Result<bool, Error>,
     ) -> Result<Option<usize>, Error> {
         let h2_hash = h2(hash);
-        let mut probe_seq = probe_seq(self.bucket_mask.to_ne(), hash);
+        let bucket_mask = to_usize(self.bucket_mask.to_ne())?;
+        let mut probe_seq = probe_seq(bucket_mask, hash);
 
         let ctrl = buf.load(self.ctrl)?;
 
         loop {
-            let range = probe_seq.pos..probe_seq.pos + size_of::<Group>();
-
-            let Some(bytes) = ctrl.get(range.clone()) else {
-                return Err(Error::new(ErrorKind::ControlRangeOutOfBounds {
-                    range,
-                    len: self.ctrl.len(),
-                }));
-            };
-
-            let group = unsafe { Group::load(bytes.as_ptr()) };
+            let group = load_group(ctrl, probe_seq.pos)?;
 
             for bit in group.match_byte(h2_hash) {
                 // This is the same as `(probe_seq.pos + bit) % self.buckets()` because the number
                 // of buckets is a power of two, and `self.bucket_mask = self.buckets() - 1`.
-                let index = (probe_seq.pos + bit) & self.bucket_mask.to_ne();
+                let index = probe_seq.pos.wrapping_add(bit) & bucket_mask;
 
                 if likely(eq(index)?) {
                     return Ok(Some(index));
@@ -602,7 +607,7 @@ where
                 return Ok(None);
             }
 
-            probe_seq.move_next(self.bucket_mask.to_ne())?;
+            probe_seq.move_next(bucket_mask)?;
         }
     }
 }

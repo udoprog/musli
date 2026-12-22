@@ -1,5 +1,6 @@
+use crate::ZeroCopy;
 use crate::buf::{Buf, Load};
-use crate::endian::ByteOrder;
+use crate::endian::{ByteOrder, Endian};
 use crate::error::Error;
 use crate::pointer::{Pointee, Ref, Size};
 
@@ -52,6 +53,24 @@ where
     {
         let value = buf.load(*self)?;
         Ok(visitor(value))
+    }
+}
+
+/// Visits the value in native byte order, which allows for looking up portable
+/// keys using plain values.
+impl<T, E> Visit for Endian<T, E>
+where
+    T: Copy + ZeroCopy,
+    E: ByteOrder,
+{
+    type Target = T;
+
+    #[inline]
+    fn visit<V, O>(&self, _: &Buf, visitor: V) -> Result<O, Error>
+    where
+        V: FnOnce(&Self::Target) -> O,
+    {
+        Ok(visitor(&self.to_ne()))
     }
 }
 

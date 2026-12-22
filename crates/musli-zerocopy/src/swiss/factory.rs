@@ -4,7 +4,7 @@ use core::mem::size_of;
 use crate::ZeroCopy;
 use crate::buf::{Buf, OwnedBuf, StoreBuf, Visit};
 use crate::endian::ByteOrder;
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 use crate::pointer::{Ref, Size};
 use crate::sip::SipHasher13;
 use crate::swiss::constructor::Constructor;
@@ -244,11 +244,16 @@ where
     let entries = entries.into_iter();
     let key = FIXED_SEED;
 
-    let Some(buckets) = raw::capacity_to_buckets(entries.len()) else {
-        panic!("Capacity overflow");
-    };
+    let overflow = || Error::new(ErrorKind::CapacityError);
 
-    let ctrl_len = buckets + size_of::<raw::Group>();
+    let buckets = raw::capacity_to_buckets(entries.len()).ok_or_else(overflow)?;
+    let ctrl_len = buckets
+        .checked_add(raw::Group::WIDTH)
+        .ok_or_else(overflow)?;
+    let ctrl_fill = ctrl_len
+        .checked_add(raw::Group::WIDTH)
+        .ok_or_else(overflow)?;
+    let base_len = size_of::<U>().checked_mul(buckets).ok_or_else(overflow)?;
     let ctrl_align = raw::Group::WIDTH;
 
     debug_assert!(ctrl_align.is_power_of_two());
@@ -258,10 +263,10 @@ where
 
     // All ones indicates that the table is empty, since the ctrl byte for empty
     // buckets is 1111_1111.
-    buf.fill(raw::EMPTY, ctrl_len + size_of::<raw::Group>())?;
+    buf.fill(raw::EMPTY, ctrl_fill)?;
 
     let base_ptr = buf.next_offset::<U>()?;
-    buf.fill(0, size_of::<T>().wrapping_mul(buckets))?;
+    buf.fill(0, base_len)?;
 
     let (bucket_mask, len) = {
         buf.align_in_place()?;

@@ -375,6 +375,11 @@ assert_eq!(&buf[..], &[
 let portable = buf.load(portable)?;
 ```
 
+The maps and sets in the [`phf`] and [`swiss`] modules are portable too, as
+long as their keys and values are. They're stored the same on every
+architecture, but tables stored by `0.1.x` versions have to be rebuilt. See
+the documentation of each module for which keys are not portable.
+
 <br>
 
 ## Limits

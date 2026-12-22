@@ -18,8 +18,8 @@ use core::hash::Hash;
 use crate::buf::{Bindable, Buf, Visit};
 use crate::endian::{ByteOrder, DefaultEndian};
 use crate::error::Error;
-use crate::phf::Entry;
 use crate::phf::hashing::HashKey;
+use crate::phf::{Displacement, Entry};
 use crate::pointer::{DefaultSize, Ref, Size};
 use crate::{Endian, ZeroCopy};
 
@@ -44,17 +44,21 @@ use crate::{Endian, ZeroCopy};
 /// assert!(!map.contains_key(&3)?);
 /// # Ok::<_, musli_zerocopy::Error>(())
 /// ```
-pub struct Map<'a, K, V> {
+pub struct Map<'a, K, V, E = DefaultEndian>
+where
+    E: ByteOrder,
+{
     key: HashKey,
     entries: &'a [Entry<K, V>],
-    displacements: &'a [Entry<u32, u32>],
+    displacements: &'a [Displacement<E>],
     buf: &'a Buf,
 }
 
-impl<K, V> Map<'_, K, V>
+impl<K, V, E> Map<'_, K, V, E>
 where
     K: ZeroCopy,
     V: ZeroCopy,
+    E: ByteOrder,
 {
     /// Get a value from the map.
     ///
@@ -170,7 +174,7 @@ where
     O: Size,
 {
     type Bound<'a>
-        = Map<'a, K, V>
+        = Map<'a, K, V, E>
     where
         Self: 'a;
 
@@ -227,7 +231,7 @@ where
 {
     key: Endian<HashKey, E>,
     entries: Ref<[Entry<K, V>], E, O>,
-    displacements: Ref<[Entry<u32, u32>], E, O>,
+    displacements: Ref<[Displacement<E>], E, O>,
 }
 
 impl<K, V, E, O> MapRef<K, V, E, O>
@@ -241,7 +245,7 @@ where
     pub(crate) fn new(
         key: HashKey,
         entries: Ref<[Entry<K, V>], E, O>,
-        displacements: Ref<[Entry<u32, u32>], E, O>,
+        displacements: Ref<[Displacement<E>], E, O>,
     ) -> Self {
         Self {
             key: Endian::new(key),

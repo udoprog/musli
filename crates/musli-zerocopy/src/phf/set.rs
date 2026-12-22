@@ -18,7 +18,7 @@ use core::hash::Hash;
 use crate::buf::{Bindable, Buf, Visit};
 use crate::endian::{ByteOrder, DefaultEndian};
 use crate::error::Error;
-use crate::phf::Entry;
+use crate::phf::Displacement;
 use crate::phf::hashing::HashKey;
 use crate::pointer::{DefaultSize, Ref, Size};
 use crate::{Endian, ZeroCopy};
@@ -41,16 +41,20 @@ use crate::{Endian, ZeroCopy};
 /// assert!(!set.contains(&3)?);
 /// # Ok::<_, musli_zerocopy::Error>(())
 /// ```
-pub struct Set<'a, T> {
+pub struct Set<'a, T, E = DefaultEndian>
+where
+    E: ByteOrder,
+{
     key: HashKey,
     entries: &'a [T],
-    displacements: &'a [Entry<u32, u32>],
+    displacements: &'a [Displacement<E>],
     buf: &'a Buf,
 }
 
-impl<T> Set<'_, T>
+impl<T, E> Set<'_, T, E>
 where
     T: ZeroCopy,
+    E: ByteOrder,
 {
     /// Get a value from the set.
     ///
@@ -101,7 +105,7 @@ where
     O: Size,
 {
     type Bound<'a>
-        = Set<'a, T>
+        = Set<'a, T, E>
     where
         Self: 'a;
 
@@ -154,7 +158,7 @@ where
 {
     key: Endian<HashKey, E>,
     entries: Ref<[T], E, O>,
-    displacements: Ref<[Entry<u32, u32>], E, O>,
+    displacements: Ref<[Displacement<E>], E, O>,
 }
 
 impl<T, E, O> SetRef<T, E, O>
@@ -168,7 +172,7 @@ where
     pub(crate) fn new(
         key: HashKey,
         entries: Ref<[T], E, O>,
-        displacements: Ref<[Entry<u32, u32>], E, O>,
+        displacements: Ref<[Displacement<E>], E, O>,
     ) -> Self {
         Self {
             key: Endian::new(key),
