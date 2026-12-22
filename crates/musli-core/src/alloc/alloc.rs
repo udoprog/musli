@@ -4,6 +4,26 @@ use super::AllocError;
 ///
 /// [`Allocator::alloc`]: super::Allocator::alloc
 ///
+/// # Safety
+///
+/// This is not meant to be implemented outside of Müsli. Implementations are
+/// trusted by unsafe code even though implementing it does not require
+/// `unsafe`. The ones provided by Müsli are always safe to use. Passing any
+/// other implementation to [`try_merge`] is undefined behavior unless all of the
+/// following hold:
+///
+/// * [`as_ptr`] returns a pointer to the start of memory which is owned by the
+///   buffer, and by nothing else. It is used to recognize a buffer which comes
+///   from the same allocator, whose memory is then taken over.
+/// * [`capacity`] returns no more than the number of elements that memory has
+///   room for, and `0` if the buffer does not own any.
+/// * The buffer can be forgotten instead of dropped once its memory has been
+///   taken over.
+///
+/// [`as_ptr`]: Alloc::as_ptr
+/// [`capacity`]: Alloc::capacity
+/// [`try_merge`]: Alloc::try_merge
+///
 /// ## Examples
 ///
 /// ```
