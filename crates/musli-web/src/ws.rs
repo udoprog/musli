@@ -351,12 +351,13 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 use rand::prelude::*;
 use rand::rngs::SmallRng;
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::{self, JoinError, JoinSet};
 use tokio::time::{Duration, Instant, Sleep};
 
 use crate::Buf;
@@ -1206,6 +1207,9 @@ where
     /// or `Ok(())`) must have written a response with [`Outgoing::write`].
     /// If it did not, the client is sent an error stating that the handler
     /// wrote no response, rather than being left waiting for one.
+    ///
+    /// If this panics, the client is sent an error for the request and the
+    /// connection stays up.
     fn handle<'this>(
         &'this self,
         id: Self::Id,
@@ -1689,14 +1693,9 @@ impl<S> Pinned<S> {
     }
 }
 
-/// The output of a handler task: its result, whether it wrote a response, the
-/// header of the request it handled, and the buffer it wrote into.
-type HandlerOutput<H> = (
-    Result<<H as Handler>::Response, Error>,
-    bool,
-    RequestHeader,
-    Buf,
-);
+/// The output of a handler task: its result, whether it wrote a response, and
+/// the buffer it wrote into.
+type HandlerOutput<H> = (Result<<H as Handler>::Response, Error>, bool, Buf);
 
 /// A call to one of the channel hooks of a [`Handler`].
 enum Hook {
@@ -2316,6 +2315,7 @@ where
             pong_pending: false,
             socket_recv: true,
             set: JoinSet::new(),
+            requests: HashMap::new(),
             hooks: VecDeque::new(),
             hook: None,
             hook_set: JoinSet::new(),
@@ -2416,6 +2416,9 @@ where
     /// it masks every arm of [`Select`] behind it.
     socket_recv: bool,
     set: JoinSet<HandlerOutput<H>>,
+    /// The header of the request each task in `set` handles, kept here so that
+    /// a request can be answered even if its handler panics.
+    requests: HashMap<task::Id, RequestHeader>,
     /// Channel hooks which are yet to run. They run one at a time and in
     /// order, so that a handler never sees them overlap.
     hooks: VecDeque<Hook>,
@@ -2944,8 +2947,24 @@ where
             Output::Hook(result) => {
                 self.finish_hook(result)?;
             }
-            Output::Handle(result, written, header, buf) => {
+            Output::Handle(id, output) => {
+                let Some(header) = self.requests.remove(&id) else {
+                    return Ok(ControlFlow::Continue(()));
+                };
+
                 let err = 'err: {
+                    let (result, written, buf) = match output {
+                        Ok(output) => output,
+                        Err(error) => {
+                            tracing::error!(id = header.id, %error, "Request handler failed");
+                            self.format_error_message(format_args!(
+                                "Handler for request {} failed",
+                                header.id
+                            ))?;
+                            break 'err true;
+                        }
+                    };
+
                     let res = match result {
                         Ok(res) => res,
                         Err(error) => {
@@ -3647,15 +3666,17 @@ where
         let mut buf = self.pool.get();
         let handler = self.handler.clone();
         let mode = self.mode;
+        let serial = header.serial;
+        let channel = header.channel;
 
-        self.set.spawn(async move {
+        let task = self.set.spawn(async move {
             if offset > bytes.len() {
                 let kind = ErrorKind::OutOfBounds {
                     offset,
                     len: bytes.len(),
                 };
 
-                return (Err(Error::new(kind)), false, header, buf);
+                return (Err(Error::new(kind)), false, buf);
             }
 
             let mut incoming = Incoming {
@@ -3663,31 +3684,33 @@ where
                 buf: &bytes,
                 at: offset,
                 format,
-                channel: header.channel,
+                channel,
             };
 
             let mut outgoing = Outgoing {
-                serial: Some(header.serial),
+                serial: Some(serial),
                 error: None,
                 buf: &mut buf,
                 format,
                 mode,
-                channel: header.channel,
+                channel,
             };
 
             let response = handler.handle(id, &mut incoming, &mut outgoing).await;
             let written = outgoing.serial.is_none();
 
             if let Some(error) = incoming.error.take() {
-                return (Err(Error::incoming(error)), written, header, buf);
+                return (Err(Error::incoming(error)), written, buf);
             }
 
             if let Some(error) = outgoing.error.take() {
-                return (Err(Error::outgoing(error)), written, header, buf);
+                return (Err(Error::outgoing(error)), written, buf);
             }
 
-            (Ok(response), written, header, buf)
+            (Ok(response), written, buf)
         });
+
+        self.requests.insert(task.id(), header);
     }
 }
 
@@ -3702,8 +3725,8 @@ enum Output<E, R> {
     Send(Result<(), E>),
     /// Outgoing messages have been successfully flushed.
     Flushed(Result<(), E>),
-    /// Handle output, and whether the handler wrote a response.
-    Handle(Result<R, Error>, bool, RequestHeader, Buf),
+    /// The task handling a request has completed.
+    Handle(task::Id, Result<R, JoinError>),
     /// The running channel hook has completed.
     Hook(Result<(), JoinError>),
 }
@@ -3725,7 +3748,7 @@ where
     S: SocketImpl,
     H: Handler,
 {
-    type Output = Output<S::Error, H::Response>;
+    type Output = Output<S::Error, HandlerOutput<H>>;
 
     #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -3768,17 +3791,13 @@ where
         // this drops through to `Pending` having registered nothing of its
         // own. That is only safe because the two deadlines above are polled
         // unconditionally and have registered theirs.
-        if let Poll::Ready(Some(output)) = set.poll_join_next(cx) {
-            let output = match output {
-                Ok(output) => output,
-                Err(error) => {
-                    tracing::debug!(?error, "Join error in handler task");
-                    return Poll::Ready(Output::Close);
-                }
+        if let Poll::Ready(Some(result)) = set.poll_join_next_with_id(cx) {
+            let (id, result) = match result {
+                Ok((id, output)) => (id, Ok(output)),
+                Err(error) => (error.id(), Err(error)),
             };
 
-            let (result, written, header, buf) = output;
-            return Poll::Ready(Output::Handle(result, written, header, buf));
+            return Poll::Ready(Output::Handle(id, result));
         }
 
         if let Poll::Ready(Some(result)) = this.hook_set.poll_join_next(cx) {
@@ -4402,6 +4421,8 @@ mod tests {
         /// Whether requests are never answered, which keeps every handler
         /// in flight.
         block: bool,
+        /// Whether requests panic.
+        panics: bool,
     }
 
     impl Handler for TestHandler {
@@ -4413,6 +4434,7 @@ mod tests {
                 core::future::pending::<()>().await;
             }
 
+            assert!(!self.panics, "The handler panics");
             false
         }
     }
@@ -4493,6 +4515,7 @@ mod tests {
             pong_pending: false,
             socket_recv: true,
             set: JoinSet::new(),
+            requests: HashMap::new(),
             hooks: VecDeque::new(),
             hook: None,
             hook_set: JoinSet::new(),
@@ -4725,7 +4748,7 @@ mod tests {
     #[tokio::test]
     async fn in_flight_handlers_stop_reading() {
         let mut server = flooded_server(10);
-        server.handler = TestHandler { block: true };
+        server.handler.block = true;
         server.max_in_flight = 3;
 
         run_until_idle(&mut server).await;
@@ -4919,7 +4942,7 @@ mod tests {
     async fn busy_handlers_hold_the_close_deadline() {
         let window = Duration::from_secs(5);
         let mut server = connect_timed(Duration::from_secs(1), window).await;
-        server.handler = TestHandler { block: true };
+        server.handler.block = true;
         server.max_in_flight = 1;
 
         let mode = server.mode;
@@ -5461,6 +5484,32 @@ mod tests {
         assert_eq!(Refuse::new(&reason).reason(), "é".repeat(61));
 
         assert_eq!(Refuse::new("short").reason(), "short");
+    }
+
+    /// A handler which panics fails its own request, and neither the
+    /// connection nor the other requests on it.
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_handler_fails_its_request() {
+        let mut server = connect_timed(PING_TIMEOUT, CLOSE_TIMEOUT).await;
+
+        server.handler.block = true;
+        push(&mut server, request(Mode::Binary, 2));
+        run_for(&mut server, Duration::from_millis(100)).await;
+
+        server.handler.block = false;
+        server.handler.panics = true;
+        push(&mut server, request(Mode::Binary, 3));
+        run_for(&mut server, Duration::from_millis(100)).await;
+
+        let [response] = &take_responses(&mut server)[..] else {
+            panic!("Expected an answer");
+        };
+
+        assert_eq!(response.serial, 3);
+        assert_eq!(response.error, MessageId::ERROR_MESSAGE.get());
+        assert!(close_reasons().is_empty());
+        assert_eq!(server.set.len(), 1);
+        assert_eq!(server.requests.len(), 1);
     }
 
     /// A handler whose channel hooks take a while.
