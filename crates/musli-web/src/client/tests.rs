@@ -1,23 +1,27 @@
 use core::fmt;
-use core::future::Future;
+use core::future::poll_fn;
+use core::task::{Context, Poll};
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use tokio::sync::oneshot;
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant, Interval};
 
 use crate::api::{self, ChannelId, Format, MessageId, Mode};
 use crate::format;
 
 use super::{
-    ClientImpl, Command, Error, ErrorKind, INITIAL_TIMEOUT, Message, Pending, RawPacket, Refused,
-    Result, Service, SocketImpl, State, connect, connect_with, sealed_client, sealed_socket,
+    ClientImpl, Command, EmptyCallback, Error, ErrorKind, INITIAL_TIMEOUT, Message, Pending,
+    RawPacket, Refused, Result, Service, ServiceBuilder, SocketImpl, State, connect, connect_with,
+    sealed_client, sealed_socket,
 };
 
 #[derive(Debug)]
@@ -31,11 +35,31 @@ impl fmt::Display for MockError {
 
 impl core::error::Error for MockError {}
 
-/// A socket which accepts everything sent and never receives anything.
+/// A socket which by default accepts everything sent and never receives
+/// anything.
 #[derive(Default)]
 struct MockSocket {
+    /// What is received before anything else.
+    incoming: VecDeque<Message>,
     /// The peer has closed the connection.
     closed: bool,
+    /// Received at an interval.
+    pings: Option<Interval>,
+    /// The peer has stopped reading, so nothing is ever flushed.
+    stalled: bool,
+    /// Whether a message has been started.
+    started: bool,
+}
+
+impl MockSocket {
+    /// Pending for as long as the peer has something to read.
+    fn poll_stalled(&self) -> Poll<Result<(), MockError>> {
+        if self.stalled {
+            return Poll::Pending;
+        }
+
+        Poll::Ready(Ok(()))
+    }
 }
 
 impl sealed_socket::Sealed for MockSocket {}
@@ -43,30 +67,83 @@ impl sealed_socket::Sealed for MockSocket {}
 impl SocketImpl for MockSocket {
     type Error = MockError;
 
-    async fn recv(&mut self) -> Option<Result<Message, Self::Error>> {
-        if self.closed {
-            return None;
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Message, Self::Error>>> {
+        if let Some(message) = self.incoming.pop_front() {
+            return Poll::Ready(Some(Ok(message)));
         }
 
-        core::future::pending().await
+        if self.closed {
+            return Poll::Ready(None);
+        }
+
+        if let Some(pings) = &mut self.pings {
+            return pings.poll_tick(cx).map(|_| Some(Ok(Message::Ping)));
+        }
+
+        Poll::Pending
     }
 
-    // NB: Spelled out to match the `Send` bound of the trait.
-    #[allow(clippy::manual_async_fn)]
-    fn send(
-        &mut self,
-        _: Mode,
-        _: &[u8],
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + '_ {
-        async { Ok(()) }
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        if !self.started {
+            return Poll::Ready(Ok(()));
+        }
+
+        self.poll_stalled()
     }
 
-    async fn close(&mut self) -> Result<(), Self::Error> {
+    fn start_send(&mut self, _: Mode, _: Vec<u8>) -> Result<(), Self::Error> {
+        self.started = true;
         Ok(())
+    }
+
+    fn poll_flush(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.poll_stalled()
+    }
+
+    fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.poll_stalled()
     }
 }
 
-type MockConnector = Box<dyn FnMut() -> Result<MockSocket, MockError> + Send>;
+/// Returns the socket to connect with, or `None` to never finish connecting.
+type MockConnector = Box<dyn FnMut() -> Option<MockSocket> + Send>;
+
+/// Connect with the sockets `open` returns, counting how many times it is
+/// called.
+fn connect_counted(
+    mut open: impl FnMut() -> Option<MockSocket> + Send + 'static,
+) -> (ServiceBuilder<MockImpl, EmptyCallback>, Arc<AtomicUsize>) {
+    let attempts = Arc::new(AtomicUsize::new(0));
+
+    let connector: MockConnector = Box::new({
+        let attempts = attempts.clone();
+
+        move || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            open()
+        }
+    });
+
+    (connect_with("mock://", connector), attempts)
+}
+
+/// Run the service for `duration`, which it has to keep running for.
+async fn run_for(service: &mut Service<MockImpl>, duration: Duration) {
+    tokio::time::timeout(duration, service.run())
+        .await
+        .expect_err("The service must keep running");
+}
+
+/// Write everything which is outbound.
+async fn flush(service: &mut Service<MockImpl>) {
+    let socket = service.socket.as_mut().expect("Missing socket");
+    let outbound = &mut service.outbound;
+    let pending = &mut service.pending;
+
+    poll_fn(|cx| outbound.poll_write(socket, pending, cx))
+        .await
+        .unwrap();
+}
 
 #[derive(Clone, Copy)]
 struct MockImpl;
@@ -91,7 +168,10 @@ impl ClientImpl for MockImpl {
         connector: &mut Self::Connector,
         _: &Self::Headers,
     ) -> Result<Self::Socket, Self::Error> {
-        connector()
+        match connector() {
+            Some(socket) => Ok(socket),
+            None => core::future::pending().await,
+        }
     }
 }
 
@@ -127,10 +207,12 @@ async fn replaced_request_is_cancelled() {
     let (first, mut first_rx) = request(&service, 7);
     let (second, mut second_rx) = request(&service, 7);
 
-    service.command(first).await;
+    service.command(first);
+    flush(&mut service).await;
     assert!(first_rx.try_recv().is_err(), "Still pending");
 
-    service.command(second).await;
+    service.command(second);
+    flush(&mut service).await;
 
     let error = first_rx
         .try_recv()
@@ -203,7 +285,8 @@ async fn negotiating(service: &mut Service<MockImpl>) -> oneshot::Receiver<Resul
     assert!(service.negotiating);
 
     let (command, rx) = request(service, 100);
-    service.command(command).await;
+    service.command(command);
+    flush(service).await;
     rx
 }
 
@@ -400,7 +483,7 @@ async fn negotiating_invalid(
     service.established(MockSocket::default());
 
     let (command, rx) = request(service, 100);
-    service.command(command).await;
+    service.command(command);
 
     service.send_negotiate().await;
     assert!(!service.negotiating);
@@ -411,22 +494,15 @@ async fn negotiating_invalid(
 /// like one which cannot be reached.
 #[tokio::test(start_paused = true)]
 async fn backs_off_from_a_server_which_closes() {
-    let attempts = Arc::new(AtomicUsize::new(0));
-
-    let connector: MockConnector = Box::new({
-        let attempts = attempts.clone();
-
-        move || {
-            attempts.fetch_add(1, Ordering::SeqCst);
-            Ok(MockSocket { closed: true })
-        }
+    let (builder, attempts) = connect_counted(|| {
+        Some(MockSocket {
+            closed: true,
+            ..MockSocket::default()
+        })
     });
 
-    let mut service = connect_with::<MockImpl>("mock://", connector).build();
-
-    tokio::time::timeout(Duration::from_secs(8), service.run())
-        .await
-        .expect_err("The service must keep trying");
+    let mut service = builder.build();
+    run_for(&mut service, Duration::from_secs(8)).await;
 
     // Straight away, and then after roughly 0.25, 0.75, 1.75, 3.75 and 7.75
     // seconds.
@@ -517,4 +593,217 @@ async fn broadcast_listener_after_drop_is_closed() {
     let mut listener = handle.on_broadcast::<MockTick>();
     assert!(listener.recv_raw().await.is_none());
     assert_eq!(states.changed().await, None);
+}
+
+/// Collect the text of every error reported by a service.
+fn collect_errors() -> (Arc<Mutex<Vec<String>>>, impl Fn(Error) + Send + Sync) {
+    let errors = Arc::new(Mutex::new(Vec::new()));
+
+    let on_error = {
+        let errors = errors.clone();
+        move |error: Error| errors.lock().unwrap().push(error.to_string())
+    };
+
+    (errors, on_error)
+}
+
+/// A server which is never heard from is given up on.
+#[tokio::test(start_paused = true)]
+async fn silent_connection_is_replaced() {
+    let (errors, on_error) = collect_errors();
+    let (builder, attempts) = connect_counted(|| Some(MockSocket::default()));
+    let mut service = builder.on_error(on_error).build();
+
+    run_for(&mut service, Duration::from_secs(59)).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(errors.lock().unwrap().is_empty());
+
+    run_for(&mut service, Duration::from_secs(3)).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *errors.lock().unwrap(),
+        ["Nothing received from the server for 60s"]
+    );
+}
+
+/// Pings are enough to keep a connection, and so is not having a limit.
+#[tokio::test(start_paused = true)]
+async fn quiet_connection_is_kept() {
+    let (builder, attempts) = connect_counted(|| {
+        Some(MockSocket {
+            pings: Some(tokio::time::interval(Duration::from_secs(10))),
+            ..MockSocket::default()
+        })
+    });
+
+    run_for(&mut builder.build(), Duration::from_secs(3600)).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    for idle_timeout in [None, Some(Duration::MAX)] {
+        let (builder, attempts) = connect_counted(|| Some(MockSocket::default()));
+        let mut service = builder.idle_timeout(idle_timeout).build();
+        run_for(&mut service, Duration::from_secs(3600)).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "{idle_timeout:?}");
+    }
+}
+
+/// What arrived while nobody was driving the service counts, however long ago
+/// the connection was established.
+#[tokio::test(start_paused = true)]
+async fn connection_established_long_ago_is_kept() {
+    let (builder, attempts) = connect_counted(|| {
+        Some(MockSocket {
+            incoming: VecDeque::from([Message::Ping]),
+            ..MockSocket::default()
+        })
+    });
+
+    let mut service = builder.build();
+    service.try_connect().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+
+    run_for(&mut service, Duration::from_secs(59)).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+}
+
+/// Closing the service does not wait for a connection being established.
+#[tokio::test(start_paused = true)]
+async fn close_while_connecting() {
+    let (builder, attempts) = connect_counted(|| None);
+    let mut service = builder.build();
+    run_for(&mut service, Duration::from_secs(5)).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    let handle = service.handle().clone();
+
+    let close = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        handle.close();
+    };
+
+    let started = Instant::now();
+    let (result, ()) = tokio::join!(service.run(), close);
+    result.unwrap();
+    assert_eq!(started.elapsed().as_secs(), 1);
+
+    // The same goes for connecting by hand.
+    let mut service = connect_counted(|| None).0.build();
+    let handle = service.handle().clone();
+    handle.close();
+    let error = service.try_connect().await.unwrap_err();
+    assert!(error.is_not_connected(), "{error}");
+    assert!(handle.wait_until_open().await.is_err());
+}
+
+/// An attempt to connect which never finishes is given up on.
+#[tokio::test(start_paused = true)]
+async fn connecting_times_out() {
+    let (errors, on_error) = collect_errors();
+    let (builder, attempts) = connect_counted(|| None);
+    let mut service = builder.on_error(on_error).build();
+
+    run_for(&mut service, Duration::from_secs(31)).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(*errors.lock().unwrap(), ["Timed out while connecting"]);
+}
+
+/// A service which is open over a socket whose peer pings but never reads, with
+/// one request which is stuck on its way out and one waiting behind it.
+fn stalled() -> (
+    Service<MockImpl>,
+    [oneshot::Receiver<Result<RawPacket>>; 2],
+    Arc<Mutex<Vec<String>>>,
+) {
+    let (errors, on_error) = collect_errors();
+    let mut service = connect::<MockImpl>("mock://").on_error(on_error).build();
+
+    service.established(MockSocket {
+        pings: Some(tokio::time::interval(Duration::from_secs(10))),
+        stalled: true,
+        ..MockSocket::default()
+    });
+
+    service.opened();
+
+    let receivers = [1, 2].map(|serial| {
+        let (command, rx) = request(&service, serial);
+        assert!(service.handle.shared.send(command).is_ok());
+        rx
+    });
+
+    (service, receivers, errors)
+}
+
+/// A message which cannot be written does not keep others from being received.
+#[tokio::test(start_paused = true)]
+async fn receives_while_sending() {
+    let (mut service, [mut stuck, _waiting], errors) = stalled();
+    run_for(&mut service, Duration::from_secs(1)).await;
+
+    let mut listener = service.handle().on_broadcast::<MockTick>();
+    let mut incoming = Vec::new();
+
+    let header = api::ResponseHeader {
+        version: api::VERSION,
+        serial: 0,
+        broadcast: <MockTick as api::Broadcast>::ID.get(),
+        error: 0,
+        format: Format::DEFAULT.to_u8(),
+        channel: ChannelId::NONE,
+        app: 0,
+    };
+
+    format::encode_envelope(Mode::Binary, &mut incoming, &header).unwrap();
+    let socket = service.socket.as_mut().unwrap();
+    socket
+        .incoming
+        .push_back(Message::Binary(Bytes::from(incoming)));
+
+    run_for(&mut service, Duration::from_secs(1)).await;
+    assert!(listener.rx.try_recv().unwrap().is_ok());
+    assert!(stuck.try_recv().is_err(), "Still pending");
+    assert!(errors.lock().unwrap().is_empty());
+}
+
+/// A server which never accepts what is sent is given up on, although it is
+/// heard from. Only a request which was never written is known not to have been
+/// seen.
+#[tokio::test(start_paused = true)]
+async fn sending_times_out() {
+    let (mut service, [mut stuck, mut waiting], errors) = stalled();
+
+    run_for(&mut service, Duration::from_secs(59)).await;
+    assert!(service.handle.is_open());
+
+    // NB: Closing the socket is what is given the last second.
+    run_for(&mut service, Duration::from_secs(3)).await;
+    assert_eq!(service.handle.state(), State::Closed);
+
+    let error = stuck.try_recv().unwrap().unwrap_err();
+    assert!(error.is_connection_lost(), "{error}");
+    let error = waiting.try_recv().unwrap().unwrap_err();
+    assert!(error.is_not_connected(), "{error}");
+
+    assert_eq!(
+        *errors.lock().unwrap(),
+        ["Timed out while sending to the server"]
+    );
+}
+
+/// Closing the service gives a server which does not read a moment, and no
+/// more.
+#[tokio::test(start_paused = true)]
+async fn close_while_sending() {
+    let (mut service, [mut stuck, mut waiting], _) = stalled();
+    run_for(&mut service, Duration::from_secs(1)).await;
+
+    let started = Instant::now();
+    service.handle.close();
+    service.run().await.unwrap();
+    assert_eq!(started.elapsed().as_secs(), 1);
+
+    for rx in [&mut stuck, &mut waiting] {
+        let error = rx.try_recv().unwrap().unwrap_err();
+        assert!(error.is_connection_lost(), "{error}");
+    }
 }
