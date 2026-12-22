@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::buf::{Buf, Visit};
 use crate::error::{Error, ErrorKind};
 use crate::phf::Entry;
-use crate::phf::hashing::{HashKey, Hashes, displace, hash};
+use crate::phf::hashing::{HashKey, Hashes, displace, hash, hash128};
 use crate::{ByteOrder, Ref, Size, ZeroCopy};
 
 use rand::rngs::SmallRng;
@@ -15,6 +15,12 @@ use rand::{RngExt as _, SeedableRng};
 
 const DEFAULT_LAMBDA: usize = 5;
 const FIXED_SEED: u64 = 1234567890;
+
+/// The number of seeds to try before giving up.
+const MAX_SEEDS: usize = 1024;
+
+/// The keys used to tell duplicates apart from keys which merely collide.
+const DUPLICATE_KEYS: [HashKey; 2] = [0x243f6a8885a308d3, 0x13198a2e03707344];
 
 pub(crate) struct HashState {
     pub(crate) key: HashKey,
@@ -41,7 +47,14 @@ where
     E: ByteOrder,
     O: Size,
 {
-    for key in SmallRng::seed_from_u64(FIXED_SEED).random_iter() {
+    if has_duplicates(buf, entries, &access)? {
+        return Err(Error::new(ErrorKind::DuplicatePhfKey));
+    }
+
+    for key in SmallRng::seed_from_u64(FIXED_SEED)
+        .random_iter()
+        .take(MAX_SEEDS)
+    {
         if let Some(hash) = try_generate_hash(buf, entries, displacements, map, key, &access)? {
             return Ok(hash);
         }
@@ -57,6 +70,49 @@ where
     }
 
     Err(Error::new(ErrorKind::FailedPhf))
+}
+
+/// Test if any two entries have the same key.
+///
+/// Keys are not required to implement [`Eq`], so they are considered equal if
+/// they have the same 128-bit hash under two different hash keys.
+fn has_duplicates<K, T, F, E, O>(
+    buf: &Buf,
+    entries: &Ref<[T], E, O>,
+    access: &F,
+) -> Result<bool, Error>
+where
+    K: Visit,
+    K::Target: Hash,
+    F: Fn(&T) -> &K,
+    T: ZeroCopy,
+    E: ByteOrder,
+    O: Size,
+{
+    let [first, second] = DUPLICATE_KEYS;
+
+    let mut hashes = Vec::with_capacity(entries.len());
+
+    for entry in entries.iter() {
+        hashes.push((hash128(buf, access(buf.load(entry)?), &first)?, entry));
+    }
+
+    hashes.sort_unstable_by_key(|&(hash, _)| hash);
+
+    for (&(a_hash, a), &(b_hash, b)) in hashes.iter().zip(hashes.iter().skip(1)) {
+        if a_hash != b_hash {
+            continue;
+        }
+
+        let a = hash128(buf, access(buf.load(a)?), &second)?;
+        let b = hash128(buf, access(buf.load(b)?), &second)?;
+
+        if a == b {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
 }
 
 fn try_generate_hash<K, T, F, E, O>(

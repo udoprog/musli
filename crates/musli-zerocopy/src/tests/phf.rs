@@ -1,7 +1,8 @@
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use crate::phf::{Entry, MapRef, SetRef};
-use crate::{OwnedBuf, phf};
+use crate::{Error, OwnedBuf, phf};
 
 /// Every key stored in a perfect hash map must be found again.
 ///
@@ -139,6 +140,58 @@ fn set_lookup_is_exhaustive() {
     for key in keys {
         assert!(set.contains(&key).unwrap(), "key {key}");
     }
+}
+
+#[track_caller]
+fn assert_duplicate<T>(result: Result<T, Error>) {
+    let Err(error) = result else {
+        panic!("expected duplicate keys to be rejected");
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "Cannot construct a perfect hash with duplicate keys"
+    );
+}
+
+/// Equal keys end up in the same slot whichever hash function is used, so
+/// looking for a perfect one would never end.
+#[test]
+fn map_with_duplicate_keys() {
+    let mut buf = OwnedBuf::new();
+
+    assert_duplicate(phf::store_map(&mut buf, [(1u32, 1u32), (1, 2)]));
+
+    // The strings are equal, but are stored in different places.
+    let a = buf.store_unsized("first").unwrap();
+    let b = buf.store_unsized("second").unwrap();
+    let c = buf.store_unsized("first").unwrap();
+
+    assert_duplicate(phf::store_map(&mut buf, [(a, 1u32), (b, 2), (c, 3)]));
+}
+
+#[test]
+fn set_with_duplicate_values() {
+    let mut buf = OwnedBuf::new();
+
+    assert_duplicate(phf::store_set(&mut buf, [1u32, 1]));
+
+    let a = buf.store_unsized("first").unwrap();
+    let b = buf.store_unsized("second").unwrap();
+    let c = buf.store_unsized("first").unwrap();
+
+    assert_duplicate(phf::store_set(&mut buf, [a, b, c]));
+}
+
+/// A single duplicate among many entries is found without trying to place them.
+#[test]
+fn many_entries_with_one_duplicate() {
+    let len = if cfg!(miri) { 100u32 } else { 10_000 };
+
+    let mut buf = OwnedBuf::new();
+    let values = (0..len).chain([len / 2]).collect::<Vec<_>>();
+
+    assert_duplicate(phf::store_set(&mut buf, values));
 }
 
 // Corrupt references with displacements but no entries.

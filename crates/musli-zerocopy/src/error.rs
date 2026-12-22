@@ -333,6 +333,8 @@ pub(crate) enum ErrorKind {
     CapacityError,
     #[cfg(feature = "alloc")]
     FailedPhf,
+    #[cfg(feature = "alloc")]
+    DuplicatePhfKey,
 }
 
 impl fmt::Display for ErrorKind {
@@ -405,6 +407,10 @@ impl fmt::Display for ErrorKind {
             #[cfg(feature = "alloc")]
             ErrorKind::FailedPhf => {
                 write!(f, "Failed to construct perfect hash for map")
+            }
+            #[cfg(feature = "alloc")]
+            ErrorKind::DuplicatePhfKey => {
+                write!(f, "Cannot construct a perfect hash with duplicate keys")
             }
         }
     }

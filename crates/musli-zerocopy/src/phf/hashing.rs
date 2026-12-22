@@ -20,15 +20,23 @@ pub(crate) fn displace(f1: u32, f2: u32, d1: u32, d2: u32) -> u32 {
 }
 
 #[inline]
-pub(crate) fn hash<T>(buf: &Buf, value: &T, key: &HashKey) -> Result<Hashes, Error>
+pub(crate) fn hash128<T>(buf: &Buf, value: &T, key: &HashKey) -> Result<Hash128, Error>
 where
     T: ?Sized + Visit,
     T::Target: Hash,
 {
     let mut hasher = SipHasher13::new_with_keys(0, *key);
     value.visit(buf, |value| value.hash(&mut hasher))?;
+    Ok(hasher.finish128())
+}
 
-    let Hash128 { h1, h2 } = hasher.finish128();
+#[inline]
+pub(crate) fn hash<T>(buf: &Buf, value: &T, key: &HashKey) -> Result<Hashes, Error>
+where
+    T: ?Sized + Visit,
+    T::Target: Hash,
+{
+    let Hash128 { h1, h2 } = hash128(buf, value, key)?;
 
     Ok(Hashes {
         g: (h1 >> 32) as usize,
