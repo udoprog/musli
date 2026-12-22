@@ -6,6 +6,7 @@ use core::mem::replace;
 use alloc::vec::Vec;
 
 use crate::endian::Native;
+use crate::error::ErrorKind;
 use crate::pointer::{Coerce, Pointee};
 use crate::slice::{BinarySearch, Slice};
 use crate::{Buf, ByteOrder, Error, OwnedBuf, Ref, Size, ZeroCopy};
@@ -152,8 +153,10 @@ where
         E: ByteOrder,
         O: Size,
     {
-        let mut string = string.coerce::<[u8]>();
+        let string = string.try_coerce::<[u8]>()?;
         let mut current = buf.load(string)?;
+        let mut string =
+            Ref::<[u8], Native, usize>::try_with_metadata(string.offset(), string.len())?;
         let mut this = &mut self.links;
 
         loop {
@@ -161,65 +164,71 @@ where
                 Ok::<_, Error>(buf.load(c.string)?.cmp(current))
             })?;
 
-            match search {
-                BinarySearch::Found(n) => {
-                    this.children[n].links.values.push(value);
-                    return Ok(());
-                }
-                BinarySearch::Missing(0) => {
-                    this.children.insert(
-                        0,
-                        Node {
-                            string: Ref::try_with_metadata(string.offset(), string.len())?,
-                            links: Links::new(value),
-                        },
-                    );
-                    return Ok(());
-                }
+            let (index, prefix) = match search {
+                BinarySearch::Found(n) => (n, current.len()),
                 BinarySearch::Missing(n) => {
-                    let pre = n - 1;
+                    // INVARIANT: Siblings never share a prefix. Since they are
+                    // sorted, only the ones surrounding the insertion point can
+                    // share one with `current`.
+                    let mut shared = None;
 
-                    // Find common prefix and split nodes if necessary.
-                    let prefix = prefix(buf.load(this.children[pre].string)?, current);
+                    for index in n.saturating_sub(1)..=n {
+                        let Some(child) = this.children.get(index) else {
+                            break;
+                        };
 
-                    // No common prefix in prior node, so a new node is needed.
-                    if prefix == 0 {
-                        this.children.insert(
-                            n,
-                            Node {
-                                string: Ref::try_with_metadata(string.offset(), string.len())?,
-                                links: Links::new(value),
-                            },
-                        );
+                        let prefix = prefix(buf.load(child.string)?, current);
+
+                        if prefix != 0 {
+                            shared = Some((index, prefix));
+                            break;
+                        }
+                    }
+
+                    let Some(shared) = shared else {
+                        let links = Links::new(value);
+                        this.children.insert(n, Node { string, links });
                         return Ok(());
-                    }
+                    };
 
-                    let child = &mut this.children[pre];
-
-                    // This happens if `current` contains a shorter subset match
-                    // than the string represented by `child`, like `work` and
-                    // the child string is `working` (common prefix is `work`).
-                    //
-                    // In that scenario, the child node has to be split up, so we transpose it from:
-                    //
-                    // ```
-                    // "working" => { values = [1, 2, 3] }
-                    // =>
-                    // "work" => { "ing" => { values = [1, 2, 3] } }
-                    // ```
-                    if prefix != child.string.len() {
-                        let (prefix, suffix) = child.string.split_at(prefix)?;
-                        let new_node = Node::new(prefix);
-                        let mut replaced = replace(child, new_node);
-                        replaced.string = suffix;
-                        child.links.children.push(replaced);
-                    }
-
-                    current = &current[prefix..];
-                    string = string.split_at(prefix)?.1;
-                    this = &mut child.links;
+                    shared
                 }
+            };
+
+            let len = this.children.len();
+
+            let Some(child) = this.children.get_mut(index) else {
+                return Err(Error::new(ErrorKind::IndexOutOfBounds { index, len }));
+            };
+
+            // This happens if only the start of the string represented by
+            // `child` matches, like if `current` is `work` or `worker` and the
+            // child string is `working` (common prefix is `work`).
+            //
+            // In that scenario, the child node has to be split up, so we transpose it from:
+            //
+            // ```
+            // "working" => { values = [1, 2, 3] }
+            // =>
+            // "work" => { "ing" => { values = [1, 2, 3] } }
+            // ```
+            if prefix != child.string.len() {
+                let (prefix, suffix) = child.string.split_at(prefix)?;
+                let mut replaced = replace(child, Node::new(prefix));
+                replaced.string = suffix;
+                child.links.children.push(replaced);
             }
+
+            current = match current.get(prefix..) {
+                Some(rest) if !rest.is_empty() => rest,
+                _ => {
+                    child.links.values.push(value);
+                    return Ok(());
+                }
+            };
+
+            string = string.split_at(prefix)?.1;
+            this = &mut child.links;
         }
     }
 

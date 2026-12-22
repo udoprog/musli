@@ -26,6 +26,7 @@ use crate::stack::ArrayStack;
 use crate::{Buf, DefaultSize, Error, Ref, Size, ZeroCopy};
 
 type StackEntry<'buf, T, E, F> = (LinksRef<T, E, F>, usize, &'buf [u8]);
+type ParentEntry<'buf, 'a, T, E, F> = (&'buf NodeRef<T, E, F>, &'a [u8]);
 
 /// The flavor of a trie. Allows for customization of implementation details to
 /// for example use a more compact representation than the one provided by
@@ -221,6 +222,9 @@ where
 
     /// Get all values associated with the given string.
     ///
+    /// This returns `None` if the string has not been inserted into the trie,
+    /// even if it is a prefix shared by strings which have.
+    ///
     /// # Examples
     ///
     /// ```
@@ -240,6 +244,7 @@ where
     /// let trie = trie::store(&mut buf, values)?;
     ///
     /// assert_eq!(trie.get(&buf, "aard")?, None);
+    /// assert_eq!(trie.get(&buf, "worki")?, None);
     /// assert_eq!(trie.get(&buf, "worker")?, Some(&[2][..]));
     /// assert_eq!(trie.get(&buf, "working")?, Some(&[4, 5][..]));
     /// # Ok::<_, musli_zerocopy::Error>(())
@@ -255,29 +260,21 @@ where
             let search =
                 binary_search_by(buf, this.children, |c| Ok(buf.load(c.string)?.cmp(string)))?;
 
-            match search {
+            let n = match search {
                 BinarySearch::Found(n) => {
                     let child = load_element(buf, this.children, n)?;
                     let values = buf.load(child.links.values)?;
-                    return Ok(Some(values));
+                    return Ok((!values.is_empty()).then_some(values));
                 }
-                BinarySearch::Missing(0) => {
-                    return Ok(None);
-                }
-                BinarySearch::Missing(n) => {
-                    let child = load_element(buf, this.children, n - 1)?;
-
-                    // Find common prefix and split nodes if necessary.
-                    let prefix = prefix(buf.load(child.string)?, string);
-
-                    if prefix == 0 {
-                        return Ok(None);
-                    }
-
-                    string = &string[prefix..];
-                    this = child.links;
-                }
+                BinarySearch::Missing(n) => n,
             };
+
+            let Some((child, rest)) = find_parent(buf, this, n, string)? else {
+                return Ok(None);
+            };
+
+            string = rest;
+            this = child.links;
         }
     }
 
@@ -1174,7 +1171,40 @@ where
     links: LinksRef<T, E, F>,
 }
 
+/// Find the child which contains `string` further down, and what remains of
+/// `string` inside of it. This is the child whose whole string is a prefix of
+/// `string`.
+///
+/// The `missing` index is where `string` would have been in `links`. Since
+/// siblings do not share a prefix, only the child before it can match.
+fn find_parent<'buf, 'a, T, E, F>(
+    buf: &'buf Buf,
+    links: LinksRef<T, E, F>,
+    missing: usize,
+    string: &'a [u8],
+) -> Result<Option<ParentEntry<'buf, 'a, T, E, F>>, Error>
+where
+    T: ZeroCopy,
+    E: ByteOrder,
+    F: Flavor,
+{
+    let Some(index) = missing.checked_sub(1) else {
+        return Ok(None);
+    };
+
+    let child = load_element(buf, links.children, index)?;
+    let prefix = buf.load(child.string)?;
+
+    // The node for an empty string never has any children.
+    if prefix.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(string.strip_prefix(prefix).map(|rest| (child, rest)))
+}
+
 /// Calculate the common prefix between two strings.
+#[cfg(feature = "alloc")]
 fn prefix(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b.iter()).take_while(|(a, b)| a == b).count()
 }
