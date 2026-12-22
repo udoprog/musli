@@ -1,7 +1,6 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::Token;
-use syn::punctuated::Punctuated;
 
 #[derive(Default)]
 pub(super) struct Ctxt {
@@ -30,30 +29,15 @@ pub(super) fn expand(cx: &mut Ctxt, mut input: syn::DeriveInput) -> Result<Token
         syn::Data::Enum(en) => {
             let mut variants = Vec::new();
             let mut values = Vec::new();
-            let mut totals = Vec::new();
-            let mut count = 0usize;
 
-            for (n, variant) in en.variants.iter().enumerate() {
+            for variant in &en.variants {
                 let mut attrs = Vec::new();
-                let mut all = Punctuated::<_, Token![,]>::new();
 
                 // Transport cfg attributes, so we don't have to do that.
                 for a in &variant.attrs {
                     if a.path().is_ident("cfg") {
                         attrs.push(a.clone());
-
-                        if let syn::Meta::List(list) = &a.meta {
-                            all.push(list.tokens.clone());
-                        }
                     }
-                }
-
-                if !all.is_empty() {
-                    totals.push(quote! {
-                        total += usize::from(cfg!(all(#all)));
-                    })
-                } else {
-                    count += 1;
                 }
 
                 let fields = build_fields(cx, &variant.fields, &rng, &generate)?;
@@ -65,7 +49,7 @@ pub(super) fn expand(cx: &mut Ctxt, mut input: syn::DeriveInput) -> Result<Token
 
                 variants.push(quote! {
                     #(#attrs)*
-                    #n => #value
+                    |#rng| #value
                 });
 
                 values.push(quote! {
@@ -83,13 +67,11 @@ pub(super) fn expand(cx: &mut Ctxt, mut input: syn::DeriveInput) -> Result<Token
             });
 
             quote! {
-                let mut total = #count;
-                #(#totals;)*
-
-                match rand::RngExt::random_range(#rng, 0..total) {
-                    #(#variants,)*
-                    _ => unreachable!(),
-                }
+                // Variants which are configured out are not part of the array, so
+                // every index refers to a variant which exists.
+                let variants: &[fn(&mut __R) -> Self] = &[#(#variants,)*];
+                let index = rand::RngExt::random_range(#rng, 0..variants.len());
+                variants[index](#rng)
             }
         }
         syn::Data::Union(un) => {

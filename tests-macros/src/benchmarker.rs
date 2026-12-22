@@ -282,6 +282,8 @@ impl Benchmarker {
             new_content.push(syn::parse_quote! {
                 #[inline(always)]
                 #visibility fn setup() -> Result<Benchmarker, ::core::convert::Infallible> {
+                    #(#provider_fns)*
+
                     Ok(Benchmarker {
                         buffer: (),
                         #(#provider_field: #provider_field(),)*

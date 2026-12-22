@@ -35,3 +35,29 @@ fn nested_enum_option() -> Result<()> {
     assert_eq!(actual, decoded);
     Ok(())
 }
+
+#[derive(Generate, Debug, Clone, Copy, PartialEq)]
+enum ConditionalEnum {
+    #[cfg(not(test))]
+    Missing(u32),
+    First,
+    #[cfg(test)]
+    Second,
+}
+
+#[test]
+fn conditional_variants() {
+    let mut rng = tests::rng();
+
+    let values = (0..256)
+        .map(|_| rng.next::<ConditionalEnum>())
+        .collect::<Vec<_>>();
+
+    assert!(values.contains(&ConditionalEnum::First));
+    assert!(values.contains(&ConditionalEnum::Second));
+
+    assert_eq!(
+        ConditionalEnum::random_all(),
+        [ConditionalEnum::First, ConditionalEnum::Second]
+    );
+}
