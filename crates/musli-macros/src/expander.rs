@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
 use proc_macro2::{Span, TokenStream};
 use syn::parse::{Parse, ParseStream};
@@ -248,12 +247,6 @@ impl<'a> Expander<'a> {
     ) -> Result<Vec<Build<'b>>> {
         let mut builds = Vec::new();
 
-        let mut missing = BTreeMap::new();
-
-        for default in &self.default {
-            missing.insert(&default.kind, default);
-        }
-
         let (lt, lt_exists) = 'out: {
             if let Some(lt) = self.input.generics.lifetimes().next() {
                 break 'out (lt.lifetime.clone(), true);
@@ -277,20 +270,12 @@ impl<'a> Expander<'a> {
 
         let p = Parameters::generic(lt, lt_exists, allocator_ident, allocator_exists);
 
-        for mode_ident in modes {
-            missing.remove(&mode_ident.kind);
+        let missing = self
+            .default
+            .iter()
+            .filter(|d| modes.iter().all(|m| m.kind != d.kind));
 
-            let expansion = Expansion { mode_ident };
-
-            let mode = expansion.as_mode(tokens, only);
-            let p = self.decorate(&p, &mode, tokens);
-
-            builds.push(crate::internals::build::setup(
-                self, expansion, mode, tokens, p,
-            )?);
-        }
-
-        for (_, mode_ident) in missing {
+        for mode_ident in modes.iter().chain(missing) {
             let expansion = Expansion { mode_ident };
 
             let mode = expansion.as_mode(tokens, only);

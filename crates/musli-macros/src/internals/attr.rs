@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt;
 use std::mem;
 
@@ -18,11 +17,12 @@ use super::ATTR;
 use super::build;
 use super::{Ctxt, ImportedMethod, Mode, NameAll};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModeKind {
     Binary,
     Text,
-    Custom,
+    /// A custom mode, which is identified by its path as it is written.
+    Custom(syn::Path),
 }
 
 impl ModeKind {
@@ -30,7 +30,7 @@ impl ModeKind {
         match self {
             ModeKind::Binary => Some(NameAll::Index),
             ModeKind::Text => Some(NameAll::Name),
-            ModeKind::Custom => None,
+            ModeKind::Custom(..) => None,
         }
     }
 }
@@ -136,16 +136,39 @@ macro_rules! layer {
         #[derive(Default)]
         pub(crate) struct $attr {
             root: $layer,
-            modes: HashMap<ModeKind, $layer>,
+            /// Layers specific to a mode, in the order they were specified.
+            modes: Vec<(ModeKind, $layer)>,
         }
 
         impl $attr {
+            fn layer(&self, kind: &ModeKind) -> Option<&$layer> {
+                self.modes.iter().find(|(k, _)| k == kind).map(|(_, layer)| layer)
+            }
+
+            /// Merge the attributes in `new` into the layer of the given mode.
+            fn merge(&mut self, cx: &Ctxt, mode: Option<ModeIdent>, new: $new, only: Option<Only>) {
+                let Some(mode) = mode else {
+                    self.root.merge_with(cx, new, only);
+                    return;
+                };
+
+                if let Some((_, layer)) = self.modes.iter_mut().find(|(k, _)| *k == mode.kind) {
+                    layer.merge_with(cx, new, only);
+                } else {
+                    let mut layer = $layer::default();
+                    layer.merge_with(cx, new, only);
+                    self.modes.push((mode.kind.clone(), layer));
+                }
+
+                cx.register_mode(mode);
+            }
+
             fn by_mode<A, O>(&self, mode: &Mode<'_>, access: A) -> Option<&O>
             where
                 A: Copy + Fn(&$layer) -> Option<&O>,
                 O: ?Sized,
             {
-                if let Some(value) = mode.kind.and_then(|m| self.modes.get(m).and_then(access)) {
+                if let Some(value) = mode.kind.and_then(|m| self.layer(m)).and_then(access) {
                     Some(value)
                 } else {
                     access(&self.root)
@@ -186,7 +209,7 @@ macro_rules! layer {
             #[allow(unused)]
             pub(crate) fn each_attribute(&self, mut f: impl FnMut(&'static str, Span, bool)) {
                 let layers = core::iter::once((&self.root, false))
-                    .chain(self.modes.values().map(|layer| (layer, true)));
+                    .chain(self.modes.iter().map(|(_, layer)| (layer, true)));
 
                 for (layer, in_mode) in layers {
                     $(
@@ -537,16 +560,7 @@ pub(crate) fn type_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> TypeAttr {
             cx.syn_error(error);
         }
 
-        let attr = match mode {
-            Some(mode) => {
-                let modes = attr.modes.entry(mode.kind.clone()).or_default();
-                cx.register_mode(mode);
-                modes
-            }
-            None => &mut attr.root,
-        };
-
-        attr.merge_with(cx, new, only);
+        attr.merge(cx, mode, new, only);
     }
 
     attr
@@ -811,16 +825,7 @@ pub(crate) fn variant_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> VariantAttr 
             cx.syn_error(error);
         }
 
-        let attr = match mode {
-            Some(mode) => {
-                let out = attr.modes.entry(mode.kind.clone()).or_default();
-                cx.register_mode(mode);
-                out
-            }
-            None => &mut attr.root,
-        };
-
-        attr.merge_with(cx, new, only);
+        attr.merge(cx, mode, new, only);
     }
 
     attr
@@ -876,7 +881,7 @@ impl Field {
     /// always used instead.
     fn validate_encoding(&self, cx: &Ctxt) {
         let layers = core::iter::once((&self.root, None))
-            .chain(self.modes.values().map(|m| (m, Some(&self.root))));
+            .chain(self.modes.iter().map(|(_, m)| (m, Some(&self.root))));
 
         for (layer, base) in layers {
             let encode =
@@ -1153,16 +1158,7 @@ pub(crate) fn field_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> Field {
             cx.syn_error(error);
         }
 
-        let attr = match mode {
-            Some(mode) => {
-                let out = attr.modes.entry(mode.kind.clone()).or_default();
-                cx.register_mode(mode);
-                out
-            }
-            None => &mut attr.root,
-        };
-
-        attr.merge_with(cx, new, only);
+        attr.merge(cx, mode, new, only);
     }
 
     attr.validate_encoding(cx);
@@ -1183,40 +1179,49 @@ fn reject_string_lit(input: &ParseBuffer<'_>, name: &str) -> syn::Result<()> {
 fn parse_mode(meta: &ParseNestedMeta<'_>) -> syn::Result<ModeIdent> {
     let path: syn::Path = meta.input.parse()?;
 
-    let kind = if let Some(ident) = path.get_ident() {
-        let s = ident.to_string();
+    if let Some(mode) = default_mode(&path) {
+        return Ok(mode);
+    }
 
-        match s.as_str() {
-            "Binary" => ModeKind::Binary,
-            "Text" => ModeKind::Text,
-            _ => ModeKind::Custom,
-        }
-    } else {
-        ModeKind::Custom
-    };
-
-    Ok(ModeIdent { path, kind })
+    Ok(ModeIdent {
+        kind: ModeKind::Custom(path.clone()),
+        path,
+    })
 }
 
-fn parse_path_mode(meta: &ParseNestedMeta<'_>) -> Option<ModeIdent> {
-    let ident = meta.path.get_ident()?;
+/// Match one of the default modes, which are specified either by name or by a
+/// path which ends with `mode::Binary` or `mode::Text`.
+fn default_mode(path: &syn::Path) -> Option<ModeIdent> {
+    let mut it = path.segments.iter().rev();
+    let last = it.next()?;
 
-    let kind = 'kind: {
-        if ident == "Binary" {
-            break 'kind ModeKind::Binary;
-        }
+    match it.next() {
+        Some(parent) if parent.ident != "mode" => return None,
+        None if path.leading_colon.is_some() => return None,
+        _ => {}
+    }
 
-        if ident == "Text" {
-            break 'kind ModeKind::Text;
-        }
+    if !last.arguments.is_none() {
+        return None;
+    }
 
+    let kind = if last.ident == "Binary" {
+        ModeKind::Binary
+    } else if last.ident == "Text" {
+        ModeKind::Text
+    } else {
         return None;
     };
 
     Some(ModeIdent {
-        path: meta.path.clone(),
+        path: syn::Path::from(last.ident.clone()),
         kind,
     })
+}
+
+fn parse_path_mode(meta: &ParseNestedMeta<'_>) -> Option<ModeIdent> {
+    meta.path.get_ident()?;
+    default_mode(&meta.path)
 }
 
 #[derive(Clone, Default)]

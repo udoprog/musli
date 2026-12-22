@@ -52,6 +52,11 @@ Any sibling attributes only apply to the given `mode`. For `binary` the mode
 will be [`Binary`]. For `text` the mode will be [`Text`]. Custom modes can be
 specified with `#[musli(mode = <path>)]`.
 
+A `<path>` which is `Binary` or `Text`, or which ends with `mode::Binary` or
+`mode::Text` like `musli::mode::Text`, always refers to the default mode of that
+name. Any other path is a custom mode, which has to be written the same way every
+time it is used in a type.
+
 This allows for building multiple distinct implementations of `Encode` and
 `Decode` in parallel which has different behaviors. See [modes](#modes) for more
 information.
