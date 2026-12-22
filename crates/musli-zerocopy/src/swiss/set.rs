@@ -213,3 +213,22 @@ where
         hasher.finish()
     }
 }
+
+impl<T, E, O> Clone for SetRef<T, E, O>
+where
+    T: ZeroCopy,
+    E: ByteOrder,
+    O: Size,
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T, E, O> Copy for SetRef<T, E, O>
+where
+    T: ZeroCopy,
+    E: ByteOrder,
+    O: Size,
+{
+}
