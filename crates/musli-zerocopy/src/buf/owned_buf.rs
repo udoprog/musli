@@ -266,7 +266,8 @@ where
             });
         }
 
-        let layout = Layout::from_size_align(capacity, align).expect("Illegal memory layout");
+        let layout = Layout::from_size_align(capacity, align)
+            .map_err(|_| AllocError::capacity(0, capacity))?;
 
         unsafe {
             let data = alloc::alloc(layout);
@@ -997,7 +998,7 @@ where
             return Ok(());
         }
 
-        let (old_layout, new_layout) = self.layouts(self.capacity);
+        let (old_layout, new_layout) = self.layouts(self.capacity)?;
         self.alloc_new(old_layout, new_layout)
     }
 
@@ -1077,7 +1078,10 @@ where
         reserve: usize,
     ) -> Result<(), AllocError> {
         let extra = buf::padding_to(self.len, align);
-        self.reserve(extra + reserve)?;
+        let reserve = extra
+            .checked_add(reserve)
+            .ok_or_else(|| AllocError::capacity(self.capacity, usize::MAX))?;
+        self.reserve(reserve)?;
 
         // SAFETY: The length is ensures to be within the address space.
         unsafe {
@@ -1149,8 +1153,8 @@ where
             return Ok(());
         }
 
-        let new_capacity = new_capacity.max((self.capacity as f32 * 1.5) as usize);
-        let (old_layout, new_layout) = self.layouts(new_capacity);
+        let new_capacity = grow_capacity(self.capacity, new_capacity, self.requested);
+        let (old_layout, new_layout) = self.layouts(new_capacity)?;
 
         if old_layout.size() == 0 {
             self.alloc_init(new_layout)
@@ -1164,14 +1168,14 @@ where
     /// Return a pair of the currently allocated layout, and new layout that is
     /// requested with the given capacity.
     #[inline]
-    fn layouts(&self, new_capacity: usize) -> (Layout, Layout) {
+    fn layouts(&self, new_capacity: usize) -> Result<(Layout, Layout), AllocError> {
         // SAFETY: The existing layout cannot be invalid since it's either
         // checked as it's replacing the old layout, or is initialized with
         // known good values.
         let old_layout = unsafe { Layout::from_size_align_unchecked(self.capacity, self.align) };
-        let layout =
-            Layout::from_size_align(new_capacity, self.requested).expect("Proposed layout invalid");
-        (old_layout, layout)
+        let layout = Layout::from_size_align(new_capacity, self.requested)
+            .map_err(|_| AllocError::capacity(self.capacity, new_capacity))?;
+        Ok((old_layout, layout))
     }
 
     /// Perform the initial allocation with the given layout and capacity.
@@ -1232,11 +1236,33 @@ where
     }
 }
 
+/// Grow `capacity` by half, or to `needed` if that is larger.
+///
+/// The growth is capped to what can be allocated with the given alignment, so
+/// that it never causes a `needed` capacity which fits to fail.
+pub(super) fn grow_capacity(capacity: usize, needed: usize, align: usize) -> usize {
+    capacity
+        .saturating_add(capacity / 2)
+        .min(buf::max_capacity_for_align(align))
+        .max(needed)
+}
+
 /// `OwnedBuf` are `Send` because the data they reference is unaliased.
-unsafe impl Send for OwnedBuf {}
+unsafe impl<E, O> Send for OwnedBuf<E, O>
+where
+    E: ByteOrder,
+    O: Size,
+{
+}
+
 /// `OwnedBuf` are `Sync` since they are `Send` and the data they reference is
 /// unaliased.
-unsafe impl Sync for OwnedBuf {}
+unsafe impl<E, O> Sync for OwnedBuf<E, O>
+where
+    E: ByteOrder,
+    O: Size,
+{
+}
 
 impl<E, O> Deref for OwnedBuf<E, O>
 where
@@ -1478,7 +1504,11 @@ where
 
 #[cfg(feature = "std")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "std")))]
-impl io::Write for OwnedBuf {
+impl<E, O> io::Write for OwnedBuf<E, O>
+where
+    E: ByteOrder,
+    O: Size,
+{
     #[inline]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.extend_from_slice(buf).map_err(io::Error::other)?;
