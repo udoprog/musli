@@ -98,9 +98,8 @@ pub trait Alloc<T>: Sized {
     /// Returns the capacity of the buffer.
     fn capacity(&self) -> usize;
 
-    /// Resize the buffer to fit at least additional elements.
-    ///
-    /// Returns the new capacity of the buffer.
+    /// Resize the buffer to fit at least `additional` elements beyond the first
+    /// `len`, which are kept if the allocation is moved.
     fn resize(&mut self, len: usize, additional: usize) -> Result<(), AllocError>;
 
     /// Try to merge one buffer with another.
@@ -108,9 +107,7 @@ pub trait Alloc<T>: Sized {
     /// The two length parameters refers to the initialized length of the two
     /// buffers.
     ///
-    /// If this returns `Err(B)` if merging was not possible.
-    ///
-    /// Returns the capacity of the newly merged buffer.
+    /// Returns `Err(B)` with the other buffer if merging was not possible.
     fn try_merge<B>(&mut self, this_len: usize, other: B, other_len: usize) -> Result<(), B>
     where
         B: Alloc<T>;

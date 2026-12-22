@@ -73,13 +73,18 @@ where
 /// # Examples
 ///
 /// ```
-/// // some invalid bytes, in a vector
-/// let bytes = vec![0, 159];
+/// use musli::alloc::{AllocError, String, Vec};
 ///
-/// let value = String::from_utf8(bytes);
+/// musli::alloc::default(|alloc| {
+///     // some invalid bytes, in a vector
+///     let mut bytes = Vec::new_in(alloc);
+///     bytes.extend_from_slice(&[0, 159])?;
 ///
-/// assert!(value.is_err());
-/// assert_eq!(vec![0, 159], value.unwrap_err().into_bytes());
+///     let error = String::from_utf8(bytes).unwrap_err();
+///     assert_eq!(error.into_bytes().as_slice(), [0, 159]);
+///     Ok::<_, AllocError>(())
+/// });
+/// # Ok::<_, AllocError>(())
 /// ```
 pub struct FromUtf8Error<A>
 where

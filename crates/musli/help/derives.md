@@ -81,9 +81,8 @@ struct Person<'a> {
 
 The attributes only apply when implementing the `Encode` trait.
 
-An example where this is useful is if you want to apply `#[musli(packed)]` in a
-different mode, but only for encoding, since decoding packed types is not
-supported for enums.
+An example where this is useful is if you want to apply `#[musli(untagged)]` in
+a different mode, but only for encoding.
 
 <br>
 
@@ -333,8 +332,7 @@ Note that since [`#[repr(Rust)]`][repr-rust] is not strictly defined, it might
 be necessary to mark the struct with `#[repr(C)]` to benefit from this
 optimization. But this has no safety implications.
 
-If the bitwise optimizations does not work. You can test if bitwise
-optimizations are possible through [`musli::is_bitwise_encode`] and
+You can test if bitwise optimizations are possible through [`musli::is_bitwise_encode`] and
 [`musli::is_bitwise_decode`].
 
 Bitwise optimizations are disabled if:
@@ -779,10 +777,10 @@ representation.
 The value of the attributes specifies the name of the tag to use for this.
 
 The `tag` attribute supports the same options such as `name`, which are:
-* `#[tag(value = ..)]` - Specify the value of the tag when list options are
+* `#[musli(tag(value = ..))]` - Specify the value of the tag when list options are
   used.
-* `#[tag(type = ..)]` - Specify the type of the tag.
-* `#[tag(format_with = ..)]` - Specify how to format the tag for diagnostics.
+* `#[musli(tag(type = ..))]` - Specify the type of the tag.
+* `#[musli(tag(format_with = ..))]` - Specify how to format the tag for diagnostics.
 
 <br>
 
@@ -812,11 +810,11 @@ where the data will be stored.
 
 The `tag` and `content` attributes support the same options such as `name`,
 which are:
-* `#[tag(value = ..)]` or `#[content(value = ..)]` - Specify the value of the
+* `#[musli(tag(value = ..))]` or `#[musli(content(value = ..))]` - Specify the value of the
   tag or content when list options are used.
-* `#[tag(type = ..)]` or `#[content(type = ..)]` - Specify the type of the tag
+* `#[musli(tag(type = ..))]` or `#[musli(content(type = ..))]` - Specify the type of the tag
   or content.
-* `#[tag(format_with = ..)]` or `#[content(format?with = ..)]` - Specify how to
+* `#[musli(tag(format_with = ..))]` or `#[musli(content(format_with = ..))]` - Specify how to
   format the tag or content for diagnostics.
 
 <br>
@@ -962,7 +960,7 @@ as:
   [`Encode`] and [`Decode`] as appropriate).
 
 If the type of the tag is ambiguous it can be explicitly specified through the
-`#[musli(name_type)]` attribute.
+`#[musli(name(type = ..))]` attribute.
 
 <br>
 
@@ -1208,7 +1206,7 @@ enum Animal {
 ## Field attributes
 
 *Field attributes* are attributes which apply to each individual field either in
-a `struct` or an `enum` variant. Like the uses of `#[musli(all)]` here:
+a `struct` or an `enum` variant. Like the uses of `#[musli(name = ..)]` here:
 
 ```rust
 use musli::{Encode, Decode};
@@ -1240,7 +1238,7 @@ enum Enum {
 
 This attribute means that the entire field is skipped. If a field is decoded it
 uses [`Default::default`] to construct the value. Other defaults can be
-specified with [`#[musli(default = <path>)]`][#muslidefault--path].
+specified with [`#[musli(default = <path>)]`](#muslidefault--path).
 
 <br>
 
@@ -1398,7 +1396,7 @@ as:
   [`Encode`] and [`Decode`] as appropriate).
 
 If the type of the tag is ambiguous it can be explicitly specified through the
-`#[musli(name(type))]` variant or container attributes.
+`#[musli(name(type = ..))]` variant or container attributes.
 
 <br>
 
@@ -1890,7 +1888,7 @@ struct Collection {
 ## Modes
 
 If you've paid close attention to the [`Encode`] and [`Decode`] traits you might
-notive that they have an extra parameter called `M`. This stands for "mode".
+notice that they have an extra parameter called `M`. This stands for "mode".
 
 This parameter allows us to have different implementations of these traits for
 the same type.
@@ -1929,7 +1927,7 @@ assert_eq!(indexed.as_slice(), br#"{"0":"Plato","1":84}"#);
 Ok::<_, musli::json::Error>(())
 ```
 
-So the `#[musli(mode)]` atttribute is supported in any position. And any of its
+So the `#[musli(mode)]` attribute is supported in any position. And any of its
 sibling attributes will be added to the given *alternative* mode, rather the
 [default mode].
 

@@ -140,7 +140,7 @@ where
 /// Treat `T` as if its packed.
 ///
 /// This corresponds to the "Bytes" type in the [data model of Müsli]. It
-/// encodes any [`Encode`] / [`Decode`] type "on after another" and is the
+/// encodes any [`Encode`] / [`Decode`] type "one after another" and is the
 /// equivalent of using [`#[musli(packed)]`][packed] on a field.
 ///
 /// This is only implemented for type where the default behavior is not to pack
