@@ -866,7 +866,7 @@ enum Pending {
     },
     /// A channel being opened.
     Channel {
-        reply: oneshot::Sender<Result<(ChannelId, u32)>>,
+        reply: oneshot::Sender<Result<Channel>>,
     },
 }
 
@@ -2319,7 +2319,13 @@ where
                 self.opened();
             }
             Pending::Channel { reply } => {
-                _ = reply.send(Ok((header.channel, self.shared.generation())));
+                // NB: If nobody is waiting for the channel any more it is dropped,
+                // whether or not it reaches the receiver first, which closes it.
+                _ = reply.send(Ok(Channel {
+                    shared: self.shared.clone(),
+                    id: header.channel,
+                    generation: self.shared.generation(),
+                }));
             }
             Pending::Request { id, reply } => {
                 let format = Self::body_format(&header)?;
@@ -2542,6 +2548,9 @@ impl Handle {
     /// old connection is stale and has to be opened again. Requests over a stale
     /// channel fail with an error for which [`Error::is_not_connected`] holds,
     /// and dropping one does nothing.
+    ///
+    /// If the returned future is dropped before it completes, such as by a
+    /// timeout, the channel is closed again once the server has opened it.
     pub async fn channel(&self) -> Result<Channel> {
         // NB: Read before the state, so that a connection which is replaced in
         // between is noticed by the service.
@@ -2583,13 +2592,7 @@ impl Handle {
             )));
         };
 
-        let (id, generation) = result?;
-
-        Ok(Channel {
-            shared: self.shared.clone(),
-            id,
-            generation,
-        })
+        result
     }
 
     /// Send a request over the default channel.
