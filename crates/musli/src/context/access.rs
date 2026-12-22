@@ -29,20 +29,15 @@ impl Access {
         Shared { access: self }
     }
 
+    /// Acquire exclusive access, unless the state is already being accessed.
     #[inline]
-    pub(crate) fn exclusive(&self) -> Exlusive<'_> {
-        let state = self.state.get();
-
-        if state != 0 {
-            panic!("Context is already in shared use")
-        }
-
-        if state == isize::MIN {
-            crate::no_std::abort("access state overflowed");
+    pub(crate) fn exclusive(&self) -> Option<Exclusive<'_>> {
+        if self.state.get() != 0 {
+            return None;
         }
 
         self.state.set(1);
-        Exlusive { access: self }
+        Some(Exclusive { access: self })
     }
 }
 
@@ -61,21 +56,16 @@ impl Drop for Shared<'_> {
 impl Clone for Shared<'_> {
     #[inline]
     fn clone(&self) -> Self {
-        // Shared state is already acquired, so we simply decrement it one more.
-        self.access.state.set(self.access.state.get() - 1);
-
-        Shared {
-            access: self.access,
-        }
+        self.access.shared()
     }
 }
 
 /// An exclusive access to some underlying state.
-pub(crate) struct Exlusive<'a> {
+pub(crate) struct Exclusive<'a> {
     access: &'a Access,
 }
 
-impl Drop for Exlusive<'_> {
+impl Drop for Exclusive<'_> {
     fn drop(&mut self) {
         self.access.state.set(0);
     }

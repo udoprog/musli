@@ -3,7 +3,7 @@
 //! [`Context`]: crate::Context
 
 mod access;
-use self::access::{Access, Shared};
+use self::access::{Access, Exclusive, Shared};
 
 mod trace;
 #[doc(inline)]
