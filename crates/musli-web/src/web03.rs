@@ -41,8 +41,6 @@
 //!     })
 //!     .build();
 //!
-//! service.connect();
-//!
 //! let request = service
 //!     .handle()
 //!     .request()
@@ -82,7 +80,7 @@ use crate::web::{
 };
 
 pub mod prelude {
-    //! The public facing API for use with yew `0.2.1` and web-sys `0.3.x`.
+    //! The public facing API for use with web-sys `0.3.x`.
 
     pub mod ws {
         //! Organization module prefixing all exported items with `ws` for

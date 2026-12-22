@@ -7,7 +7,7 @@ rust-version = "1.85"
 description = """
 Types for integrating Müsli with websocket frameworks.
 """
-documentation = "https://docs.rs/musli"
+documentation = "https://docs.rs/musli-web"
 readme = "README.md"
 repository = "https://github.com/udoprog/musli"
 license = "MIT OR Apache-2.0"
@@ -29,8 +29,7 @@ api = ["alloc", "dep:musli", "dep:musli-web-macros", "format-wire"]
 axum08 = ["dep:axum08", "axum-core05", "dep:bytes", "dep:futures-core03", "dep:futures-sink03", "ws", "dep:tracing"]
 
 # Body formats which can be negotiated. `format-wire` backs `Format::DEFAULT`
-# and is therefore always enabled. Message envelopes use `musli::packed`, which
-# requires no feature at all.
+# and is therefore always enabled.
 format-packed = []
 format-storage = ["musli/storage"]
 format-wire = ["musli/wire"]

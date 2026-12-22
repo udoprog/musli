@@ -1083,6 +1083,7 @@ fn typed_error_response_is_decoded() {
 /// A typed error is decoded with the format its envelope declares, which is
 /// how a text mode connection carries one.
 #[test]
+#[cfg(feature = "format-json")]
 fn typed_error_response_in_text_mode() {
     let format = Format::Json;
     let payload = encode_payload(format, &Refusal::NotFound);

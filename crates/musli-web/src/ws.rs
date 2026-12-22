@@ -2958,10 +2958,7 @@ where
         Ok(())
     }
 
-    /// Write a broadcast message over a specific connection.
-    ///
-    /// Note that the written message is buffered, and will be sent when
-    /// [`Server::run`] is called.
+    /// Queue the hello which tells the client that the connection is open.
     fn hello(&mut self) -> Result<(), Error> {
         tracing::debug!("Hello");
 
@@ -3466,7 +3463,7 @@ where
 enum Output<E, R> {
     /// The connection should be closed.
     Close,
-    /// A ping message was received.
+    /// It is time to send a ping.
     Ping,
     /// A message was received.
     Recv(Option<Result<Message, E>>),
@@ -4728,6 +4725,11 @@ mod tests {
     #[tokio::test]
     async fn connect_hook_receives_metadata() {
         for (mode, format) in [(Mode::Binary, Format::DEFAULT), (Mode::Text, Format::Json)] {
+            // NB: Text mode needs a format this may have been built without.
+            if !format.is_supported() {
+                continue;
+            }
+
             let handler = MetaHandler::default();
             let connects = handler.connects.clone();
             let metadata = user("alice");

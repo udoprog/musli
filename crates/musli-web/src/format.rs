@@ -324,11 +324,6 @@ where
     Ok(())
 }
 
-/// Decode the fixed envelope of a message, advancing `at` past it.
-///
-/// A header which this build does not know about is stepped over and then
-/// reported, since a peer which speaks headers we do not is a peer we cannot
-/// safely act on.
 /// Encode a [`Metadata`] block, which is the body of a negotiation, see
 /// [connection metadata].
 ///
@@ -424,6 +419,11 @@ pub(crate) fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error>
     Ok(metadata)
 }
 
+/// Decode the fixed envelope of a message, advancing `at` past it.
+///
+/// A header which this build does not know about is stepped over and then
+/// reported, since a peer which speaks headers we do not is a peer we cannot
+/// safely act on.
 #[cfg_attr(
     not(any(feature = "ws", feature = "client", feature = "web03")),
     allow(dead_code)

@@ -2636,7 +2636,7 @@ where
     }
 }
 
-/// A request builder .
+/// A request builder.
 ///
 /// Associate the callback to be used by using either
 /// [`RequestBuilder::on_packet`] or [`RequestBuilder::on_raw_packet`] depending
@@ -3550,9 +3550,9 @@ where
     }
 }
 
-/// The handle for a pending request.
+/// The handle for a broadcast listener.
 ///
-/// Dropping or calling [`clear()`] on this handle remove the listener.
+/// Dropping or calling [`clear()`] on this handle removes the listener.
 ///
 /// [`clear()`]: Self::clear
 pub struct Listener {
@@ -4865,8 +4865,8 @@ where
     /// Listen for state changes to the underlying connection.
     ///
     /// This indicates when the connection is open and ready to receive requests
-    /// through [`State::Open`], or if it's closed and requests will be queued
-    /// through [`State::Closed`]. A server which states another application
+    /// through [`State::Open`], or if it's closed and requests fail with an
+    /// error through [`State::Closed`]. A server which states another application
     /// version is reported through [`State::Incompatible`], see
     /// [`ServiceBuilder::app_version`].
     ///
@@ -4933,6 +4933,7 @@ where
     ///         }
     ///     }
     /// }
+    /// ```
     pub fn on_state_change(&self, callback: impl Callback<State>) -> (State, StateListener) {
         let Some(shared) = self.shared.upgrade() else {
             return (

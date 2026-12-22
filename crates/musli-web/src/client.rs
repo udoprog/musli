@@ -237,7 +237,8 @@ where
 
 /// The state of the connection.
 ///
-/// A listener for state changes can be set up through [`Handle::state`].
+/// A listener for state changes can be set up through
+/// [`Handle::on_state_change`].
 #[derive(Debug, PartialEq, Eq, Clone)]
 #[non_exhaustive]
 pub enum State {

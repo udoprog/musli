@@ -7,7 +7,7 @@ rust-version = "1.85"
 description = """
 Macros for Müsli web.
 """
-documentation = "https://docs.rs/musli"
+documentation = "https://docs.rs/musli-web-macros"
 readme = "README.md"
 repository = "https://github.com/udoprog/musli"
 license = "MIT OR Apache-2.0"

@@ -4,7 +4,7 @@
 //!
 //! This crate provides the macros used in [Müsli web].
 //!
-//! Please refer to <https://docs.rs/musli> for documentation.
+//! Please refer to <https://docs.rs/musli-web> for documentation.
 //!
 //! [Müsli web]: <https://docs.rs/musli-web>
 
@@ -17,7 +17,7 @@ mod define;
 /// Defining an `endpoint` causes a type to be generated which is a marker type
 /// for the endpoint, which binds together the request and response types.
 ///
-/// Defining a broadcast simply associated a broadcast with a marker type.
+/// Defining a broadcast simply associates a broadcast with a marker type.
 ///
 /// The marker type is used with the various types used when interacting with an
 /// API endpoint or broadcast, such as:
@@ -54,7 +54,7 @@ mod define;
 ///
 /// Each type-level marker will implement either [`api::Endpoint`] or
 /// [`api::Broadcast`]. And they will have an associated constant named `ID`
-/// which matches the kind that are assocaited with them.
+/// which matches the kind that is associated with them.
 ///
 /// These roughly follow the structure of:
 ///
@@ -72,12 +72,12 @@ mod define;
 ///
 /// Implementing an `Endpoint` can define requests and responses. The first
 /// response defined is required and is the default response that certain APIs
-/// will expected the endpoint to return. Any number of requests can be
-/// specified, this is allows for different "sender types" to be defined, but
+/// will expect the endpoint to return. Any number of requests can be
+/// specified, this allows for different "sender types" to be defined, but
 /// their over the wire format has to be the same.
 ///
 /// Types specified as request types have to implement [`musli::Encode`] and
-/// types sets as response types must implemente [`musli::Decode`].
+/// types set as response types must implement [`musli::Decode`].
 ///
 /// ```text
 /// (#[musli(..)])?
@@ -85,7 +85,7 @@ mod define;
 ///
 /// impl Endpoint for Hello (where <bounds>)? {
 ///     impl<'de> Request for HelloRequest<'de> (where <bounds>)?;
-///     type Response<'de> = HelloResponse<'de> (where <bounds>)?;
+///     type Response<'de> = HelloResponse<'de>;
 /// }
 /// ```
 ///
@@ -99,8 +99,8 @@ mod define;
 /// (#[musli(..)])?
 /// pub type Tick;
 ///
-/// impl Broadcast for Tick (where <bounds>)? {
-///     impl Event (<'lt>)? for OwnedTickEvent (where <bounds>)?;
+/// impl Broadcast for Tick {
+///     impl(<'lt>)? Event for OwnedTickEvent (where <bounds>)?;
 /// }
 /// ```
 ///
@@ -108,11 +108,11 @@ mod define;
 ///
 /// # Attributes
 ///
-/// * `#[musli(kind = "...")]` - Explicitly sets the kind of an endpoint or
-///   broadcast. Without it a string variant of the name of it will be used.
+/// * `#[musli(id = ..)]` - Explicitly sets the message id of an endpoint or
+///   broadcast. Without it an unused id is picked.
 ///
 /// ```text
-/// #[musli(kind = "tock")]
+/// #[musli(id = 100)]
 /// pub type Tick;
 ///
 /// impl Broadcast for Tick {
@@ -123,10 +123,10 @@ mod define;
 ///
 /// <br>
 ///
-/// # Helpers enums
+/// # Helper enums
 ///
 /// Each type declared within the macro becomes a variant inside of helper enums
-/// that implements the [`api::Id`] trait.
+/// that implement the [`api::Id`] trait.
 ///
 /// If a type implements `Endpoint`, it becomes part of the `Request` enum. If
 /// it implements `Broadcast` it becomes part of the `Event` enum.

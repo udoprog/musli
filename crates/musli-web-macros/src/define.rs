@@ -1009,9 +1009,8 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
     tokens.extend(quote! {
         /// Debug a message id.
         ///
-        /// This coerced the debug message into a type which implements
-        /// `fmt::Debug` that can be used for to visualize the name of the
-        /// message being received from a message identifier.
+        /// This returns a type which implements `fmt::Debug` by writing the
+        /// name of the message the identifier belongs to.
         pub fn debug_id(id: #message_id) -> impl #fmt::Debug {
             enum Debug {
                 Known(&'static str),

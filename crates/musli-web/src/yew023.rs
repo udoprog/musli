@@ -41,12 +41,9 @@
 //! fn app() -> Html {
 //!     // The service is built once and kept for as long as the app runs.
 //!     let service = use_memo((), |_| {
-//!         let service = ws::connect(ws::Connect::location("ws"))
+//!         ws::connect(ws::Connect::location("ws"))
 //!             .on_error(|error| tracing::error!("WebSocket error: {error}"))
-//!             .build();
-//!
-//!         service.connect();
-//!         service
+//!             .build()
 //!     });
 //!
 //!     html! {
@@ -143,8 +140,6 @@
 //!         let service = ws::connect(ws::Connect::location("ws"))
 //!             .on_error(ctx.link().callback(Msg::Error))
 //!             .build();
-//!
-//!         service.connect();
 //!
 //!         let listen = service.handle().on_broadcast(ctx.link().callback(Msg::Tick));
 //!
