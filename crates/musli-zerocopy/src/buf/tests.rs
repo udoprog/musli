@@ -235,3 +235,49 @@ fn slice_mut_load_uninit_mut_exact_fit() -> Result<()> {
     assert_eq!(bytes, 0x0102030405060708u64.to_ne_bytes());
     Ok(())
 }
+
+/// The clone of an empty buffer has no allocation, but keeps the requested
+/// alignment. Aligning it must not free its dangling pointer.
+#[test]
+fn owned_buf_align_clone_of_empty() -> Result<()> {
+    let mut buf = OwnedBuf::with_capacity(1024)?;
+    buf.request_align::<u128>()?;
+    buf.clear();
+
+    let mut c = buf.clone();
+    assert_eq!(c.capacity(), 0);
+    assert_eq!(c.requested(), buf.requested());
+
+    c.align_in_place()?;
+    assert_eq!(c.capacity(), 0);
+    assert!(c.is_aligned_with(c.requested()));
+
+    // The aligned clone can still be cloned, dropped and stored to.
+    drop(c.clone());
+    let value = c.store(&42u128)?;
+    c.align_in_place()?;
+    assert_eq!(c.load(value)?, &42u128);
+    Ok(())
+}
+
+#[test]
+fn owned_buf_align_clone_of_empty_with_large_alignment() -> Result<()> {
+    #[derive(ZeroCopy)]
+    #[zero_copy(crate)]
+    #[repr(C, align(4096))]
+    struct Large {
+        field: u32,
+    }
+
+    let mut buf = OwnedBuf::with_capacity(8192)?;
+    buf.request_align::<Large>()?;
+    buf.clear();
+
+    let mut c = buf.clone();
+    c.align_in_place()?;
+    assert!(c.is_aligned_with(4096));
+
+    let value = c.store(&Large { field: 42 })?;
+    assert_eq!(c.load(value)?.field, 42);
+    Ok(())
+}
