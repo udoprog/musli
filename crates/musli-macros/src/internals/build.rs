@@ -246,11 +246,16 @@ impl<'a> Body<'a> {
                 let mut last_default = None;
 
                 for f in self.unskipped_fields() {
-                    if let Some((span, SkipEncodingIf::Default(..))) = f.skip_encoding_if {
+                    if let Some((span, skip_encoding_if)) = &f.skip_encoding_if {
+                        let name = match skip_encoding_if {
+                            SkipEncodingIf::Path(..) => "skip_encoding_if",
+                            SkipEncodingIf::Default(..) => "skip_default",
+                        };
+
                         cx.error_span(
-                            span,
+                            *span,
                             format_args!(
-                                "In {mode} #[{ATTR}(skip_default)] cannot be used in a #[{ATTR}(packed)] {singular}, since packed fields are identified by their position"
+                                "In {mode} #[{ATTR}({name})] cannot be used in a #[{ATTR}(packed)] {singular}, since packed fields are identified by their position"
                             ),
                         );
                     }

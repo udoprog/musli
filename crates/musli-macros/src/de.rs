@@ -4,7 +4,6 @@ use syn::Token;
 use syn::punctuated::Punctuated;
 
 use crate::expander::{Name, NameMethod, StructKind, UnsizedMethod};
-use crate::internals::apply;
 use crate::internals::attr::{EnumTagging, Packing};
 use crate::internals::build::{self, Body, Build, BuildData, Enum, Field, Variant};
 use crate::internals::{Result, Tokens};
@@ -1459,6 +1458,7 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
     let Tokens {
         context_t,
         decoder_t,
+        default_function,
         pack_decoder_t,
         option,
         ..
@@ -1467,47 +1467,53 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
     let type_name = st.name.value;
     let output_var = b.cx.ident("output");
     let field_decoder = b.cx.ident("field_decoder");
+    let field_value = b.cx.ident("field_value");
 
-    let mut assign = Vec::new();
+    let pack = b.cx.ident("pack");
 
-    for f @ Field {
-        decode_path: (_, decode_path),
-        member,
-        ..
-    } in st.unskipped_fields()
-    {
-        let field_decoder = &field_decoder;
+    let mut assign = Vec::with_capacity(st.all_fields.len());
+
+    for f in &st.all_fields {
+        let Field {
+            decode_path: (_, decode_path),
+            member,
+            default_attr,
+            ..
+        } = f;
 
         if let Some(init) = f.init_default(b) {
-            let value: Box<dyn Fn(&syn::Ident, &mut TokenStream)> =
-                Box::new(move |ident: &syn::Ident, tokens: &mut TokenStream| {
-                    tokens.extend(quote! {
-                        #member: {
-                            let #field_decoder = #pack_decoder_t::decode_next(#ident)?;
-
-                            match #decoder_t::decode_option(#field_decoder)? {
-                                #option::Some(#field_decoder) => #decode_path(#field_decoder)?,
-                                #option::None => #init,
-                            }
-                        }
-                    })
-                });
-
-            assign.push(value);
-        } else {
-            let value: Box<dyn Fn(&syn::Ident, &mut TokenStream)> = Box::new(Box::new(
-                move |ident: &syn::Ident, tokens: &mut TokenStream| {
-                    tokens.extend(quote! {
-                        #member: {
-                            let #field_decoder = #pack_decoder_t::decode_next(#ident)?;
-                            #decode_path(#field_decoder)?
-                        }
-                    })
-                },
-            ));
-
-            assign.push(value);
+            assign.push(quote!(#member: #init));
+            continue;
         }
+
+        let Some((span, path)) = default_attr else {
+            assign.push(quote! {
+                #member: {
+                    let #field_decoder = #pack_decoder_t::decode_next(#pack)?;
+                    #decode_path(#field_decoder)?
+                }
+            });
+
+            continue;
+        };
+
+        let default = match path {
+            Some(path) => quote!(#path()),
+            None => quote_spanned!(*span => #default_function()),
+        };
+
+        assign.push(quote! {
+            #member: {
+                // Stored in a variable so that the borrow of the pack ends
+                // before the next field is decoded.
+                let #field_value = match #pack_decoder_t::try_decode_next(#pack)? {
+                    #option::Some(#field_decoder) => #decode_path(#field_decoder)?,
+                    #option::None => #default,
+                };
+
+                #field_value
+            }
+        });
     }
 
     let enter = (cx.trace && cx.trace_body).then(|| {
@@ -1522,8 +1528,6 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
         }
     });
 
-    let pack = b.cx.ident("pack");
-    let assign = apply::iter(assign, &pack);
     let path = &st.path;
 
     Ok(quote! {{

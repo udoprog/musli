@@ -450,6 +450,10 @@ where
 
     #[inline]
     fn try_decode_next(&mut self) -> Result<Option<Self::DecodeNext<'_>>, Self::Error> {
+        if self.reader.is_eof() {
+            return Ok(None);
+        }
+
         Ok(Some(self.decode_next()?))
     }
 

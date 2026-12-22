@@ -322,6 +322,58 @@ packed format is typically also the most efficient mode of operation in Müsli.
 
 <br>
 
+##### Default and skipped fields
+
+The fields of a packed container are identified by their position, which limits
+how they can be left out:
+
+* [`#[musli(skip)]`](#musliskip) can be used on any field. It is neither encoded
+  nor decoded.
+* [`#[musli(default)]`](#muslidefault--path) can be used on the last fields. They
+  take their default value if the input ends before them, so fields can be added
+  at the end of a packed container.
+* [`#[musli(skip_encoding_if = <path>)]`][skip-if] and
+  [`#[musli(skip_default)]`](#musliskip_default) are not supported, since every
+  field after one which is left out would be read from the wrong position.
+
+```rust
+use musli::{Encode, Decode};
+
+#[derive(Encode)]
+#[musli(packed)]
+struct Version1 {
+    a: u32,
+}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(packed)]
+struct Version2 {
+    a: u32,
+    #[musli(default)]
+    b: u32,
+    #[musli(skip)]
+    cached: Option<u32>,
+}
+
+let data = musli::storage::to_vec(&Version1 { a: 1 })?;
+let actual: Version2 = musli::storage::from_slice(&data)?;
+assert_eq!(actual, Version2 { a: 1, b: 0, cached: None });
+Ok::<_, musli::storage::Error>(())
+```
+
+This requires that the format can tell where the packed container ends:
+
+* The [`storage`] and [`packed`] formats do not store the length of a packed
+  container, so there it only works if the container is the last value in the
+  input. If anything follows it, that is read as the missing field.
+* The same applies in any binary format to a packed container which is inside of
+  another packed container.
+* A trailing `Option<T>` which is `None` is not written at all by the binary
+  formats. It can't be told apart from a field which is missing, so it is decoded
+  as the default value.
+
+<br>
+
 ##### Bitwise optimizations
 
 If a struct is tagged with `#[musli(packed)]`, and the bitwise pattern of a
@@ -339,6 +391,8 @@ Bitwise optimizations are disabled if:
 * Any of the field uses a custom encoding method through for example
   [`#[musli(with = <path>)]`](#musliwith--path).
 * If the type implements `Drop`.
+* Any field uses [`#[musli(skip)]`](#musliskip), or when decoding,
+  [`#[musli(default)]`](#muslidefault--path).
 
 <br>
 
@@ -1830,6 +1884,10 @@ A skipped field is absent when decoding, so it is usually combined with
 is equal to its default value, use
 [`#[musli(skip_default)]`](#musliskip_default) instead, which does both.
 
+This cannot be used in [`#[musli(packed)]`](#muslipacked) or
+[`#[musli(transparent)]`](#muslitransparent) containers since their fields are
+identified by position or always present.
+
 <br>
 
 ##### Examples
@@ -2050,11 +2108,13 @@ which decoder implementation to call.
 [`Encoder`]: <https://docs.rs/musli/latest/musli/trait.Encoder.html>
 [`EncodeTrace`]: <https://docs.rs/musli/latest/musli/en/trait.EncodeTrace.html>
 [`FromStr`]: <https://doc.rust-lang.org/core/str/trait.FromStr.html>
+[`packed`]: <https://docs.rs/musli/latest/musli/packed/index.html>
 [`PartialEq`]: <https://doc.rust-lang.org/core/cmp/trait.PartialEq.html>
 [`musli::display`]: <https://docs.rs/musli/latest/musli/display/index.html>
 [`musli::display::option`]: <https://docs.rs/musli/latest/musli/display/option/index.html>
 [`musli::is_bitwise_decode`]: https://docs.rs/musli/latest/musli/fn.is_bitwise_decode.html
 [`musli::is_bitwise_encode`]: https://docs.rs/musli/latest/musli/fn.is_bitwise_encode.html
+[`storage`]: <https://docs.rs/musli/latest/musli/storage/index.html>
 [`String<Global>`]: <https://docs.rs/musli/latest/musli/alloc/struct.String.html>
 [`Text`]: <https://docs.rs/musli/latest/musli/mode/enum.Text.html>
 [`Value<Global>`]: <https://docs.rs/musli/latest/musli/value/struct.Value.html>

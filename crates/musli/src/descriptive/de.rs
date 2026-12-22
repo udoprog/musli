@@ -777,7 +777,11 @@ where
 
     #[inline]
     fn try_decode_next(&mut self) -> Result<Option<Self::DecodeNext<'_>>, Self::Error> {
-        Ok(Some(StorageDecoder::new(self.cx, self.reader.borrow_mut())))
+        if self.reader.is_eof() {
+            return Ok(None);
+        }
+
+        Ok(Some(self.decode_next()?))
     }
 
     #[inline]

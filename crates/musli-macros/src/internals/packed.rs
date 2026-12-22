@@ -18,8 +18,12 @@ pub(crate) fn packed(e: &Build<'_>, st: &Body<'_>) -> syn::Expr {
             st.all_fields.iter().all(|f| f.encode_path.1.is_default()),
             "IS_BITWISE_ENCODE",
         ),
+        // Fields with a default value might be absent from the input, so they
+        // have to be decoded one by one.
         Only::Decode => (
-            st.all_fields.iter().all(|f| f.decode_path.1.is_default()),
+            st.all_fields
+                .iter()
+                .all(|f| f.decode_path.1.is_default() && f.default_attr.is_none()),
             "IS_BITWISE_DECODE",
         ),
     };
