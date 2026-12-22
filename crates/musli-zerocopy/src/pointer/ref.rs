@@ -4,6 +4,7 @@ use core::fmt;
 use core::hash::Hash;
 use core::marker::PhantomData;
 use core::mem::size_of;
+use core::ops::Range;
 
 use crate::ZeroCopy;
 use crate::buf::{Padder, Validator};
@@ -612,17 +613,9 @@ where
     /// ```
     #[inline]
     pub fn iter(self) -> Iter<T, E, O> {
-        let start = self.offset.swap_bytes::<E>();
-        let end = self
-            .metadata
-            .swap_bytes::<E>()
-            .checked_mul(O::from_usize(size_of::<T>()))
-            .and_then(|v| v.checked_add(start))
-            .unwrap_or(start);
-
         Iter {
-            start,
-            end,
+            offset: self.offset(),
+            indexes: 0..self.len(),
             _marker: PhantomData,
         }
     }
@@ -700,9 +693,9 @@ pub(crate) fn split_offset<T>(
 ///
 /// See [`Ref::iter`].
 pub struct Iter<T, E, O> {
-    start: O,
-    end: O,
-    _marker: PhantomData<(T, E)>,
+    offset: usize,
+    indexes: Range<usize>,
+    _marker: PhantomData<(T, E, O)>,
 }
 
 impl<T, E, O> Iterator for Iter<T, E, O>
@@ -715,13 +708,13 @@ where
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.start.eq(self.end) {
-            return None;
-        }
+        let index = self.indexes.next()?;
+        Some(Ref::element_clamped(self.offset, index))
+    }
 
-        let start = self.start;
-        self.start = self.start.checked_add(O::from_usize(size_of::<T>()))?;
-        Some(Ref::from_parts(start.swap_bytes::<E>(), ()))
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.indexes.size_hint()
     }
 }
 
@@ -733,12 +726,8 @@ where
 {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        if self.start.eq(self.end) {
-            return None;
-        }
-
-        self.end = self.end.checked_sub(O::from_usize(size_of::<T>()))?;
-        Some(Ref::from_parts(self.end.swap_bytes::<E>(), ()))
+        let index = self.indexes.next_back()?;
+        Some(Ref::element_clamped(self.offset, index))
     }
 }
 
@@ -1007,7 +996,7 @@ where
     /// ```
     #[inline]
     pub fn array_into_slice(self) -> Result<Ref<[T], E, O>, CoerceError> {
-        Ref::try_with_metadata(self.offset, N)
+        Ref::try_with_metadata(self.offset(), N)
     }
 }
 
@@ -1045,8 +1034,8 @@ where
             any::type_name::<T>(),
             E::NAME,
             any::type_name::<O>(),
-            self.offset,
-            self.metadata,
+            self.offset(),
+            self.metadata.swap_bytes::<E>(),
         )
     }
 }
@@ -1099,12 +1088,13 @@ where
 {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        match self.offset.partial_cmp(&other.offset) {
-            Some(Ordering::Equal) => {}
-            ord => return ord,
+        match self.offset().cmp(&other.offset()) {
+            Ordering::Equal => {}
+            ord => return Some(ord),
         }
 
-        self.metadata.partial_cmp(&other.metadata)
+        let metadata = self.metadata.swap_bytes::<E>();
+        metadata.partial_cmp(&other.metadata.swap_bytes::<E>())
     }
 }
 
@@ -1116,12 +1106,13 @@ where
 {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        match self.offset.cmp(&other.offset) {
+        match self.offset().cmp(&other.offset()) {
             Ordering::Equal => {}
             ord => return ord,
         }
 
-        self.metadata.cmp(&other.metadata)
+        let metadata = self.metadata.swap_bytes::<E>();
+        metadata.cmp(&other.metadata.swap_bytes::<E>())
     }
 }
 
