@@ -59,7 +59,7 @@ const LENGTH_BIT: Options = 12;
 const MAP_KEYS_AS_NUMBERS_BIT: Options = 16;
 
 impl Builder {
-    /// Indicates if an integer serialization should be variable.
+    /// Indicates the configuration of integer serialization.
     ///
     /// # Examples
     ///
@@ -134,9 +134,9 @@ impl Builder {
         Self((self.0 & !MASK) | ((width as Options) << LENGTH_BIT))
     }
 
-    /// Configured a format to use numbers as map keys.
+    /// Configure a format to use numbers as map keys.
     ///
-    /// This options is used for an encoding such as JSON to allow for storing
+    /// This option is used for an encoding such as JSON to allow for storing
     /// numbers as string keys, since this would otherwise not be possible and
     /// cause an error.
     ///
@@ -209,7 +209,7 @@ impl Builder {
             .pointer(Width::Variable)
     }
 
-    /// Built an options builder into a constant.
+    /// Build the options into a constant.
     ///
     /// # Examples
     ///
@@ -420,8 +420,7 @@ impl Float {
 
 /// Byte order to use when encoding numbers.
 ///
-/// By default, this is the [`ByteOrder::NATIVE`] byte order of the target
-/// platform.
+/// By default, this is [`ByteOrder::Little`].
 ///
 /// # Examples
 ///

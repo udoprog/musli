@@ -244,12 +244,6 @@ pub trait Context: Copy {
     }
 
     /// Trace that we've left the last field that was entered.
-    ///
-    /// The `marker` argument will be the same as the one returned from
-    /// [`enter_named_field`] or [`enter_unnamed_field`].
-    ///
-    /// [`enter_named_field`]: Context::enter_named_field
-    /// [`enter_unnamed_field`]: Context::enter_unnamed_field
     #[inline]
     fn leave_field(self) {}
 
@@ -259,20 +253,18 @@ pub trait Context: Copy {
     /// the `name` argument below, and the musli tag being used to decode the
     /// variant is the second argument.
     ///
-    /// This will be matched with a corresponding call to
-    /// [`leave_variant`] with the same marker provided as an argument as
-    /// the one returned here.
+    /// This will be matched with a corresponding call to [`leave_variant`].
     ///
-    /// Here `name` is `"field"` and `tag` is `"string"`.
+    /// Here `name` is `"Variant"` and `tag` is `"string"`.
     ///
     /// ```
     /// use musli::{Decode, Encode};
     ///
     /// #[derive(Decode, Encode)]
     /// #[musli(name_all = "name")]
-    /// struct Struct {
+    /// enum Enum {
     ///     #[musli(name = "string")]
-    ///     field: String,
+    ///     Variant,
     /// }
     /// ```
     ///
@@ -287,15 +279,10 @@ pub trait Context: Copy {
     }
 
     /// Trace that we've left the last variant that was entered.
-    ///
-    /// The `marker` argument will be the same as the one returned from
-    /// [`enter_variant`].
-    ///
-    /// [`enter_variant`]: Context::enter_variant
     #[inline]
     fn leave_variant(self) {}
 
-    /// Trace a that a map key has been entered.
+    /// Trace that a map key has been entered.
     #[inline]
     fn enter_map_key<K>(self, field: K)
     where
@@ -305,11 +292,6 @@ pub trait Context: Copy {
     }
 
     /// Trace that we've left the last map field that was entered.
-    ///
-    /// The `marker` argument will be the same as the one returned from
-    /// [`enter_map_key`].
-    ///
-    /// [`enter_map_key`]: Context::enter_map_key
     #[inline]
     fn leave_map_key(self) {}
 
@@ -320,11 +302,6 @@ pub trait Context: Copy {
     }
 
     /// Trace that we've left the last sequence index that was entered.
-    ///
-    /// The `marker` argument will be the same as the one returned from
-    /// [`enter_sequence_index`].
-    ///
-    /// [`enter_sequence_index`]: Context::enter_sequence_index
     #[inline]
     fn leave_sequence_index(self) {}
 }

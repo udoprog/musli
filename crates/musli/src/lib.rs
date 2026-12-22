@@ -341,11 +341,9 @@
 //! depending on which mode an encoder is configured to use. A mode can apply to
 //! *any* musli attributes giving you a lot of flexibility.
 //!
-//! If a mode is not specified, an implementation will apply to all modes (`M`),
-//! if at least one mode is specified it will be implemented for all modes which
-//! are present in a model and [`Binary`] and [`Text`]. This way, an encoding
-//! which uses [`Binary`] or [`Text`] which are the default modes should always
-//! work.
+//! A derive always implements the default modes [`Binary`] and [`Text`], so an
+//! encoding which uses either of them should always work. A custom mode is only
+//! implemented if it is specified in at least one attribute of the model.
 //!
 //! For more information on how to configure modes, see [`derives`].
 //!

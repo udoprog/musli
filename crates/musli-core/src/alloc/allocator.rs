@@ -127,7 +127,7 @@ where
     /// Do not implement this trait. It is internal to Musli and will change.
     fn __do_not_implement();
 
-    /// Whether the allocations returned by this allocatore is backed by the
+    /// Whether the allocations returned by this allocator are backed by the
     /// global allocator or not.
     ///
     /// # Safety
@@ -178,8 +178,9 @@ where
     #[doc(hidden)]
     fn alloc_empty<T>(self) -> Self::Alloc<T>;
 
-    /// Construct an empty uninitialized raw allocation with an alignment
-    /// matching that of `T` that is associated with this allocator.
+    /// Allocate `value` in this allocator.
+    ///
+    /// Errors with [`AllocError`] if the allocator is out of memory.
     ///
     /// ## Examples
     ///

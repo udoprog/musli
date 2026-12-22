@@ -78,7 +78,7 @@ where
         }
     }
 
-    /// Construct a new buffer vector.
+    /// Construct a new buffer vector with at least the given capacity.
     ///
     /// ## Examples
     ///
@@ -159,9 +159,8 @@ where
     /// capacity will be greater than or equal to `self.len() + additional`.
     /// Does nothing if capacity is already sufficient.
     ///
-    /// # Panics
-    ///
-    /// Panics if the new capacity exceeds `isize::MAX` _bytes_.
+    /// Errors with [`AllocError`] if the new capacity exceeds `isize::MAX`
+    /// _bytes_ or if the allocator is out of memory.
     ///
     /// # Examples
     ///
@@ -209,8 +208,7 @@ where
 
     /// Write a single item.
     ///
-    /// Returns `true` if the item could be successfully written. A `false`
-    /// value indicates that we are out of buffer capacity.
+    /// Errors with [`AllocError`] if the allocator is out of memory.
     ///
     /// ## Examples
     ///
@@ -507,10 +505,9 @@ where
     A: Allocator,
     T: Copy,
 {
-    /// Write the given number of bytes.
+    /// Write the given slice of items.
     ///
-    /// Returns `true` if the bytes could be successfully written. A `false`
-    /// value indicates that we are out of buffer capacity.
+    /// Errors with [`AllocError`] if the allocator is out of memory.
     ///
     /// ## Examples
     ///

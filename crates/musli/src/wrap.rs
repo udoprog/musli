@@ -8,11 +8,11 @@ use crate::Context;
 #[cfg(feature = "std")]
 use crate::alloc::Vec;
 
-/// Wrap a type so that it implements [`Reader`] and [`Writer`].
+/// Wrap a type which implements [`std::io::Write`] so that it implements
+/// [`Writer`].
 ///
 /// See [`wrap()`].
 ///
-/// [`Reader`]: crate::reader::Reader
 /// [`Writer`]: crate::writer::Writer
 ///
 /// # Examples
@@ -28,9 +28,9 @@ pub struct Wrap<T> {
     inner: T,
 }
 
-/// Wrap a type so that it implements [`Reader`] and [`Writer`].
+/// Wrap a type which implements [`std::io::Write`] so that it implements
+/// [`Writer`].
 ///
-/// [`Reader`]: crate::reader::Reader
 /// [`Writer`]: crate::writer::Writer
 ///
 /// # Examples
