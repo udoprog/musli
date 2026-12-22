@@ -11,6 +11,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use axum08 as axum;
@@ -1294,6 +1295,35 @@ async fn channels() {
     let other_id = other.id();
     drop(other);
     assert_eq!(server.event().await, Event::CloseChannel(other_id));
+
+    client.close().await;
+    server.shutdown().await;
+}
+
+/// A channel which is given up on before the server has opened it is closed
+/// again, rather than held until the connection ends.
+#[tokio::test]
+async fn a_channel_given_up_on_is_closed() {
+    let mut server = TestServer::new().await;
+    let client = TestClient::new(&server.url());
+    let handle = client.open().await;
+
+    {
+        let mut channel = Box::pin(handle.channel());
+
+        // Polled once, which sends the request.
+        std::future::poll_fn(|cx| {
+            assert!(channel.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+
+    let Event::OpenChannel(id) = server.event().await else {
+        panic!("Expected a channel to be opened");
+    };
+
+    assert_eq!(server.event().await, Event::CloseChannel(id));
 
     client.close().await;
     server.shutdown().await;

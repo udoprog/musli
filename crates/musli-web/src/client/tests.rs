@@ -807,3 +807,39 @@ async fn close_while_sending() {
         assert!(error.is_connection_lost(), "{error}");
     }
 }
+
+/// A channel which was opened, but whose opener went away before it could take
+/// it, is closed again.
+#[tokio::test]
+async fn channel_nobody_took_is_closed() {
+    let mut service = connect::<MockImpl>("mock://").build();
+    service.established(MockSocket::default());
+    service.opened();
+
+    let (reply, rx) = oneshot::channel();
+    service.pending.insert(1, Pending::Channel { reply });
+
+    let mut buf = Vec::new();
+
+    let header = api::ResponseHeader {
+        version: api::VERSION,
+        serial: 1,
+        broadcast: 0,
+        error: 0,
+        format: 0,
+        channel: ChannelId::from_u16(7),
+        app: 0,
+    };
+
+    format::encode_envelope(Mode::Binary, &mut buf, &header).unwrap();
+    assert!(service.message(Mode::Binary, Bytes::from(buf)).is_ok());
+    assert!(service.rx.try_recv().is_err());
+
+    drop(rx);
+
+    let Ok(Command::Disconnect { channel, .. }) = service.rx.try_recv() else {
+        panic!("Expected the channel to be disconnected");
+    };
+
+    assert_eq!(channel, ChannelId::from_u16(7));
+}

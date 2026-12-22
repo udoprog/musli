@@ -2139,6 +2139,37 @@ fn channel_dropped_while_closed_sends_nothing() {
     assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
 }
 
+/// A channel dropped before the server has answered is closed once it does, and
+/// if the connection is lost first there is nothing to close.
+#[test]
+fn channel_dropped_while_opening_is_closed() {
+    let (builder, errors) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    take_ops();
+    open_session(&service);
+
+    let (events, channel) = open_channel(&service);
+    let serial = take_connect();
+    drop(channel);
+    assert!(take_ops().is_empty());
+
+    answer_connect(&service, serial, 42);
+    assert!(disconnects(&take_ops(), 42));
+    assert!(!has_pending(&service));
+
+    let (_, channel) = open_channel(&service);
+    let serial = take_connect();
+    drop(channel);
+    reconnect(&service);
+    assert!(!has_pending(&service));
+
+    answer_connect(&service, serial, 43);
+    assert!(!disconnects(&take_ops(), 43));
+
+    assert!(take_events(&events).is_empty());
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+}
+
 /// Dropping the service closes an open channel and cancels one which is
 /// still being opened, without touching the request table while it is in
 /// use.

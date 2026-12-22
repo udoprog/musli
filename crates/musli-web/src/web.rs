@@ -1099,8 +1099,7 @@ where
         let state_listeners = mem::take(&mut *self.g.state_listeners.borrow_mut());
 
         // NB: Listeners are called before the requests are taken, since a
-        // listener can cancel a request of its own, such as a channel which
-        // was being opened.
+        // listener can cancel a request of its own.
         for (_, listener) in state_listeners {
             listener.call(State::Closed);
         }
@@ -2616,7 +2615,6 @@ where
             generation: Cell::new(0),
             on_change: Box::new(self.callback),
             queue: RefCell::new(VecDeque::new()),
-            connect: RefCell::new(Request::new()),
             state: RefCell::new(StateListener::new()),
         });
 
@@ -2644,12 +2642,12 @@ where
 /// Ask the server for a new channel over the current connection.
 ///
 /// The callback is called with the id the server allocated, or with the error
-/// which prevented it.
+/// which prevented it. The request cannot be cancelled, since the server would
+/// be left with a channel which nobody closes.
 fn connect_channel<H>(
     shared: &Weak<Shared<H>>,
     callback: impl Fn(Result<ChannelId, Error>) + 'static,
-) -> Request
-where
+) where
     H: WebImpl,
 {
     struct RequestCallbackImpl<C>(C);
@@ -2673,14 +2671,14 @@ where
         callback(Err(Error::new(ErrorKind::NotConnected(
             "WebSocket service is down",
         ))));
-        return Request::new();
+        return;
     };
 
     if *shared.state.borrow() != State::Open {
         callback(Err(Error::new(ErrorKind::NotConnected(
             "WebSocket is not connected",
         ))));
-        return Request::new();
+        return;
     }
 
     let serial = shared.serial.get();
@@ -2708,12 +2706,6 @@ where
         // every pending request before it returns. If that did not already
         // fail this request, it is failed here.
         shared.fail_request(serial, error);
-        return Request::new();
-    }
-
-    Request {
-        serial,
-        g: Rc::downgrade(&shared.g),
     }
 }
 
@@ -5287,8 +5279,6 @@ where
     /// Waiting to be called once the channel is open, see
     /// [`Channel::when_open`].
     queue: RefCell<VecDeque<Box<dyn FnOnce(&Channel<H>)>>>,
-    /// The pending request to open the channel.
-    connect: RefCell<Request>,
     state: RefCell<StateListener>,
 }
 
@@ -5319,11 +5309,6 @@ where
             | State::Incompatible { .. }
             | State::Refused(..)
             | State::Unreachable(..) => {
-                // NB: Dropped outside of the borrow, since dropping a request
-                // touches the shared request table.
-                let connect = mem::take(&mut *self.connect.borrow_mut());
-                drop(connect);
-
                 if self.id.replace(ChannelId::NONE) != ChannelId::NONE {
                     self.on_change.call(ChannelEvent::Closed);
                 }
@@ -5332,18 +5317,23 @@ where
     }
 
     fn connect(self: &Rc<Self>) {
-        let request = connect_channel(&self.handle.shared, {
+        connect_channel(&self.handle.shared, {
             let inner = Rc::downgrade(self);
+            let shared = self.handle.shared.clone();
 
             move |result| {
                 if let Some(inner) = inner.upgrade() {
                     inner.connected(result);
+                    return;
+                }
+
+                // NB: The channel was dropped while it was being opened, so the
+                // server has to be told that nobody is using it.
+                if let (Ok(id), Some(shared)) = (result, shared.upgrade()) {
+                    shared.remove_channel(id);
                 }
             }
         });
-
-        let old = mem::replace(&mut *self.connect.borrow_mut(), request);
-        drop(old);
     }
 
     fn connected(self: &Rc<Self>, result: Result<ChannelId>) {
@@ -5579,7 +5569,6 @@ where
                 generation: Cell::new(0),
                 on_change: Box::new(EmptyCallback),
                 queue: RefCell::new(VecDeque::new()),
-                connect: RefCell::new(Request::new()),
                 state: RefCell::new(StateListener::new()),
             }),
         }
