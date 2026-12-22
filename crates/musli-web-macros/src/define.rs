@@ -188,7 +188,7 @@ impl Include {
         let name = input.parse::<Ident>()?;
         input.parse::<Token![;]>()?;
 
-        if is_illegal(&name) || name == "Unknown" {
+        if is_illegal(&name) {
             cx.errors.borrow_mut().push(syn::Error::new(
                 name.span(),
                 "Unsupported include name, this is used by generated enums",
@@ -304,7 +304,7 @@ impl TypeDecl {
         self.name.to_tokens(t);
         cx.t.brace.surround(t, |t| {
             self.vis.to_tokens(t);
-            cx.define_id("ID", self.id, t);
+            cx.define_id("ID", self.id.0, t);
         });
     }
 }
@@ -387,10 +387,7 @@ impl Endpoint {
         }
 
         let Some(res) = response.take() else {
-            return Err(syn::Error::new(
-                name.span(),
-                "Expected at least one `Request`",
-            ));
+            return Err(syn::Error::new(name.span(), "Expected a `Response` type"));
         };
 
         Ok(Endpoint {
@@ -439,7 +436,7 @@ impl Endpoint {
             where_clause.to_tokens(t);
 
             self.brace.surround(t, |t| {
-                cx.define_id("ID", ty.id, t);
+                cx.define_id("ID", ty.id.0, t);
 
                 for attr in &self.res.attrs {
                     attr.to_tokens(t);
@@ -640,7 +637,7 @@ impl Broadcast {
             where_clause.to_tokens(t);
 
             self.brace.surround(t, |t| {
-                cx.define_id("ID", ty.id, t);
+                cx.define_id("ID", ty.id.0, t);
 
                 t.extend(quote! {
                     fn __do_not_implement_broadcast() {}
@@ -991,16 +988,16 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
                 Event(Event),
             },
             quote! {
-                Debug::Request(ref id) => #fmt::Debug::fmt(id, f),
-                Debug::Event(ref id) => #fmt::Debug::fmt(id, f),
+                __DebugId::Request(ref id) => #fmt::Debug::fmt(id, f),
+                __DebugId::Event(ref id) => #fmt::Debug::fmt(id, f),
             },
             quote! {
                 if let ::core::option::Option::Some(id) = <Request as #id>::try_from_id(id) {
-                    return Debug::Request(id);
+                    return __DebugId::Request(id);
                 }
 
                 if let ::core::option::Option::Some(id) = <Event as #id>::try_from_id(id) {
-                    return Debug::Event(id);
+                    return __DebugId::Event(id);
                 }
             },
         )
@@ -1012,27 +1009,27 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
         /// This returns a type which implements `fmt::Debug` by writing the
         /// name of the message the identifier belongs to.
         pub fn debug_id(id: #message_id) -> impl #fmt::Debug {
-            enum Debug {
+            enum __DebugId {
                 Known(&'static str),
                 #included_variants
                 Unknown(#message_id),
             }
 
-            impl #fmt::Debug for Debug {
+            impl #fmt::Debug for __DebugId {
                 fn fmt(&self, f: &mut #fmt::Formatter<'_>) -> #fmt::Result {
                     match *self {
-                        Debug::Known(name) => f.write_str(name),
+                        __DebugId::Known(name) => f.write_str(name),
                         #included_fmt
-                        Debug::Unknown(id) => f.debug_tuple("Unknown").field(&id.get()).finish(),
+                        __DebugId::Unknown(id) => f.debug_tuple("Unknown").field(&id.get()).finish(),
                     }
                 }
             }
 
             match id {
-                #(#idents::ID => Debug::Known(stringify!(#idents)),)*
+                #(#idents::ID => __DebugId::Known(stringify!(#idents)),)*
                 id => {
                     #included_lookup
-                    Debug::Unknown(id)
+                    __DebugId::Unknown(id)
                 }
             }
         }
@@ -1114,7 +1111,7 @@ fn id_enum(
 }
 
 fn is_valid_id(value: u16) -> bool {
-    value != 0 && value < i16::MAX as u16
+    value != 0 && value <= i16::MAX as u16
 }
 
 struct Tokens<'a> {
@@ -1162,13 +1159,9 @@ impl Context<'_> {
         t.extend(quote!(fn #name() {}));
     }
 
-    fn define_id(&self, name: &str, (value, span): (u16, Span), t: &mut TokenStream) {
+    fn define_id(&self, name: &str, value: u16, t: &mut TokenStream) {
+        // Already reported when the id was inserted.
         if !is_valid_id(value) {
-            self.errors.borrow_mut().push(syn::Error::new(
-                span,
-                format_args!("Message id `{value}` not in range 1-{}", i16::MAX as u16),
-            ));
-
             return;
         }
 
@@ -1230,11 +1223,7 @@ impl Ids {
 
     /// Insert a specific id, returning true if it can be used.
     fn insert(&mut self, id: u16) -> Result<(), IdsError> {
-        if id == 0 {
-            return Err(IdsError::Unusable);
-        }
-
-        if id > i16::MAX as u16 {
+        if !is_valid_id(id) {
             return Err(IdsError::Unusable);
         }
 
@@ -1261,5 +1250,5 @@ impl Ids {
 }
 
 fn is_illegal(ident: &Ident) -> bool {
-    ident == "Event" || ident == "Request"
+    ident == "Event" || ident == "Request" || ident == "Unknown"
 }

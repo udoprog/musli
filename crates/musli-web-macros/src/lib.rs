@@ -109,7 +109,13 @@ mod define;
 /// # Attributes
 ///
 /// * `#[musli(id = ..)]` - Explicitly sets the message id of an endpoint or
-///   broadcast. Without it an unused id is picked.
+///   broadcast, in the range 1-32767. Without it an unused id is picked.
+///
+/// Ids which are not pinned are picked in declaration order, counting up from
+/// one more than the number of pinned ids in the list and skipping the pinned
+/// ones. Pinning an id anywhere in a list, even after the others, therefore
+/// moves the ids which are not pinned. Since both ends of a connection have to
+/// agree on every id, pin all ids of a list or none of them.
 ///
 /// ```text
 /// #[musli(id = 100)]
@@ -209,7 +215,7 @@ mod define;
 /// or an id shared by two included lists, fails the build. Since a list
 /// cannot see the ids of the lists which include it, a library list which is
 /// meant to be included should pin its ids with `#[musli(id = ..)]` to a band
-/// applications leave alone, since implicit ids count up from 1.
+/// applications leave alone, since implicit ids are picked from the low numbers.
 ///
 /// On the server, the composed `Request` enum is used as the [`ws::Handler::Id`]
 /// as usual, and the requests of the included list are routed by matching on

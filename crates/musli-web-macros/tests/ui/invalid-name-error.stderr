@@ -9,3 +9,9 @@ error: Unsupported type name, this is used by generated enums
   |
 4 |     type Request;
   |          ^^^^^^^
+
+error: Unsupported type name, this is used by generated enums
+ --> tests/ui/invalid-name-error.rs:6:10
+  |
+6 |     type Unknown;
+  |          ^^^^^^^

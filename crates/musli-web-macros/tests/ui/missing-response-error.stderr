@@ -1,0 +1,5 @@
+error: Expected a `Response` type
+ --> tests/ui/missing-response-error.rs:9:23
+  |
+9 |     impl Endpoint for Type1 {
+  |                       ^^^^^
