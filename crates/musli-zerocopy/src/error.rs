@@ -325,6 +325,10 @@ pub(crate) enum ErrorKind {
     StackOverflow {
         capacity: usize,
     },
+    TrieEmptyNode,
+    TrieNodeOverflow {
+        max: usize,
+    },
     #[cfg(feature = "alloc")]
     CapacityError,
     #[cfg(feature = "alloc")]
@@ -384,6 +388,15 @@ impl fmt::Display for ErrorKind {
             }
             ErrorKind::StackOverflow { capacity } => {
                 write!(f, "Stack with capacity {capacity} overflowed")
+            }
+            ErrorKind::TrieEmptyNode => {
+                write!(f, "Trie contains a misplaced node with an empty string")
+            }
+            ErrorKind::TrieNodeOverflow { max } => {
+                write!(
+                    f,
+                    "Trie has more nodes than the {max} which fit in the buffer"
+                )
             }
             #[cfg(feature = "alloc")]
             ErrorKind::CapacityError => {

@@ -20,6 +20,7 @@ use core::marker::PhantomData;
 use alloc::vec::Vec;
 
 use crate::endian::{ByteOrder, DefaultEndian};
+use crate::error::ErrorKind;
 use crate::lossy_str::LossyStr;
 use crate::slice::{BinarySearch, Slice, binary_search_by, load_element};
 use crate::stack::ArrayStack;
@@ -255,6 +256,7 @@ where
     {
         let mut this = self.links;
         let mut string = string.as_ref();
+        let mut root = true;
 
         loop {
             let search =
@@ -269,12 +271,13 @@ where
                 BinarySearch::Missing(n) => n,
             };
 
-            let Some((child, rest)) = find_parent(buf, this, n, string)? else {
+            let Some((child, rest)) = find_parent(buf, this, root, n, string)? else {
                 return Ok(None);
             };
 
             string = rest;
             this = child.links;
+            root = false;
         }
     }
 
@@ -1171,15 +1174,38 @@ where
     links: LinksRef<T, E, F>,
 }
 
+impl<T, E, F> NodeRef<T, E, F>
+where
+    T: ZeroCopy,
+    E: ByteOrder,
+    F: Flavor,
+{
+    /// Check that the node does not have an empty string.
+    ///
+    /// The only exception is the node for the empty string, which has no
+    /// children and is the `first` one in the root of the trie.
+    fn check_string(&self, first: bool) -> Result<(), Error> {
+        if self.string.is_empty() && !(first && self.links.children.is_empty()) {
+            return Err(Error::new(ErrorKind::TrieEmptyNode));
+        }
+
+        Ok(())
+    }
+}
+
 /// Find the child which contains `string` further down, and what remains of
 /// `string` inside of it. This is the child whose whole string is a prefix of
 /// `string`.
 ///
 /// The `missing` index is where `string` would have been in `links`. Since
 /// siblings do not share a prefix, only the child before it can match.
+///
+/// What remains is always shorter than `string`, so repeatedly calling this
+/// ends even if the trie contains a cycle.
 fn find_parent<'buf, 'a, T, E, F>(
     buf: &'buf Buf,
     links: LinksRef<T, E, F>,
+    root: bool,
     missing: usize,
     string: &'a [u8],
 ) -> Result<Option<ParentEntry<'buf, 'a, T, E, F>>, Error>
@@ -1193,9 +1219,9 @@ where
     };
 
     let child = load_element(buf, links.children, index)?;
+    child.check_string(root && index == 0)?;
     let prefix = buf.load(child.string)?;
 
-    // The node for an empty string never has any children.
     if prefix.is_empty() {
         return Ok(None);
     }
