@@ -41,27 +41,27 @@ test = ["storage", "wire", "descriptive", "json", "sqlite-jsonb", "csv", "parse-
 [dependencies]
 musli-core = { version = "0.2.1", path = "../musli-core", default-features = false }
 
-simdutf8 = { version = "0.1.4", optional = true, default-features = false }
-itoa = { version = "1.0.10", optional = true }
-ryu = { version = "1.0.17", optional = true }
-serde = { version = "1.0.198", optional = true, default-features = false}
+simdutf8 = { version = "0.1.5", optional = true, default-features = false }
+itoa = { version = "1.0.19", optional = true }
+ryu = { version = "1.0.23", optional = true }
+serde = { version = "1.0.230", optional = true, default-features = false}
 
 [target.'cfg(loom)'.dependencies]
-loom = "0.7.2"
+loom = "0.7.3"
 
 [dev-dependencies]
 musli = { path = ".", features = ["test"] }
 tests = { path = "../../tests" }
 
-anyhow = "1.0.81"
-rand = "0.10.0"
-serde = { version = "1.0.198", features = ["derive"] }
-url = { version = "2.5.0", features = ["serde"] }
-trybuild = "1.0.90"
+anyhow = "1.0.105"
+rand = "0.10.5"
+serde = { version = "1.0.230", features = ["derive"] }
+url = { version = "2.5.9", features = ["serde"] }
+trybuild = "1.0.128"
 # Used to check JSONB against a real SQLite. `threadsafe` is required since
 # tests open a connection per test and cargo runs them in parallel.
-sqll = { version = "0.15.1", default-features = false, features = ["std", "bundled", "threadsafe"] }
-bstr = "1.9.1"
+sqll = { version = "0.16.2", default-features = false, features = ["std", "bundled", "threadsafe"] }
+bstr = "1.14.0"
 
 [[example]]
 name = "sqlite_jsonb"
