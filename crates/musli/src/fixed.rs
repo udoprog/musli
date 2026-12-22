@@ -291,7 +291,6 @@ impl<const N: usize> FixedBytes<N> {
         true
     }
 
-    /// Try and extend from the given slice.
     /// Write bytes to the buffer using a context for error handling.
     ///
     /// # Examples
@@ -377,8 +376,7 @@ impl<const N: usize> Writer for FixedBytes<N> {
     where
         C: Context,
     {
-        // SAFETY: the buffer never outlives this function call.
-        self.write_bytes(cx, buffer.as_slice())
+        Writer::write_bytes(self, cx, buffer.as_slice())
     }
 
     #[inline]
