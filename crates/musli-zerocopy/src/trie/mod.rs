@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use crate::endian::{ByteOrder, DefaultEndian};
 use crate::lossy_str::LossyStr;
-use crate::slice::{BinarySearch, Slice, binary_search_by};
+use crate::slice::{BinarySearch, Slice, binary_search_by, load_element};
 use crate::stack::ArrayStack;
 use crate::{Buf, DefaultSize, Error, Ref, Size, ZeroCopy};
 
@@ -257,8 +257,7 @@ where
 
             match search {
                 BinarySearch::Found(n) => {
-                    let child = this.children.get_unchecked(n);
-                    let child = buf.load(child)?;
+                    let child = load_element(buf, this.children, n)?;
                     let values = buf.load(child.links.values)?;
                     return Ok(Some(values));
                 }
@@ -266,8 +265,7 @@ where
                     return Ok(None);
                 }
                 BinarySearch::Missing(n) => {
-                    let child = this.children.get_unchecked(n - 1);
-                    let child = buf.load(child)?;
+                    let child = load_element(buf, this.children, n - 1)?;
 
                     // Find common prefix and split nodes if necessary.
                     let prefix = prefix(buf.load(child.string)?, string);

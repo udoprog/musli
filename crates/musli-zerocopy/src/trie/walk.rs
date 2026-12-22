@@ -2,7 +2,7 @@ use core::slice;
 
 use crate::endian::{ByteOrder, Native};
 use crate::error::{CoerceError, CoerceErrorKind, ErrorKind};
-use crate::slice::{BinarySearch, Slice, binary_search_by};
+use crate::slice::{BinarySearch, Slice, binary_search_by, load_element};
 use crate::stack::Stack;
 use crate::{Buf, Error, Ref, ZeroCopy};
 
@@ -66,7 +66,7 @@ where
 
                         match search {
                             BinarySearch::Found(n) => {
-                                break 'node self.buf.load(this.children.get_unchecked(n))?;
+                                break 'node load_element(self.buf, this.children, n)?;
                             }
                             BinarySearch::Missing(n) => {
                                 // For missing nodes, we need to find any
@@ -82,7 +82,7 @@ where
                                     .chain((n < this.children.len()).then_some(n));
 
                                 for n in iter {
-                                    let child = self.buf.load(this.children.get_unchecked(n))?;
+                                    let child = load_element(self.buf, this.children, n)?;
 
                                     // Find common prefix and split nodes if necessary.
                                     let prefix = prefix(self.buf.load(child.string)?, string);
@@ -136,11 +136,11 @@ where
                         break 'outer;
                     };
 
-                    let Some(node) = links.children.get(index) else {
+                    if index >= links.children.len() {
                         continue;
-                    };
+                    }
 
-                    let node = self.buf.load(node)?;
+                    let node = load_element(self.buf, links.children, index)?;
 
                     let new_prefix = prefix_string(node.string, prefix.len())?;
                     let new_prefix = self.buf.load(new_prefix)?;

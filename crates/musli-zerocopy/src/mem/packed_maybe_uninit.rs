@@ -150,4 +150,12 @@ where
     fn pointee_layout(metadata: Self::Metadata) -> Result<Layout, LayoutError> {
         T::pointee_layout(metadata)
     }
+
+    #[inline(always)]
+    fn check_offsets<O>(offset: usize, metadata: Self::Metadata) -> Result<(), CoerceError>
+    where
+        O: Size,
+    {
+        T::check_offsets::<O>(offset, metadata)
+    }
 }

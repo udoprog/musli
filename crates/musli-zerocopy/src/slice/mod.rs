@@ -6,6 +6,7 @@ mod binary_search;
 
 #[doc(inline)]
 pub use self::slice::Slice;
+pub(crate) use self::slice::load_element;
 mod slice;
 
 #[doc(inline)]

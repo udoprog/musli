@@ -742,6 +742,19 @@ impl Buf {
         Ok(data)
     }
 
+    /// Get the end of a `T` stored at `start`.
+    #[inline]
+    fn end_of<T>(&self, start: usize) -> Result<usize, Error> {
+        let Some(end) = start.checked_add(size_of::<T>()) else {
+            return Err(Error::new(ErrorKind::OutOfRangeFromBounds {
+                range: start..,
+                len: self.data.len(),
+            }));
+        };
+
+        Ok(end)
+    }
+
     /// Load an unsized reference.
     #[inline]
     pub(crate) fn load_unsized<T, O, E>(&self, unsize: Ref<T, E, O>) -> Result<&T, Error>
@@ -792,7 +805,7 @@ impl Buf {
         T: ZeroCopy,
     {
         unsafe {
-            let end = offset + size_of::<T>();
+            let end = self.end_of::<T>(offset)?;
 
             // SAFETY: align_of::<T>() is always a power of two.
             let buf = self.inner_get(offset, end, align_of::<T>())?;
@@ -885,7 +898,7 @@ impl Buf {
         }
 
         let start = a.max(b);
-        let end = start + size_of::<T>();
+        let end = self.end_of::<T>(start)?;
 
         if end > self.data.len() {
             return Err(Error::new(ErrorKind::OutOfRangeBounds {
@@ -919,7 +932,7 @@ impl Buf {
     where
         T: ZeroCopy,
     {
-        let end = offset + size_of::<T>();
+        let end = self.end_of::<T>(offset)?;
 
         unsafe {
             // SAFETY: align_of::<T>() is always a power of two.
@@ -944,7 +957,7 @@ impl Buf {
     where
         T: ZeroCopy,
     {
-        let end = start + size_of::<T>();
+        let end = self.end_of::<T>(start)?;
 
         unsafe {
             // SAFETY: align_of::<T>() is always a power of two.
