@@ -258,7 +258,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
                     return Err(syn::Error::new_spanned(
                         attr,
                         format_args!(
-                            "#[{default_crate}::default_traits]: only one cfg attribute is supported"
+                            "#[{default_crate}::trait_defaults]: only one cfg attribute is supported"
                         ),
                     ));
                 }
@@ -331,7 +331,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         return Err(syn::Error::new_spanned(
             content.parse::<TokenStream>()?,
             format_args!(
-                "#[{default_crate}::default_traits]: only associated types and functions are supported"
+                "#[{default_crate}::trait_defaults]: only associated types and functions are supported"
             ),
         ));
     }
