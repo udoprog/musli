@@ -4,10 +4,12 @@ use core::array;
 
 use anyhow::Result;
 
+use crate::endian::{Big, Little};
 use crate::mem::PackedMaybeUninit;
 use crate::{Ref, ZeroCopy};
 
-use super::{OwnedBuf, SliceMut};
+use super::owned_buf::grow_capacity;
+use super::{AllocError, OwnedBuf, SliceMut, max_capacity_for_align};
 
 #[derive(Debug, PartialEq, ZeroCopy)]
 #[zero_copy(crate)]
@@ -279,5 +281,98 @@ fn owned_buf_align_clone_of_empty_with_large_alignment() -> Result<()> {
 
     let value = c.store(&Large { field: 42 })?;
     assert_eq!(c.load(value)?.field, 42);
+    Ok(())
+}
+
+#[test]
+fn owned_buf_capacity_overflow_is_an_error() -> Result<()> {
+    assert_eq!(
+        OwnedBuf::with_capacity(usize::MAX).err(),
+        Some(AllocError::capacity(0, usize::MAX))
+    );
+
+    let mut buf = OwnedBuf::new();
+    assert!(buf.reserve(isize::MAX as usize).is_err());
+    assert!(buf.reserve(usize::MAX).is_err());
+
+    // The buffer is still usable, also once it has an allocation.
+    let value = buf.store(&42u32)?;
+    assert!(buf.reserve(isize::MAX as usize).is_err());
+    assert!(buf.reserve(usize::MAX).is_err());
+    assert_eq!(buf.load(value)?, &42);
+    Ok(())
+}
+
+#[test]
+fn next_offset_overflow_is_an_error() -> Result<()> {
+    let mut buf = OwnedBuf::new();
+    buf.extend_from_slice(&[1])?;
+    assert!(buf.next_offset_with_and_reserve(8, usize::MAX).is_err());
+    assert_eq!(buf.as_slice(), &[1]);
+
+    let mut bytes = [0u8; 16];
+    let mut buf = SliceMut::new(&mut bytes);
+    buf.extend_from_slice(&[1])?;
+    assert!(buf.next_offset_with_and_reserve(8, usize::MAX).is_err());
+    assert_eq!(buf.as_slice(), &[1]);
+    Ok(())
+}
+
+#[test]
+fn growth_is_capped() {
+    let max = max_capacity_for_align(8);
+
+    assert_eq!(grow_capacity(0, 8, 8), 8);
+    assert_eq!(grow_capacity(100, 101, 8), 150);
+    assert_eq!(grow_capacity(100, 200, 8), 200);
+    // Growing by half does not fit, but what is needed does.
+    assert_eq!(grow_capacity(max - 10, max - 5, 8), max);
+    // What is needed does not fit, which is left for the allocation to report.
+    assert_eq!(grow_capacity(max, max + 1, 8), max + 1);
+}
+
+#[test]
+fn slice_mut_smaller_than_requested_alignment() -> Result<()> {
+    let mut bytes = [0u8; 4];
+
+    {
+        let mut buf = SliceMut::new(&mut bytes);
+        assert!(buf.requested() >= 4);
+        buf.store(&1u8)?;
+        buf.extend_from_slice(&[2, 3, 4])?;
+        assert!(buf.store(&5u8).is_err());
+        assert_eq!(buf.as_slice(), &[1, 2, 3, 4]);
+    }
+
+    assert_eq!(bytes, [1, 2, 3, 4]);
+
+    let mut buf = SliceMut::new(&mut []);
+    buf.store(&())?;
+    assert!(buf.store(&1u8).is_err());
+    Ok(())
+}
+
+#[test]
+fn buffers_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    assert_send_sync::<OwnedBuf>();
+    assert_send_sync::<OwnedBuf<Big, usize>>();
+    assert_send_sync::<OwnedBuf<Little, u8>>();
+    assert_send_sync::<SliceMut<'_>>();
+    assert_send_sync::<SliceMut<'_, Big, usize>>();
+    assert_send_sync::<SliceMut<'_, Little, u8>>();
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn owned_buf_write_with_custom_parameters() -> Result<()> {
+    use std::io::Write;
+
+    let mut buf = OwnedBuf::new()
+        .with_byte_order::<Big>()
+        .with_size::<usize>();
+    buf.write_all(b"hello")?;
+    assert_eq!(buf.as_slice(), b"hello");
     Ok(())
 }

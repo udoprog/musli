@@ -945,7 +945,10 @@ where
         reserve: usize,
     ) -> Result<(), AllocError> {
         let extra = buf::padding_to(self.len, align);
-        self.reserve(extra + reserve)?;
+        let reserve = extra
+            .checked_add(reserve)
+            .ok_or_else(|| AllocError::capacity(self.capacity, usize::MAX))?;
+        self.reserve(reserve)?;
 
         // SAFETY: The length is ensures to be within the address space.
         unsafe {
@@ -1006,11 +1009,9 @@ where
         Ok(self.len)
     }
 
-    // Ensure that the new capacity is available or panic.
+    // Ensure that the new capacity is available.
     #[inline]
     fn ensure_capacity(&mut self, new_capacity: usize) -> Result<(), AllocError> {
-        let new_capacity = new_capacity.max(self.requested);
-
         if self.capacity < new_capacity {
             return Err(AllocError::capacity(self.capacity, new_capacity));
         }
@@ -1020,10 +1021,21 @@ where
 }
 
 /// `SliceMut` are `Send` because the data they reference is unaliased.
-unsafe impl Send for SliceMut<'_> {}
+unsafe impl<E, O> Send for SliceMut<'_, E, O>
+where
+    E: ByteOrder,
+    O: Size,
+{
+}
+
 /// `SliceMut` are `Sync` since they are `Send` and the data they reference is
 /// unaliased.
-unsafe impl Sync for SliceMut<'_> {}
+unsafe impl<E, O> Sync for SliceMut<'_, E, O>
+where
+    E: ByteOrder,
+    O: Size,
+{
+}
 
 impl<E, O> Deref for SliceMut<'_, E, O>
 where
