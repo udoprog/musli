@@ -1,3 +1,4 @@
+use core::mem::size_of;
 use core::slice;
 
 use crate::endian::{ByteOrder, Native};
@@ -6,7 +7,7 @@ use crate::slice::{BinarySearch, Slice, binary_search_by, load_element};
 use crate::stack::Stack;
 use crate::{Buf, Error, Ref, ZeroCopy};
 
-use super::{Flavor, LinksRef, StackEntry, find_parent};
+use super::{Flavor, LinksRef, NodeRef, StackEntry, find_parent};
 
 pub(super) struct Walk<'a, 'buf, T, E, F, S>
 where
@@ -22,6 +23,11 @@ where
     // A stack which indicates the links who's children we should visit next,
     // and an index corresponding to the child to visit.
     stack: S,
+    // The number of nodes which can still be visited. A trie never refers to
+    // the same node twice, so visiting more nodes than fit in the buffer means
+    // that it's malformed. Without this, visiting nodes which share children
+    // could take exponential time.
+    remaining: usize,
 }
 
 impl<'a, 'buf, T, E, F, S> Walk<'a, 'buf, T, E, F, S>
@@ -36,7 +42,14 @@ where
             buf,
             state: WalkState::Find(links, prefix),
             stack: S::new(),
+            remaining: Self::max_nodes(buf),
         }
+    }
+
+    fn max_nodes(buf: &Buf) -> usize {
+        buf.len()
+            .checked_div(size_of::<NodeRef<T, E, F>>())
+            .unwrap_or_default()
     }
 
     pub(super) fn poll(&mut self) -> Result<Option<(&'buf [u8], &'buf T)>, Error> {
@@ -64,6 +77,7 @@ where
                     let mut this = this;
                     let mut string = string;
                     let mut len = 0usize;
+                    let mut root = true;
 
                     let node = loop {
                         let search = binary_search_by(self.buf, this.children, |c| {
@@ -77,10 +91,11 @@ where
                             BinarySearch::Missing(n) => n,
                         };
 
-                        if let Some((child, rest)) = find_parent(self.buf, this, n, string)? {
+                        if let Some((child, rest)) = find_parent(self.buf, this, root, n, string)? {
                             len = len.saturating_add(child.string.len());
                             string = rest;
                             this = child.links;
+                            root = false;
                             continue;
                         }
 
@@ -129,7 +144,17 @@ where
                         continue;
                     }
 
+                    let Some(remaining) = self.remaining.checked_sub(1) else {
+                        return Err(Error::new(ErrorKind::TrieNodeOverflow {
+                            max: Self::max_nodes(self.buf),
+                        }));
+                    };
+
+                    self.remaining = remaining;
+
                     let node = load_element(self.buf, links.children, index)?;
+                    // NB: Only the root has an empty prefix and children.
+                    node.check_string(prefix.is_empty() && index == 0)?;
 
                     let new_prefix = prefix_string(node.string, prefix.len())?;
                     let new_prefix = self.buf.load(new_prefix)?;

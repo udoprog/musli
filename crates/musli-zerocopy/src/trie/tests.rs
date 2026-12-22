@@ -1,12 +1,17 @@
+use core::fmt::Write;
+use core::mem::size_of;
+
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use anyhow::Result;
 
+use crate::error::ErrorKind;
 use crate::slice::Packed;
-use crate::{ByteOrder, Error, OwnedBuf, ZeroCopy};
+use crate::{Buf, ByteOrder, DefaultEndian, Error, OwnedBuf, Ref, ZeroCopy};
 
-use super::{Builder, DefaultFlavor, Flavor, store};
+use super::{Builder, DefaultFlavor, Flavor, LinksRef, NodeRef, TrieRef, store};
 
 #[test]
 fn regular_trie() -> Result<(), Error> {
@@ -353,5 +358,120 @@ fn insert_prefix_of_existing() -> Result<(), Error> {
         .values_in(&buf, "work")
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(values, [&2, &1, &3]);
+    Ok(())
+}
+
+type Node = NodeRef<u32, DefaultEndian, DefaultFlavor>;
+
+/// Construct a node with the given string and children, but no values.
+fn node(string: (u32, usize), children: Ref<[Node]>) -> Node {
+    NodeRef {
+        string: Ref::with_metadata(string.0, string.1),
+        links: links(children),
+    }
+}
+
+fn links(children: Ref<[Node]>) -> LinksRef<u32, DefaultEndian, DefaultFlavor> {
+    LinksRef {
+        values: Ref::with_metadata(0u32, 0),
+        children,
+    }
+}
+
+/// Test that every way of visiting all of the trie gives the expected error, and
+/// that the iterators end.
+fn assert_malformed(trie: &TrieRef<u32>, buf: &Buf, expected: fn() -> ErrorKind) {
+    macro_rules! test {
+        ($iter:expr) => {{
+            let error = $iter.find_map(Result::err).expect("expected an error");
+            assert_eq!(error, Error::new(expected()));
+            assert!($iter.count() <= buf.len());
+        }};
+    }
+
+    test!(trie.iter(buf));
+    test!(trie.iter_fixed::<64>(buf));
+    test!(trie.iter_in(buf, ""));
+    test!(trie.iter_in_fixed::<64, _>(buf, ""));
+    test!(trie.values(buf));
+    test!(trie.values_fixed::<64>(buf));
+    test!(trie.values_in(buf, ""));
+    test!(trie.values_in_fixed::<64, _>(buf, ""));
+
+    let mut out = String::new();
+    assert!(write!(out, "{:?}", trie.debug(buf)).is_err());
+    assert!(write!(out, "{:?}", trie.debug_fixed::<64>(buf)).is_err());
+}
+
+#[test]
+fn cycle_of_empty_nodes() -> Result<(), Error> {
+    let mut buf = OwnedBuf::new();
+
+    // A node at 0 with an empty string, no values and itself as its only child,
+    // followed by the root at 24 which refers to it.
+    for value in [0u32, 0, 0, 0, 0, 1, 0, 0, 0, 1] {
+        buf.store(&value.to_le())?;
+    }
+
+    let trie = *buf.load(Ref::<TrieRef<u32>>::new(24u32))?;
+    assert_malformed(&trie, &buf, || ErrorKind::TrieEmptyNode);
+
+    let expected = Error::new(ErrorKind::TrieEmptyNode);
+    assert_eq!(trie.get(&buf, "a"), Err(expected));
+    assert!(trie.iter_in(&buf, "a").any(|result| result.is_err()));
+    Ok(())
+}
+
+#[test]
+fn misplaced_empty_nodes() -> Result<(), Error> {
+    let mut buf = OwnedBuf::new();
+    buf.extend_from_slice(b"aaaa")?;
+
+    let none = Ref::with_metadata(0u32, 0);
+
+    // More than one empty node in the root.
+    let children = buf.store_slice(&[node((0, 0), none), node((0, 0), none)])?;
+    let trie = TrieRef {
+        links: links(children),
+    };
+    assert_malformed(&trie, &buf, || ErrorKind::TrieEmptyNode);
+
+    // An empty node below another node.
+    let children = buf.store_slice(&[node((1, 0), none)])?;
+    let children = buf.store_slice(&[node((0, 1), children)])?;
+    let trie = TrieRef {
+        links: links(children),
+    };
+    assert_malformed(&trie, &buf, || ErrorKind::TrieEmptyNode);
+    assert!(trie.get(&buf, "aa").is_err());
+    Ok(())
+}
+
+#[test]
+fn shared_nodes() -> Result<(), Error> {
+    const DEPTH: u32 = 40;
+
+    let mut buf = OwnedBuf::new();
+    buf.extend_from_slice(&[b'a'; DEPTH as usize])?;
+
+    let mut children = Ref::with_metadata(0u32, 0);
+
+    // Each level has two nodes with the same children, so there are 2^40 paths
+    // through the trie.
+    for offset in (0..DEPTH).rev() {
+        let node = || node((offset, 1), children);
+        children = buf.store_slice(&[node(), node()])?;
+    }
+
+    let trie = TrieRef {
+        links: links(children),
+    };
+
+    let max = buf.len() / size_of::<Node>();
+    assert!(trie.iter(&buf).count() <= max);
+
+    let error = trie.iter(&buf).find_map(Result::err);
+    assert_eq!(error, Some(Error::new(ErrorKind::TrieNodeOverflow { max })));
+    assert_eq!(trie.get(&buf, "b")?, None);
     Ok(())
 }
