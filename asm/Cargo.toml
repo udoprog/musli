@@ -23,4 +23,4 @@ tests = { path = "../tests", optional = true, default-features = false, features
 musli-zerocopy = { path = "../crates/musli-zerocopy", optional = true }
 musli = { path = "../crates/musli", optional = true, features = ["storage"] }
 speedy = { version = "0.8.7", optional = true }
-zerocopy = { version = "0.8.13", default-features = false, optional = true, features = ["derive"] }
+zerocopy = { version = "0.8.66", default-features = false, optional = true, features = ["derive"] }
