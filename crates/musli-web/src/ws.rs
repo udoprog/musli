@@ -341,11 +341,12 @@ use core::fmt::{self, Write};
 use core::future::Future;
 use core::mem;
 use core::num::NonZeroU16;
+use core::ops::ControlFlow;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, VecDeque, btree_map};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -355,7 +356,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use bytes::Bytes;
 use rand::prelude::*;
 use rand::rngs::SmallRng;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Duration, Instant, Sleep};
 
 use crate::Buf;
@@ -1139,6 +1140,12 @@ where
     /// the [`ChannelId`] corresponding to `channel`. The channel id of incoming
     /// requests can be inspected with [`Incoming::channel`].
     ///
+    /// The channel is open once this completes. Requests which do not use the
+    /// channel are handled in the meantime, but the channel hooks of one
+    /// connection run one at a time, in the order the client opened and closed
+    /// its channels. If this panics the client is told that the channel could
+    /// not be opened.
+    ///
     /// [`Handle::channel`]: crate::web::Handle::channel
     fn open_channel<'this>(
         &'this self,
@@ -1154,6 +1161,10 @@ where
     /// This indicates that communicating with a client that has opened a
     /// channel with [`Handle::channel`] has been cleanly closed, which occurs
     /// when the channel is cleanly closed by dropping the last handle to it.
+    ///
+    /// The id of the channel is not used for another one until this completes.
+    /// If the connection ends in the meantime, [`Server::run`] waits for this
+    /// for at most [`Connect::close_timeout`].
     ///
     /// [`Handle::channel`]: crate::web::Handle::channel
     fn close_channel<'this>(
@@ -1686,6 +1697,14 @@ type HandlerOutput<H> = (
     RequestHeader,
     Buf,
 );
+
+/// A call to one of the channel hooks of a [`Handler`].
+enum Hook {
+    /// [`Handler::open_channel`], for the request being answered.
+    Open(RequestHeader),
+    /// [`Handler::close_channel`].
+    Close(ChannelId),
+}
 
 /// Trait which governs how channel identifiers are allocated with a [`Server`].
 ///
@@ -2227,7 +2246,7 @@ where
     /// twice as long.
     ///
     /// Once the connection is closing, this also bounds how long the server
-    /// waits to send what it has left.
+    /// waits to send what it has left and for channel hooks to complete.
     ///
     /// By default, the timeout is 30 seconds.
     #[inline]
@@ -2297,6 +2316,10 @@ where
             pong_pending: false,
             socket_recv: true,
             set: JoinSet::new(),
+            hooks: VecDeque::new(),
+            hook: None,
+            hook_set: JoinSet::new(),
+            connected: true,
             format: Format::DEFAULT,
             mode: Mode::DEFAULT,
             failure: None,
@@ -2393,6 +2416,15 @@ where
     /// it masks every arm of [`Select`] behind it.
     socket_recv: bool,
     set: JoinSet<HandlerOutput<H>>,
+    /// Channel hooks which are yet to run. They run one at a time and in
+    /// order, so that a handler never sees them overlap.
+    hooks: VecDeque<Hook>,
+    /// The hook which is running, and the channel it runs for.
+    hook: Option<(ChannelId, Hook)>,
+    /// The task of `hook`.
+    hook_set: JoinSet<()>,
+    /// Whether the socket can still be used.
+    connected: bool,
     /// The format used for messages the server originates on this connection,
     /// as agreed by the [negotiation protocol].
     ///
@@ -2502,6 +2534,7 @@ where
                     wants_socket_send: !self.socket_send,
                     wants_socket_flush: self.socket_flush,
                     set: &mut self.set,
+                    hook_set: &mut self.hook_set,
                 };
 
                 inner.await
@@ -2559,7 +2592,7 @@ where
                     self.socket_flush = false;
                     self.pong_pending = false;
                 }
-                Output::Handle(..) => {
+                Output::Handle(..) | Output::Hook(..) => {
                     // NB: No handler can have been spawned yet, since requests
                     // are only dispatched after negotiation.
                 }
@@ -2713,11 +2746,17 @@ where
         tracing::debug!(?mode, ?format, "Negotiated format");
         self.format = format;
         self.mode = mode;
-        self.send_negotiated(&header, format)
+        // NB: Echoing the format is what says that it was accepted.
+        self.send_empty(&header, format.to_u8(), header.channel)
     }
 
-    /// Acknowledge a negotiation by echoing the format that was accepted.
-    fn send_negotiated(&mut self, header: &RequestHeader, format: Format) -> Result<(), Error> {
+    /// Answer a request with a response which has no body.
+    fn send_empty(
+        &mut self,
+        header: &RequestHeader,
+        format: u8,
+        channel: ChannelId,
+    ) -> Result<(), Error> {
         let mode = self.mode;
 
         let buf = self.pool.with(|buf| {
@@ -2730,8 +2769,8 @@ where
                     serial: header.serial,
                     broadcast: 0,
                     error: 0,
-                    format: format.to_u8(),
-                    channel: header.channel,
+                    format,
+                    channel,
                     app: 0,
                 },
             );
@@ -2748,167 +2787,31 @@ where
     /// Run the server.
     ///
     /// This must be called to handle buffered outgoing and incoming messages.
+    ///
+    /// Before this returns it waits for the channel hooks which are pending to
+    /// complete, for at most [`Connect::close_timeout`].
+    ///
+    /// # Cancel safety
+    ///
+    /// This method is cancel safe. If it is used in a `tokio::select!` and some
+    /// other branch completes first, nothing is lost and calling it again
+    /// picks up where it left off. Requests which are being handled and channel
+    /// hooks which are pending keep running in the meantime.
     pub async fn run(&mut self) -> Result<(), Error> {
-        loop {
-            // NB: `socket_flush` is part of this because `start_send` only
-            // hands a message to the sink. Breaking as soon as the queues are
-            // empty leaves the close frame in the sink's buffer, never on the
-            // wire. Waiting is bounded by the deadline `begin_closing` arms.
-            if self.closing && self.out.is_empty() && self.outbound.is_empty() && !self.socket_flush
-            {
-                break;
-            }
-
-            self.handle_send()?;
-
-            // NB: Not reading is what pushes back on a peer which sends faster
-            // than it is answered, or which never reads what it is sent. The
-            // handlers and the write side are still driven, so the connection
-            // keeps making progress towards reading again.
-            let hold = self.pong_pending || self.is_saturated();
-            self.hold_deadline(hold);
-            let wants_socket_recv = self.socket_recv && !hold;
-
-            let result = {
-                let inner = Select::<S::Socket, H> {
-                    pinned: self.pinned.as_mut(),
-                    wants_socket_recv,
-                    wants_socket_send: !self.socket_send,
-                    wants_socket_flush: self.socket_flush,
-                    set: &mut self.set,
-                };
-
-                inner.await
-            };
-
-            match result {
-                Output::Close => {
-                    // The deadline re-armed by `begin_closing` elapsed, so the
-                    // peer never picked up the close frame which was queued for
-                    // it. Drop the connection rather than queue another one.
-                    if self.closing {
-                        break;
-                    }
-
-                    if self.extend_deadline() {
-                        continue;
-                    }
-
-                    self.out
-                        .push_back(S::close(CLOSE_NORMAL, "connection timed out"));
-                    self.begin_closing();
-                }
-                Output::Ping => {
-                    self.handle_ping()?;
-                }
-                Output::Recv(message) => {
-                    let Some(message) = message else {
-                        // NB: An ended stream is `Ready(None)` on every poll,
-                        // so it has to be fused here or it masks the send and
-                        // flush arms and nothing can ever drain.
-                        self.socket_recv = false;
-                        self.begin_closing();
-                        continue;
-                    };
-
-                    match message? {
-                        // NB: The mode is fixed by the negotiation, so a frame
-                        // of the other type carries an envelope this connection
-                        // has no way to read.
-                        Message::Text(bytes) => {
-                            if self.mode.is_text() {
-                                self.handle_message(bytes).await?;
-                            } else {
-                                self.out.push_back(S::close(
-                                    CLOSE_PROTOCOL_ERROR,
-                                    "Unexpected text message",
-                                ));
-                                self.begin_closing();
-                            }
-                        }
-                        Message::Binary(bytes) => {
-                            if self.mode.is_text() {
-                                self.out.push_back(S::close(
-                                    CLOSE_PROTOCOL_ERROR,
-                                    "Unexpected binary message",
-                                ));
-                                self.begin_closing();
-                            } else {
-                                self.handle_message(bytes).await?;
-                            }
-                        }
-                        Message::Ping => {
-                            self.flush_pong();
-                        }
-                        Message::Pong(data) => {
-                            self.handle_pong(data)?;
-                        }
-                        Message::Close => {
-                            self.begin_closing();
-                        }
-                    }
-                }
-                Output::Send(result) => {
-                    if let Err(err) = result {
-                        return Err(Error::from(err));
-                    };
-
-                    self.socket_send = true;
-                    self.stalled = false;
-                }
-                Output::Flushed(result) => {
-                    if let Err(err) = result {
-                        return Err(Error::from(err));
-                    };
-
-                    self.socket_flush = false;
-                    self.pong_pending = false;
-                    self.stalled = false;
-                }
-                Output::Handle(result, written, header, buf) => {
-                    let err = 'err: {
-                        let res = match result {
-                            Ok(res) => res,
-                            Err(error) => {
-                                self.format_error(error)?;
-                                break 'err true;
-                            }
-                        };
-
-                        let res = match res.into_response() {
-                            Ok(res) => res,
-                            Err(error) => {
-                                self.format_response_error(&error)?;
-                                break 'err true;
-                            }
-                        };
-
-                        if !res.handled {
-                            self.format_error_message(format_args!(
-                                "No support for request {}",
-                                header.id
-                            ))?;
-                            break 'err true;
-                        }
-
-                        // NB: A handled request must be answered, otherwise
-                        // the client waits for a response forever.
-                        if !written {
-                            self.format_error_message(format_args!(
-                                "Handler for request {} wrote no response",
-                                header.id
-                            ))?;
-                            break 'err true;
-                        }
-
-                        self.push_outbound(buf);
-                        false
-                    };
-
-                    if err {
-                        self.send_error(&header)?;
-                    }
-                }
+        // NB: `socket_flush` is part of this because `start_send` only hands a
+        // message to the sink. Breaking as soon as the queues are empty leaves
+        // the close frame in the sink's buffer, never on the wire. Waiting is
+        // bounded by the deadline `begin_closing` arms.
+        while !self.closing
+            || !self.out.is_empty()
+            || !self.outbound.is_empty()
+            || self.socket_flush
+            || self.has_hooks()
+        {
+            match self.drive().await {
+                Ok(ControlFlow::Continue(())) => {}
+                Ok(ControlFlow::Break(())) => break,
+                Err(error) => self.fail(error),
             }
         }
 
@@ -2918,6 +2821,199 @@ where
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+
+    /// Wait for the next thing to happen on the connection and act on it.
+    ///
+    /// NB: This must only ever wait for [`Select`], which hands out nothing
+    /// unless it completes. Anything else which has to be waited for is kept in
+    /// the server, since [`Server::run`] is cancelled all the time.
+    async fn drive(&mut self) -> Result<ControlFlow<()>, Error> {
+        self.start_hooks()?;
+        self.handle_send()?;
+
+        // NB: Not reading is what pushes back on a peer which sends faster
+        // than it is answered, or which never reads what it is sent. The
+        // handlers and the write side are still driven, so the connection
+        // keeps making progress towards reading again.
+        let hold = self.pong_pending || self.is_saturated();
+        self.hold_deadline(hold);
+        let wants_socket_recv = self.socket_recv && !hold;
+
+        let result = {
+            let inner = Select::<S::Socket, H> {
+                pinned: self.pinned.as_mut(),
+                wants_socket_recv,
+                wants_socket_send: self.connected && !self.socket_send,
+                wants_socket_flush: self.socket_flush,
+                set: &mut self.set,
+                hook_set: &mut self.hook_set,
+            };
+
+            inner.await
+        };
+
+        match result {
+            Output::Close => {
+                // The deadline re-armed by `begin_closing` elapsed, so the
+                // peer never picked up the close frame which was queued for
+                // it. Drop the connection rather than queue another one.
+                if self.closing {
+                    if self.has_hooks() {
+                        tracing::warn!("Gave up on waiting for channel hooks to complete");
+                    }
+
+                    return Ok(ControlFlow::Break(()));
+                }
+
+                if self.extend_deadline() {
+                    return Ok(ControlFlow::Continue(()));
+                }
+
+                self.out
+                    .push_back(S::close(CLOSE_NORMAL, "connection timed out"));
+                self.begin_closing();
+            }
+            Output::Ping => {
+                self.handle_ping()?;
+            }
+            Output::Recv(message) => {
+                let Some(message) = message else {
+                    // NB: An ended stream is `Ready(None)` on every poll,
+                    // so it has to be fused here or it masks the send and
+                    // flush arms and nothing can ever drain.
+                    self.socket_recv = false;
+                    self.begin_closing();
+                    return Ok(ControlFlow::Continue(()));
+                };
+
+                match message? {
+                    // NB: The mode is fixed by the negotiation, so a frame
+                    // of the other type carries an envelope this connection
+                    // has no way to read.
+                    Message::Text(bytes) => {
+                        if self.mode.is_text() {
+                            self.handle_message(bytes)?;
+                        } else {
+                            self.out.push_back(S::close(
+                                CLOSE_PROTOCOL_ERROR,
+                                "Unexpected text message",
+                            ));
+                            self.begin_closing();
+                        }
+                    }
+                    Message::Binary(bytes) => {
+                        if self.mode.is_text() {
+                            self.out.push_back(S::close(
+                                CLOSE_PROTOCOL_ERROR,
+                                "Unexpected binary message",
+                            ));
+                            self.begin_closing();
+                        } else {
+                            self.handle_message(bytes)?;
+                        }
+                    }
+                    Message::Ping => {
+                        self.flush_pong();
+                    }
+                    Message::Pong(data) => {
+                        self.handle_pong(data)?;
+                    }
+                    Message::Close => {
+                        self.begin_closing();
+                    }
+                }
+            }
+            Output::Send(result) => {
+                if let Err(err) = result {
+                    return Err(Error::from(err));
+                };
+
+                self.socket_send = true;
+                self.stalled = false;
+            }
+            Output::Flushed(result) => {
+                if let Err(err) = result {
+                    return Err(Error::from(err));
+                };
+
+                self.socket_flush = false;
+                self.pong_pending = false;
+                self.stalled = false;
+            }
+            Output::Hook(result) => {
+                self.finish_hook(result)?;
+            }
+            Output::Handle(result, written, header, buf) => {
+                let err = 'err: {
+                    let res = match result {
+                        Ok(res) => res,
+                        Err(error) => {
+                            self.format_error(error)?;
+                            break 'err true;
+                        }
+                    };
+
+                    let res = match res.into_response() {
+                        Ok(res) => res,
+                        Err(error) => {
+                            self.format_response_error(&error)?;
+                            break 'err true;
+                        }
+                    };
+
+                    if !res.handled {
+                        self.format_error_message(format_args!(
+                            "No support for request {}",
+                            header.id
+                        ))?;
+                        break 'err true;
+                    }
+
+                    // NB: A handled request must be answered, otherwise
+                    // the client waits for a response forever.
+                    if !written {
+                        self.format_error_message(format_args!(
+                            "Handler for request {} wrote no response",
+                            header.id
+                        ))?;
+                        break 'err true;
+                    }
+
+                    self.push_outbound(buf);
+                    false
+                };
+
+                if err {
+                    self.send_error(&header)?;
+                }
+            }
+        }
+
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// Tear the connection down over an error, after which the socket is not
+    /// used any more.
+    fn fail(&mut self, error: Error) {
+        self.failure.get_or_insert(error);
+        self.disconnect();
+    }
+
+    /// Stop using the socket and drop everything which is queued for it.
+    fn disconnect(&mut self) {
+        self.connected = false;
+        self.socket_recv = false;
+        self.socket_flush = false;
+        self.pong_pending = false;
+        self.out.clear();
+
+        while let Some(buf) = self.outbound.pop_front() {
+            self.pool.put(buf);
+        }
+
+        self.outbound_bytes = 0;
+        self.begin_closing();
     }
 
     /// Write a broadcast message which no channel is credited with.
@@ -3095,7 +3191,7 @@ where
     }
 
     #[tracing::instrument(skip(self, bytes))]
-    async fn handle_message(&mut self, bytes: Bytes) -> Result<(), Error> {
+    fn handle_message(&mut self, bytes: Bytes) -> Result<(), Error> {
         let mut at = 0;
 
         let header: RequestHeader = match format::decode_envelope(self.mode, &bytes, &mut at) {
@@ -3141,56 +3237,16 @@ where
 
             match id {
                 MessageId::CONNECT => {
-                    let channel = match self.channels.open() {
-                        Ok(channel) => channel,
-                        Err(error) => {
-                            self.format_error_message(format_args!("{error}"))?;
-                            break 'err true;
-                        }
-                    };
-
-                    self.handler.open_channel(channel).await;
-
-                    let mut buf = self.pool.get();
-                    let mode = self.mode;
-
-                    let result = (|| {
-                        let mut writer = buf.writer();
-
-                        let result = writer.envelope(
-                            mode,
-                            &ResponseHeader {
-                                version: VERSION,
-                                serial: header.serial,
-                                broadcast: 0,
-                                error: 0,
-                                format: 0,
-                                channel,
-                                app: 0,
-                            },
-                        );
-
-                        result.map_err(Error::encode_connect_header)?;
-                        writer.flush();
-                        Ok::<_, Error>(())
-                    })();
-
-                    if result.is_err() {
-                        self.pool.put(buf);
-                    } else {
-                        self.push_outbound(buf);
-                    }
-
-                    result?;
-                    break 'err false;
+                    self.hooks.push_back(Hook::Open(header));
+                    return Ok(());
                 }
                 MessageId::DISCONNECT => {
                     // NB: Only a channel this connection opened is closed. An
                     // id which belongs to some other connection, or to none,
                     // must not go back into a pool other connections draw
                     // from.
-                    if self.channels.close(header.channel) {
-                        self.handler.close_channel(header.channel).await;
+                    if self.channels.closing(header.channel) {
+                        self.hooks.push_back(Hook::Close(header.channel));
                     } else {
                         tracing::debug!(channel = ?header.channel, "Ignoring close of a channel which is not open");
                     }
@@ -3256,6 +3312,76 @@ where
         Ok(())
     }
 
+    fn has_hooks(&self) -> bool {
+        self.hook.is_some() || !self.hooks.is_empty()
+    }
+
+    /// Start the next channel hook unless one is already running.
+    fn start_hooks(&mut self) -> Result<(), Error> {
+        while self.hook.is_none() {
+            let Some(hook) = self.hooks.pop_front() else {
+                break;
+            };
+
+            let handler = self.handler.clone();
+
+            let channel = match hook {
+                Hook::Open(ref header) => {
+                    // NB: Allocated only now, so that a channel which was
+                    // closed ahead of this one no longer counts.
+                    let channel = match self.channels.allocate() {
+                        Ok(channel) => channel,
+                        Err(error) => {
+                            self.format_error_message(error)?;
+                            self.send_error(header)?;
+                            continue;
+                        }
+                    };
+
+                    self.hook_set
+                        .spawn(async move { handler.open_channel(channel).await });
+                    channel
+                }
+                Hook::Close(channel) => {
+                    self.hook_set
+                        .spawn(async move { handler.close_channel(channel).await });
+                    channel
+                }
+            };
+
+            self.hook = Some((channel, hook));
+        }
+
+        Ok(())
+    }
+
+    fn finish_hook(&mut self, result: Result<(), JoinError>) -> Result<(), Error> {
+        let Some((channel, hook)) = self.hook.take() else {
+            return Ok(());
+        };
+
+        if let Err(error) = &result {
+            tracing::error!(?channel, %error, "Channel hook failed");
+        }
+
+        match hook {
+            Hook::Open(header) => {
+                if result.is_err() {
+                    self.channels.free(channel);
+                    self.format_error_message("Failed to open channel")?;
+                    return self.send_error(&header);
+                }
+
+                self.channels.opened(channel);
+                self.send_empty(&header, 0, channel)
+            }
+            Hook::Close(channel) => {
+                self.channels.free(channel);
+                Ok(())
+            }
+        }
+    }
+
     fn send_error(&mut self, header: &RequestHeader) -> Result<(), Error> {
         // NB: Errors are encoded with the connection format rather than the
         // format the request asked for, since the request might have failed
@@ -3317,6 +3443,11 @@ where
 
     /// Queue a buffer to be written to the peer.
     fn push_outbound(&mut self, buf: Buf) {
+        if !self.connected {
+            self.pool.put(buf);
+            return;
+        }
+
         self.outbound_bytes = self.outbound_bytes.saturating_add(buf.remaining());
         self.outbound.push_back(buf);
     }
@@ -3324,7 +3455,13 @@ where
     /// Test if the connection has as much work queued as it is allowed, in
     /// which case nothing more is read from the peer until it has drained.
     fn is_saturated(&self) -> bool {
-        self.set.len() >= self.max_in_flight || self.outbound_bytes >= self.max_outbound
+        let in_flight = self
+            .set
+            .len()
+            .saturating_add(self.hook_set.len())
+            .saturating_add(self.hooks.len());
+
+        in_flight >= self.max_in_flight || self.outbound_bytes >= self.max_outbound
     }
 
     /// Begin winding the connection down.
@@ -3340,6 +3477,8 @@ where
         }
 
         self.closing = true;
+        // NB: Nobody is left to use a channel which is yet to be opened.
+        self.hooks.retain(|hook| matches!(hook, Hook::Close(..)));
         self.reset_deadline();
     }
 
@@ -3397,7 +3536,7 @@ where
 
         // NB: A ping which is still waiting to be sent serves just as well, and
         // queueing another would grow the queue while the peer is not reading.
-        if !self.out.is_empty() {
+        if !self.connected || !self.out.is_empty() {
             return Ok(());
         }
 
@@ -3443,7 +3582,7 @@ where
 
     #[tracing::instrument(skip(self))]
     fn handle_send(&mut self) -> Result<(), Error> {
-        if self.pong_pending {
+        if !self.connected || self.pong_pending {
             return Ok(());
         }
 
@@ -3565,6 +3704,8 @@ enum Output<E, R> {
     Flushed(Result<(), E>),
     /// Handle output, and whether the handler wrote a response.
     Handle(Result<R, Error>, bool, RequestHeader, Buf),
+    /// The running channel hook has completed.
+    Hook(Result<(), JoinError>),
 }
 
 struct Select<'a, S, H>
@@ -3576,6 +3717,7 @@ where
     wants_socket_send: bool,
     wants_socket_flush: bool,
     set: &'a mut JoinSet<HandlerOutput<H>>,
+    hook_set: &'a mut JoinSet<()>,
 }
 
 impl<S, H> Future for Select<'_, S, H>
@@ -3637,6 +3779,10 @@ where
 
             let (result, written, header, buf) = output;
             return Poll::Ready(Output::Handle(result, written, header, buf));
+        }
+
+        if let Poll::Ready(Some(result)) = this.hook_set.poll_join_next(cx) {
+            return Poll::Ready(Output::Hook(result));
         }
 
         Poll::Pending
@@ -3939,8 +4085,20 @@ where
     C: ChannelAllocator,
 {
     allocator: C,
-    open: BTreeSet<ChannelId>,
+    held: BTreeMap<ChannelId, ChannelState>,
     max: usize,
+}
+
+/// The state of a channel which is held by [`OwnedChannels`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelState {
+    /// [`Handler::open_channel`] is yet to complete, and the client is yet to
+    /// be told about the channel.
+    Opening,
+    Open,
+    /// The client closed the channel, but [`Handler::close_channel`] is yet to
+    /// complete.
+    Closing,
 }
 
 impl<C> OwnedChannels<C>
@@ -3951,14 +4109,15 @@ where
     fn new(allocator: C, max: usize) -> Self {
         Self {
             allocator,
-            open: BTreeSet::new(),
+            held: BTreeMap::new(),
             max,
         }
     }
 
-    /// Allocate and take hold of a new channel.
-    fn open(&mut self) -> Result<ChannelId, OpenChannelError> {
-        if self.open.len() >= self.max {
+    /// Allocate and take hold of a new channel, which is not open until
+    /// [`OwnedChannels::opened`] is called.
+    fn allocate(&mut self) -> Result<ChannelId, OpenChannelError> {
+        if self.held.len() >= self.max {
             return Err(OpenChannelError::Limit(self.max));
         }
 
@@ -3968,21 +4127,42 @@ where
         // channel, or one this connection already holds, is refused. Neither
         // is freed here: the first was never allocated and the second is
         // freed once, when the channel it already names closes.
-        if id == ChannelId::NONE || !self.open.insert(id) {
+        if id == ChannelId::NONE {
             return Err(OpenChannelError::Exhausted);
         }
 
+        let btree_map::Entry::Vacant(entry) = self.held.entry(id) else {
+            return Err(OpenChannelError::Exhausted);
+        };
+
+        entry.insert(ChannelState::Opening);
         Ok(id)
     }
 
-    /// Release a channel, returning `false` if it is not held.
-    fn close(&mut self, id: ChannelId) -> bool {
-        if !self.open.remove(&id) {
-            return false;
+    /// Mark a channel as open.
+    fn opened(&mut self, id: ChannelId) {
+        if let Some(state) = self.held.get_mut(&id) {
+            *state = ChannelState::Open;
         }
+    }
 
-        self.allocator.free(id);
+    /// Begin closing a channel, returning `false` if it is not open.
+    ///
+    /// Its id is held until [`OwnedChannels::free`] is called.
+    fn closing(&mut self, id: ChannelId) -> bool {
+        let Some(state @ ChannelState::Open) = self.held.get_mut(&id) else {
+            return false;
+        };
+
+        *state = ChannelState::Closing;
         true
+    }
+
+    /// Release a channel so that its id can be used again.
+    fn free(&mut self, id: ChannelId) {
+        if self.held.remove(&id).is_some() {
+            self.allocator.free(id);
+        }
     }
 }
 
@@ -3991,7 +4171,7 @@ where
     C: ChannelAllocator,
 {
     fn drop(&mut self) {
-        for id in mem::take(&mut self.open) {
+        for id in mem::take(&mut self.held).into_keys() {
             self.allocator.free(id);
         }
     }
@@ -4029,6 +4209,7 @@ impl fmt::Display for SupportedFormats {
 mod tests {
     use core::cell::{Cell, RefCell};
 
+    use alloc::collections::BTreeSet;
     use alloc::string::ToString;
     use std::thread_local;
 
@@ -4242,7 +4423,10 @@ mod tests {
     }
 
     /// The test socket behind the server's pinned state.
-    fn socket(server: &mut Server<TestServerImpl, TestHandler, Channels>) -> &mut TestSocket {
+    fn socket<H>(server: &mut Server<TestServerImpl, H, Channels>) -> &mut TestSocket
+    where
+        H: Handler,
+    {
         let (_, _, socket) = server.pinned.as_mut().project();
         // SAFETY: Nothing in this socket is structurally pinned.
         unsafe { Pin::get_unchecked_mut(socket) }
@@ -4309,6 +4493,10 @@ mod tests {
             pong_pending: false,
             socket_recv: true,
             set: JoinSet::new(),
+            hooks: VecDeque::new(),
+            hook: None,
+            hook_set: JoinSet::new(),
+            connected: true,
             format: Format::DEFAULT,
             mode: Mode::DEFAULT,
             failure: None,
@@ -4488,14 +4676,18 @@ mod tests {
 
     /// A request as a peer would send it.
     fn request(mode: Mode, serial: u32) -> Message {
+        message(mode, serial, 1, ChannelId::NONE)
+    }
+
+    fn message(mode: Mode, serial: u32, id: u16, channel: ChannelId) -> Message {
         let mut out = Vec::new();
 
         let header = RequestHeader {
             version: VERSION,
             serial,
-            id: 1,
+            id,
             format: Format::DEFAULT.to_u8(),
-            channel: ChannelId::NONE,
+            channel,
             app: 0,
         };
 
@@ -4520,7 +4712,10 @@ mod tests {
     }
 
     /// Run the server until it has nothing left to do short of a deadline.
-    async fn run_until_idle(server: &mut Server<TestServerImpl, TestHandler, Channels>) {
+    async fn run_until_idle<H>(server: &mut Server<TestServerImpl, H, Channels>)
+    where
+        H: Handler,
+    {
         let result = tokio::time::timeout(Duration::from_millis(100), server.run()).await;
         assert!(result.is_err(), "The connection should still be up");
     }
@@ -4786,6 +4981,49 @@ mod tests {
         Channels::global().free(b);
     }
 
+    fn open<C>(channels: &mut OwnedChannels<C>) -> Result<ChannelId, OpenChannelError>
+    where
+        C: ChannelAllocator,
+    {
+        let id = channels.allocate()?;
+        channels.opened(id);
+        Ok(id)
+    }
+
+    fn close<C>(channels: &mut OwnedChannels<C>, id: ChannelId) -> bool
+    where
+        C: ChannelAllocator,
+    {
+        if !channels.closing(id) {
+            return false;
+        }
+
+        channels.free(id);
+        true
+    }
+
+    /// Only a channel the client was told about can be closed, and only once,
+    /// and its id is held until it has been freed.
+    #[test]
+    fn owned_channels_follow_their_hooks() {
+        let pool = Channels::new();
+        let mut channels = OwnedChannels::new(pool.clone(), 1);
+
+        let id = channels.allocate().unwrap();
+        assert!(!channels.closing(id));
+
+        channels.opened(id);
+        assert!(channels.closing(id));
+        assert!(!channels.closing(id));
+        assert!(pool.lock().free.is_empty());
+        assert_eq!(channels.allocate(), Err(OpenChannelError::Limit(1)));
+
+        channels.free(id);
+        channels.free(id);
+        assert_eq!(pool.lock().free.len(), 1);
+        assert_eq!(channels.allocate(), Ok(id));
+    }
+
     /// A connection only frees the ids it holds, so one client cannot put the
     /// live channel of another back into the pool.
     #[test]
@@ -4794,19 +5032,19 @@ mod tests {
         let mut first = OwnedChannels::new(pool.clone(), DEFAULT_MAX_CHANNELS);
         let mut second = OwnedChannels::new(pool.clone(), DEFAULT_MAX_CHANNELS);
 
-        let a = first.open().unwrap();
+        let a = open(&mut first).unwrap();
 
-        assert!(!second.close(a));
-        assert!(!second.close(ChannelId::NONE));
-        assert!(!second.close(ChannelId::from_u16(0x1234)));
+        assert!(!close(&mut second, a));
+        assert!(!close(&mut second, ChannelId::NONE));
+        assert!(!close(&mut second, ChannelId::from_u16(0x1234)));
         assert!(pool.lock().free.is_empty());
 
-        let b = second.open().unwrap();
+        let b = open(&mut second).unwrap();
         assert_ne!(a, b);
 
         // Closing twice frees once.
-        assert!(first.close(a));
-        assert!(!first.close(a));
+        assert!(close(&mut first, a));
+        assert!(!close(&mut first, a));
         assert_eq!(pool.lock().free.len(), 1);
     }
 
@@ -4818,8 +5056,8 @@ mod tests {
         let mut first = OwnedChannels::new(pool.clone(), DEFAULT_MAX_CHANNELS);
         let mut second = OwnedChannels::new(pool.clone(), DEFAULT_MAX_CHANNELS);
 
-        let held = [first.open().unwrap(), first.open().unwrap()];
-        let other = second.open().unwrap();
+        let held = [open(&mut first).unwrap(), open(&mut first).unwrap()];
+        let other = open(&mut second).unwrap();
 
         drop(first);
 
@@ -4833,7 +5071,7 @@ mod tests {
         assert_eq!(freed, BTreeSet::from(held));
 
         // The ids are reused, but never the one the other connection holds.
-        let reused = [second.open().unwrap(), second.open().unwrap()];
+        let reused = [open(&mut second).unwrap(), open(&mut second).unwrap()];
         assert_eq!(BTreeSet::from(reused), BTreeSet::from(held));
         assert!(!reused.contains(&other));
     }
@@ -4845,15 +5083,15 @@ mod tests {
     fn owned_channels_limit() {
         let mut channels = OwnedChannels::new(Channels::new(), 2);
 
-        let a = channels.open().unwrap();
-        channels.open().unwrap();
-        assert_eq!(channels.open(), Err(OpenChannelError::Limit(2)));
+        let a = open(&mut channels).unwrap();
+        open(&mut channels).unwrap();
+        assert_eq!(open(&mut channels), Err(OpenChannelError::Limit(2)));
 
-        assert!(channels.close(a));
-        channels.open().unwrap();
+        assert!(close(&mut channels, a));
+        open(&mut channels).unwrap();
 
         let mut none = OwnedChannels::new(Channels::new(), 0);
-        assert_eq!(none.open(), Err(OpenChannelError::Limit(0)));
+        assert_eq!(open(&mut none), Err(OpenChannelError::Limit(0)));
     }
 
     /// An allocator which hands out no channel, or one already held, is
@@ -4886,10 +5124,10 @@ mod tests {
 
         let mut channels = OwnedChannels::new(&broken, DEFAULT_MAX_CHANNELS);
 
-        assert_eq!(channels.open(), Ok(one));
-        assert_eq!(channels.open(), Err(OpenChannelError::Exhausted));
-        assert_eq!(channels.open(), Err(OpenChannelError::Exhausted));
-        assert_eq!(channels.open(), Err(OpenChannelError::Exhausted));
+        assert_eq!(open(&mut channels), Ok(one));
+        assert_eq!(open(&mut channels), Err(OpenChannelError::Exhausted));
+        assert_eq!(open(&mut channels), Err(OpenChannelError::Exhausted));
+        assert_eq!(open(&mut channels), Err(OpenChannelError::Exhausted));
 
         drop(channels);
         assert_eq!(*broken.freed.lock().unwrap(), [one]);
@@ -4964,13 +5202,16 @@ mod tests {
         out
     }
 
-    async fn connect_with(
-        handler: MetaHandler,
+    async fn connect_with<H>(
+        handler: H,
         incoming: impl IntoIterator<Item = Message>,
-    ) -> Result<Server<TestServerImpl, MetaHandler, Channels>, Error> {
+    ) -> Result<Server<TestServerImpl, H, Channels>, Error>
+    where
+        H: Handler,
+    {
         let mut socket = TestSocket::default();
         socket.incoming.extend(incoming);
-        let connect = Connect::<TestServerImpl, MetaHandler>::new(socket, handler);
+        let connect = Connect::<TestServerImpl, H>::new(socket, handler);
 
         tokio::time::timeout(Duration::from_secs(5), connect.connect())
             .await
@@ -5220,5 +5461,245 @@ mod tests {
         assert_eq!(Refuse::new(&reason).reason(), "é".repeat(61));
 
         assert_eq!(Refuse::new("short").reason(), "short");
+    }
+
+    /// A handler whose channel hooks take a while.
+    #[derive(Clone, Default)]
+    struct HookHandler {
+        delay: Duration,
+        panics: bool,
+        log: Arc<Mutex<Vec<(&'static str, ChannelId)>>>,
+    }
+
+    impl HookHandler {
+        async fn hook(&self, before: &'static str, after: &'static str, channel: ChannelId) {
+            self.log.lock().unwrap().push((before, channel));
+            tokio::time::sleep(self.delay).await;
+            assert!(!self.panics, "The hook panics");
+            self.log.lock().unwrap().push((after, channel));
+        }
+    }
+
+    impl Handler for HookHandler {
+        type Id = TestId;
+        type Response = bool;
+
+        async fn open_channel(&self, channel: ChannelId) {
+            self.hook("opening", "opened", channel).await;
+        }
+
+        async fn close_channel(&self, channel: ChannelId) {
+            self.hook("closing", "closed", channel).await;
+        }
+
+        async fn handle(&self, _: Self::Id, _: &mut Incoming<'_>, _: &mut Outgoing<'_>) -> bool {
+            false
+        }
+    }
+
+    type HookServer = Server<TestServerImpl, HookHandler, Channels>;
+
+    /// A server with a pool of its own, whose channel hooks take `delay`.
+    async fn hook_server(delay: Duration) -> (HookServer, Channels) {
+        let handler = HookHandler {
+            delay,
+            ..HookHandler::default()
+        };
+
+        let negotiation = negotiation(Mode::Binary, Format::DEFAULT.to_u8(), &[]);
+        let mut server = connect_with(handler, [negotiation]).await.unwrap();
+        let pool = Channels::new();
+        server.channels = OwnedChannels::new(pool.clone(), DEFAULT_MAX_CHANNELS);
+        socket(&mut server).sent.clear();
+        (server, pool)
+    }
+
+    fn push<H>(server: &mut Server<TestServerImpl, H, Channels>, message: Message)
+    where
+        H: Handler,
+    {
+        socket(server).incoming.push_back(message);
+    }
+
+    fn connect_message(serial: u32) -> Message {
+        message(
+            Mode::Binary,
+            serial,
+            MessageId::CONNECT.get(),
+            ChannelId::NONE,
+        )
+    }
+
+    fn disconnect_message(channel: ChannelId) -> Message {
+        message(Mode::Binary, 100, MessageId::DISCONNECT.get(), channel)
+    }
+
+    /// Take the headers of the responses which have been sent to the peer.
+    fn take_responses<H>(server: &mut Server<TestServerImpl, H, Channels>) -> Vec<ResponseHeader>
+    where
+        H: Handler,
+    {
+        mem::take(&mut socket(server).sent)
+            .into_iter()
+            .filter_map(|m| match m {
+                TestMessage::Binary(data) => {
+                    Some(format::decode_envelope(Mode::Binary, &data, &mut 0).unwrap())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Run the server for `duration` and cancel it.
+    async fn run_for<H>(server: &mut Server<TestServerImpl, H, Channels>, duration: Duration)
+    where
+        H: Handler,
+    {
+        let result = tokio::time::timeout(duration, server.run()).await;
+        assert!(result.is_err(), "Closed: {result:?}");
+    }
+
+    /// Open a channel and return its id.
+    async fn open_channel(server: &mut HookServer) -> ChannelId {
+        push(server, connect_message(1));
+        run_for(server, Duration::from_millis(100)).await;
+
+        let [response] = &take_responses(server)[..] else {
+            panic!("Expected one response");
+        };
+
+        assert_eq!((response.serial, response.error), (1, 0));
+        server.handler.log.lock().unwrap().clear();
+        response.channel
+    }
+
+    /// The server is run in a `select!`, so it is cancelled all the time. That
+    /// must not lose the answer to a client which opens a channel, or the rest
+    /// of the hook.
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_keeps_a_channel_which_is_opening() {
+        let (mut server, _) = hook_server(Duration::from_millis(50)).await;
+
+        push(&mut server, connect_message(2));
+        run_for(&mut server, Duration::from_millis(10)).await;
+        assert!(take_responses(&mut server).is_empty());
+
+        // NB: The rest of the connection is driven while the hook waits.
+        push(&mut server, request(Mode::Binary, 3));
+        run_for(&mut server, Duration::from_millis(10)).await;
+        assert_eq!(take_responses(&mut server)[0].serial, 3);
+
+        run_for(&mut server, Duration::from_millis(300)).await;
+
+        let [response] = &take_responses(&mut server)[..] else {
+            panic!("Expected an answer");
+        };
+
+        assert_eq!((response.serial, response.error), (2, 0));
+        assert_eq!(
+            *server.handler.log.lock().unwrap(),
+            [("opening", response.channel), ("opened", response.channel)]
+        );
+    }
+
+    /// The id of a channel which is closing cannot be handed out again before
+    /// its hook is done, which cancelling must not cut short.
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_keeps_a_channel_which_is_closing() {
+        let (mut server, pool) = hook_server(Duration::from_millis(50)).await;
+        let channel = open_channel(&mut server).await;
+
+        push(&mut server, disconnect_message(channel));
+        run_for(&mut server, Duration::from_millis(10)).await;
+        assert_eq!(*server.handler.log.lock().unwrap(), [("closing", channel)]);
+        assert!(pool.lock().free.is_empty());
+
+        run_for(&mut server, Duration::from_millis(300)).await;
+        assert_eq!(
+            *server.handler.log.lock().unwrap(),
+            [("closing", channel), ("closed", channel)]
+        );
+        assert_eq!(pool.lock().free.len(), 1);
+    }
+
+    /// Hooks run one at a time and in order, so a client which is at its limit
+    /// can close one channel and open another right behind it.
+    #[tokio::test(start_paused = true)]
+    async fn channel_hooks_run_in_order() {
+        let (mut server, _) = hook_server(Duration::from_millis(50)).await;
+        server.channels.max = 1;
+        let channel = open_channel(&mut server).await;
+
+        push(&mut server, disconnect_message(channel));
+        push(&mut server, connect_message(2));
+        push(&mut server, connect_message(3));
+        run_for(&mut server, Duration::from_millis(500)).await;
+
+        let responses = take_responses(&mut server);
+        let [opened, refused] = &responses[..] else {
+            panic!("Expected two responses, got {}", responses.len());
+        };
+
+        assert_eq!((opened.serial, opened.error), (2, 0));
+        assert_eq!(refused.serial, 3);
+        assert_eq!(refused.error, MessageId::ERROR_MESSAGE.get());
+        assert_eq!(
+            *server.handler.log.lock().unwrap(),
+            [
+                ("closing", channel),
+                ("closed", channel),
+                ("opening", opened.channel),
+                ("opened", opened.channel)
+            ]
+        );
+    }
+
+    /// A client which closes its channel and leaves must not cut the hook
+    /// short, but one which never completes cannot keep the connection.
+    #[tokio::test(start_paused = true)]
+    async fn channel_hooks_complete_before_run_returns() {
+        for (delay, completes) in [(Duration::from_secs(5), true), (Duration::MAX, false)] {
+            let (mut server, _) = hook_server(Duration::ZERO).await;
+            let channel = open_channel(&mut server).await;
+            server.handler.delay = delay;
+
+            push(&mut server, disconnect_message(channel));
+            socket(&mut server).ended = true;
+
+            let start = Instant::now();
+            server.run().await.unwrap();
+
+            let elapsed = if completes { delay } else { CLOSE_TIMEOUT };
+            assert_eq!(start.elapsed(), elapsed);
+
+            let mut expected = Vec::from([("closing", channel)]);
+            expected.extend(completes.then_some(("closed", channel)));
+            assert_eq!(*server.handler.log.lock().unwrap(), expected);
+        }
+    }
+
+    /// A hook which panics fails what it was called for and nothing else.
+    #[tokio::test(start_paused = true)]
+    async fn channel_hooks_which_panic() {
+        let (mut server, pool) = hook_server(Duration::ZERO).await;
+        let channel = open_channel(&mut server).await;
+        server.handler.panics = true;
+
+        push(&mut server, connect_message(2));
+        run_for(&mut server, Duration::from_millis(100)).await;
+
+        let [response] = &take_responses(&mut server)[..] else {
+            panic!("Expected an answer");
+        };
+
+        assert_eq!(response.serial, 2);
+        assert_eq!(response.error, MessageId::ERROR_MESSAGE.get());
+        assert_eq!(pool.lock().free.len(), 1);
+
+        push(&mut server, disconnect_message(channel));
+        run_for(&mut server, Duration::from_millis(100)).await;
+        assert!(take_responses(&mut server).is_empty());
+        assert_eq!(pool.lock().free.len(), 2);
+        assert!(server.channels.held.is_empty());
     }
 }
