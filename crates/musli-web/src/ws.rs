@@ -2220,6 +2220,12 @@ where
     /// Modify how long the connection stays open without the peer answering a
     /// ping.
     ///
+    /// This is not counted while the server has stopped reading, see
+    /// [`Connect::max_in_flight`] and [`Connect::max_outbound`], since it does
+    /// not see the answers either. The connection is then only closed if the
+    /// peer does not take what is being written to it for this long, or up to
+    /// twice as long.
+    ///
     /// Once the connection is closing, this also bounds how long the server
     /// waits to send what it has left.
     ///
@@ -2281,8 +2287,10 @@ where
             error: String::new(),
             error_payload: Vec::new(),
             error_typed: false,
-            last_ping: None,
-            rng: SmallRng::seed_from_u64(self.seed),
+            last_ping: SmallRng::seed_from_u64(self.seed).random(),
+            unanswered: 0,
+            held: false,
+            stalled: false,
             out: VecDeque::new(),
             socket_send: false,
             socket_flush: false,
@@ -2357,8 +2365,17 @@ where
     error_payload: Vec<u8>,
     /// Whether the error response being sent carries `error_payload`.
     error_typed: bool,
-    last_ping: Option<[u8; 4]>,
-    rng: SmallRng,
+    /// The payload of the last ping sent. Each ping carries the one after the
+    /// previous, starting from a random one.
+    last_ping: u32,
+    /// How many pings up until `last_ping` are yet to be answered.
+    unanswered: u32,
+    /// Whether the close deadline is held because the server stopped reading,
+    /// and with it stopped seeing the pongs which push the deadline back.
+    held: bool,
+    /// Whether the deadline has already elapsed once while `held`, without
+    /// anything having been written since.
+    stalled: bool,
     out: VecDeque<S::Message>,
     socket_send: bool,
     socket_flush: bool,
@@ -2746,9 +2763,11 @@ where
 
             // NB: Not reading is what pushes back on a peer which sends faster
             // than it is answered, or which never reads what it is sent. The
-            // deadlines, the handlers and the write side are still driven, so
-            // the connection keeps making progress towards reading again.
-            let wants_socket_recv = self.socket_recv && !self.pong_pending && !self.is_saturated();
+            // handlers and the write side are still driven, so the connection
+            // keeps making progress towards reading again.
+            let hold = self.pong_pending || self.is_saturated();
+            self.hold_deadline(hold);
+            let wants_socket_recv = self.socket_recv && !hold;
 
             let result = {
                 let inner = Select::<S::Socket, H> {
@@ -2769,6 +2788,10 @@ where
                     // it. Drop the connection rather than queue another one.
                     if self.closing {
                         break;
+                    }
+
+                    if self.extend_deadline() {
+                        continue;
                     }
 
                     self.out
@@ -2831,6 +2854,7 @@ where
                     };
 
                     self.socket_send = true;
+                    self.stalled = false;
                 }
                 Output::Flushed(result) => {
                     if let Err(err) = result {
@@ -2839,6 +2863,7 @@ where
 
                     self.socket_flush = false;
                     self.pong_pending = false;
+                    self.stalled = false;
                 }
                 Output::Handle(result, written, header, buf) => {
                     let err = 'err: {
@@ -3315,9 +3340,45 @@ where
         }
 
         self.closing = true;
+        self.reset_deadline();
+    }
 
+    fn reset_deadline(&mut self) {
         let (close_sleep, _, _) = self.pinned.as_mut().project();
         close_sleep.reset(deadline(Instant::now(), self.close_timeout));
+    }
+
+    /// Hold the close deadline for as long as `hold` is set.
+    ///
+    /// The peer is given the whole timeout once reading resumes, since the
+    /// pongs it sent in the meantime are yet to be read.
+    fn hold_deadline(&mut self, hold: bool) {
+        if self.held == hold {
+            return;
+        }
+
+        self.held = hold;
+        self.stalled = false;
+
+        if !hold && !self.closing {
+            self.reset_deadline();
+        }
+    }
+
+    /// Extend a close deadline which elapsed while it is held, returning
+    /// `false` if the connection should be closed.
+    ///
+    /// A peer which is waiting for the server is not at fault, but one which
+    /// has not taken anything written to it since the deadline last elapsed is
+    /// gone or not reading. Keeping it would keep everything queued for it.
+    fn extend_deadline(&mut self) -> bool {
+        if !self.held || self.stalled {
+            return false;
+        }
+
+        self.stalled = self.socket_flush || !self.out.is_empty() || !self.outbound.is_empty();
+        self.reset_deadline();
+        true
     }
 
     /// Have the pong which the socket queued for a ping flushed before anything
@@ -3340,12 +3401,11 @@ where
             return Ok(());
         }
 
-        let payload = self.rng.random::<u32>();
-        let payload = payload.to_ne_bytes();
+        self.last_ping = self.last_ping.wrapping_add(1);
+        self.unanswered = self.unanswered.saturating_add(1);
 
-        self.last_ping = Some(payload);
-
-        tracing::debug!(data = ?&payload[..], "Sending ping");
+        let payload = self.last_ping.to_ne_bytes();
+        tracing::debug!(data = ?payload, "Sending ping");
 
         self.out
             .push_back(S::ping(Bytes::from_owner(Vec::from(payload))));
@@ -3356,15 +3416,20 @@ where
     fn handle_pong(&mut self, payload: Bytes) -> Result<(), Error> {
         let (close_sleep, ping_sleep, _) = self.pinned.as_mut().project();
 
-        tracing::debug!(payload = ?&payload[..], "Pong");
+        tracing::debug!(?payload, "Pong");
 
-        let Some(expected) = self.last_ping else {
-            tracing::debug!("No ping sent");
+        let Ok(payload) = <[u8; 4]>::try_from(&*payload) else {
+            tracing::debug!("Pong doesn't match any ping");
             return Ok(());
         };
 
-        if expected[..] != payload[..] {
-            tracing::debug!(?expected, ?payload, "Pong doesn't match");
+        // NB: Any ping which is yet to be answered counts, since the answer to
+        // the last one never arrives in time if the round trip is longer than
+        // the ping interval.
+        let newer = self.last_ping.wrapping_sub(u32::from_ne_bytes(payload));
+
+        if newer >= self.unanswered {
+            tracing::debug!("Pong doesn't match any unanswered ping");
             return Ok(());
         }
 
@@ -3372,7 +3437,7 @@ where
 
         close_sleep.reset(deadline(now, self.close_timeout));
         ping_sleep.reset(deadline(now, self.ping_interval));
-        self.last_ping = None;
+        self.unanswered = newer;
         Ok(())
     }
 
@@ -4234,8 +4299,10 @@ mod tests {
             error: String::new(),
             error_payload: Vec::new(),
             error_typed: false,
-            last_ping: None,
-            rng: SmallRng::seed_from_u64(DEFAULT_SEED),
+            last_ping: 0,
+            unanswered: 0,
+            held: false,
+            stalled: false,
             out: VecDeque::new(),
             socket_send: false,
             socket_flush: false,
@@ -4573,6 +4640,126 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_secs(10), server.run()).await;
         assert!(result.is_err(), "The connection should still be up");
         assert_eq!(server.out.len(), 1);
+    }
+
+    /// Take the pings which have been sent to the peer.
+    fn take_pings(server: &mut Server<TestServerImpl, TestHandler, Channels>) -> Vec<Bytes> {
+        mem::take(&mut socket(server).sent)
+            .into_iter()
+            .filter_map(|m| match m {
+                TestMessage::Ping(data) => Some(data),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A peer which answers every ping is kept, even if the round trip is
+    /// longer than the interval between them.
+    #[tokio::test(start_paused = true)]
+    async fn slow_pongs_keep_the_connection() {
+        let mut server = connect_timed(Duration::from_secs(1), Duration::from_secs(5)).await;
+        let mut late = VecDeque::new();
+
+        for _ in 0..80 {
+            let result = tokio::time::timeout(Duration::from_millis(250), server.run()).await;
+            assert!(result.is_err(), "Closed: {result:?}");
+            let now = Instant::now();
+
+            for data in take_pings(&mut server) {
+                late.push_back((now, data));
+            }
+
+            while late
+                .front()
+                .is_some_and(|(at, _)| now - *at >= Duration::from_millis(1500))
+            {
+                let (_, data) = late.pop_front().unwrap();
+                socket(&mut server).incoming.push_back(Message::Pong(data));
+            }
+        }
+    }
+
+    /// Only a pong for a ping which was sent and is yet to be answered keeps
+    /// the connection open.
+    #[tokio::test(start_paused = true)]
+    async fn unrelated_pongs_do_not_keep_the_connection() {
+        let window = Duration::from_secs(5);
+        let mut server = connect_timed(Duration::from_secs(1), window).await;
+        let start = Instant::now();
+
+        let result = tokio::time::timeout(Duration::from_millis(1500), server.run()).await;
+        assert!(result.is_err(), "Closed: {result:?}");
+
+        let [ping] = &take_pings(&mut server)[..] else {
+            panic!("Expected one ping");
+        };
+
+        let next = server.last_ping.wrapping_add(1).to_ne_bytes();
+
+        socket(&mut server).incoming.extend([
+            Message::Pong(ping.clone()),
+            Message::Pong(ping.clone()),
+            Message::Pong(Bytes::copy_from_slice(&next)),
+            Message::Pong(Bytes::new()),
+            Message::Pong(Bytes::from_static(&[0; 125])),
+        ]);
+
+        // The one answer counts from when it is read, and nothing after it.
+        let answered = Instant::now();
+        let result = tokio::time::timeout(Duration::from_millis(1500), server.run()).await;
+        assert!(result.is_err(), "Closed: {result:?}");
+
+        socket(&mut server)
+            .incoming
+            .push_back(Message::Pong(ping.clone()));
+
+        server.run().await.unwrap();
+        assert_eq!(answered.elapsed(), window);
+        assert!(start.elapsed() > window);
+    }
+
+    /// The server does not see any pongs while its handlers keep it from
+    /// reading, which must not count against the peer.
+    #[tokio::test(start_paused = true)]
+    async fn busy_handlers_hold_the_close_deadline() {
+        let window = Duration::from_secs(5);
+        let mut server = connect_timed(Duration::from_secs(1), window).await;
+        server.handler = TestHandler { block: true };
+        server.max_in_flight = 1;
+
+        let mode = server.mode;
+        socket(&mut server).incoming.push_back(request(mode, 2));
+
+        let result = tokio::time::timeout(window * 10, server.run()).await;
+        assert!(result.is_err(), "Closed: {result:?}");
+        assert_eq!(server.set.len(), 1);
+
+        // The whole timeout applies again once the server is reading.
+        server.set.abort_all();
+        while server.set.join_next().await.is_some() {}
+
+        let start = Instant::now();
+        server.run().await.unwrap();
+        assert_eq!(start.elapsed(), window);
+    }
+
+    /// A peer which does not take anything written to it is not kept, or
+    /// everything queued for it would be too.
+    #[tokio::test(start_paused = true)]
+    async fn unread_output_does_not_hold_the_close_deadline() {
+        let window = Duration::from_secs(5);
+        let mut server = connect_timed(Duration::from_secs(60), window).await;
+        server.max_outbound = 1;
+        server.push_outbound(response(&server));
+        server.push_outbound(response(&server));
+        socket(&mut server).write_blocked = true;
+        server.socket_send = false;
+
+        let start = Instant::now();
+        server.run().await.unwrap();
+        // NB: Held once, closed, and then given up on.
+        assert_eq!(start.elapsed(), window * 3);
+        assert_eq!(close_reasons().len(), 1);
     }
 
     /// The ids handed out by every clone of one pool are distinct while held,
