@@ -985,12 +985,20 @@ where
     #[inline]
     pub fn align_in_place(&mut self) -> Result<(), AllocError> {
         // SAFETY: self.requested is guaranteed to be a power of two.
-        if !buf::is_aligned_with(self.as_ptr(), self.requested) {
-            let (old_layout, new_layout) = self.layouts(self.capacity);
-            self.alloc_new(old_layout, new_layout)?;
+        if buf::is_aligned_with(self.as_ptr(), self.requested) {
+            return Ok(());
         }
 
-        Ok(())
+        // An empty buffer has a dangling pointer and no allocation to replace.
+        if self.capacity == 0 {
+            // SAFETY: self.requested is a power of two, so it's not zero.
+            self.data = unsafe { dangling(self.requested) };
+            self.align = self.requested;
+            return Ok(());
+        }
+
+        let (old_layout, new_layout) = self.layouts(self.capacity);
+        self.alloc_new(old_layout, new_layout)
     }
 
     /// Request that the current buffer should have at least the specified
