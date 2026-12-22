@@ -2995,6 +2995,189 @@ fn invalid_metadata_stops_reconnecting() {
     assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
 }
 
+/// Every state a listener has been told of.
+type States = Rc<RefCell<Vec<State>>>;
+
+/// Record every state change.
+fn record_states(service: &Service<MockImpl>) -> (States, StateListener) {
+    let states = States::default();
+
+    let (_, listener) = service.handle().on_state_change({
+        let states = states.clone();
+        move |state: State| states.borrow_mut().push(state)
+    });
+
+    (states, listener)
+}
+
+/// A state change made by a listener reaches every listener, itself included,
+/// once all of them have been told of the current one.
+#[test]
+fn state_changed_by_a_listener_is_seen_in_order() {
+    let (builder, errors) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+
+    let (before, _before) = record_states(&service);
+
+    let closer = States::default();
+    let nested = Rc::new(Cell::new(false));
+
+    let (_, _closer) = service.handle().on_state_change({
+        let service = service.clone();
+        let closer = closer.clone();
+        let nested = nested.clone();
+
+        move |state: State| {
+            assert!(!nested.replace(true), "Listener called while running");
+            closer.borrow_mut().push(state.clone());
+
+            if state.is_open() {
+                service.close();
+            }
+
+            nested.set(false);
+        }
+    });
+
+    let (after, _after) = record_states(&service);
+
+    take_ops();
+    let request = hello_app(&service, 0);
+    accept_negotiation(&service, &request);
+
+    let expected = vec![State::Open, State::Closed];
+    assert_eq!(*before.borrow(), expected);
+    assert_eq!(*closer.borrow(), expected);
+    assert_eq!(*after.borrow(), expected);
+
+    assert_eq!(state(&service), State::Closed);
+    assert_eq!(take_ops(), vec![Op::Close]);
+    assert_eq!(pending_timers(), 0);
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+
+    // Changes are still delivered afterwards.
+    service.open();
+    take_ops();
+    let request = hello_app(&service, 0);
+    accept_negotiation(&service, &request);
+    assert_eq!(after.borrow().len(), 4);
+}
+
+/// Open the service again the first time that it closes.
+fn open_on_close(service: &Service<MockImpl>) -> StateListener {
+    let once = Cell::new(false);
+
+    let (_, listener) = service.handle().on_state_change({
+        let service = service.clone();
+
+        move |state: State| {
+            if state == State::Closed && !once.replace(true) {
+                service.open();
+            }
+        }
+    });
+
+    listener
+}
+
+/// Opening the service from a listener used to have the new socket closed in
+/// place of the old one, after which nothing would ever connect again.
+#[test]
+fn open_from_a_listener_after_close_connects() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    open_session(&service);
+    let _listener = open_on_close(&service);
+
+    service.close();
+    assert_eq!(take_ops(), vec![Op::Close, Op::Connect(String::from(URL))]);
+
+    open_session(&service);
+
+    service.close();
+    assert_eq!(take_ops(), vec![Op::Close]);
+    service.open();
+    assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
+}
+
+/// A listener which opens the service again once the connection is lost takes
+/// the place of the retry, which would otherwise replace the new socket.
+#[test]
+fn open_from_a_listener_after_loss_replaces_the_retry() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    open_session(&service);
+    let _listener = open_on_close(&service);
+
+    close_with(&service, 1006, "");
+    assert_eq!(take_ops(), vec![Op::Close, Op::Connect(String::from(URL))]);
+    assert_eq!(pending_timers(), 0);
+
+    open_session(&service);
+
+    // The next loss is retried as usual.
+    close_with(&service, 1006, "");
+    assert_eq!(take_ops(), vec![Op::Close]);
+    assert_eq!(fire_timers(), 1);
+    assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
+}
+
+/// A listener which closes the service once the connection is lost stops it
+/// from being retried.
+#[test]
+fn close_from_a_listener_after_loss_stops_the_retry() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    open_session(&service);
+
+    let (_, _listener) = service.handle().on_state_change({
+        let service = service.clone();
+
+        move |state: State| {
+            if state == State::Closed {
+                service.close();
+            }
+        }
+    });
+
+    close_with(&service, 1006, "");
+    assert_eq!(take_ops(), vec![Op::Close]);
+    assert_eq!(pending_timers(), 0);
+}
+
+/// The queue of listeners to call is not borrowed while one of them runs.
+#[test]
+fn broadcast_from_a_broadcast_listener() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+
+    let header = broadcast_header(Ping::ID);
+
+    let mut error = broadcast_header(Ping::ID);
+    error.error = MessageId::EMPTY.get();
+
+    let calls = Rc::new(Cell::new(0));
+
+    let _listener = service.handle().on_raw_broadcast::<Ping>({
+        let service = service.clone();
+        let calls = calls.clone();
+        let error = error.clone();
+
+        move |_: Result<RawPacket>| {
+            calls.set(calls.get() + 1);
+
+            match calls.get() {
+                1 => deliver(&service, Mode::Binary, &error, b""),
+                2 => deliver(&service, Mode::Binary, &header, b""),
+                _ => {}
+            }
+        }
+    });
+
+    deliver(&service, Mode::Binary, &broadcast_header(Ping::ID), b"");
+    assert_eq!(calls.get(), 3);
+}
+
 /// Build a service with a probe of `/health` every ten seconds, and open it.
 fn probed() -> (Service<MockImpl>, Errors) {
     let (builder, errors) = builder(Connect::url(String::from(URL)));

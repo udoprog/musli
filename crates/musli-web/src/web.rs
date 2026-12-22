@@ -1056,7 +1056,11 @@ where
     handles: H::Handles,
     serial: Cell<u32>,
     defer_broadcasts: RefCell<VecDeque<Weak<dyn Callback<Result<RawPacket>>>>>,
-    defer_state_listeners: RefCell<VecDeque<Weak<dyn Callback<State>>>>,
+    /// State changes which have not been delivered yet, each with a listener
+    /// to deliver it to.
+    defer_state_listeners: RefCell<VecDeque<(State, Weak<dyn Callback<State>>)>>,
+    /// Whether state changes are being delivered.
+    delivering_state: Cell<bool>,
     pub(crate) socket: RefCell<Option<H::Socket>>,
     output: RefCell<Vec<u8>>,
     current_timeout: Cell<u32>,
@@ -1407,6 +1411,7 @@ where
                 serial: Cell::new(0),
                 defer_broadcasts: RefCell::new(VecDeque::new()),
                 defer_state_listeners: RefCell::new(VecDeque::new()),
+                delivering_state: Cell::new(false),
                 socket: RefCell::new(None),
                 output: RefCell::new(Vec::new()),
                 current_timeout: Cell::new(INITIAL_TIMEOUT),
@@ -1815,7 +1820,7 @@ where
             if let Some(id) = MessageId::new(header.error) {
                 let error = Self::server_error(id, &header, &buf, at, "Unsupported broadcast")?;
 
-                while let Some(callback) = self.defer_broadcasts.borrow_mut().pop_front() {
+                while let Some(callback) = self.next_broadcast() {
                     if let Some(callback) = callback.upgrade() {
                         callback.call(Err(Error::server(error.clone())));
                     }
@@ -1834,7 +1839,7 @@ where
                 channel: header.channel,
             };
 
-            while let Some(callback) = self.defer_broadcasts.borrow_mut().pop_front() {
+            while let Some(callback) = self.next_broadcast() {
                 if let Some(callback) = callback.upgrade() {
                     callback.call(Ok(packet.clone()));
                 }
@@ -1960,6 +1965,14 @@ where
         !defer.is_empty()
     }
 
+    /// Take the next broadcast listener to call.
+    ///
+    /// NB: This is a function of its own so that the queue is not borrowed
+    /// while the listener is called.
+    fn next_broadcast(&self) -> Option<Weak<dyn Callback<Result<RawPacket>>>> {
+        self.defer_broadcasts.borrow_mut().pop_front()
+    }
+
     pub(crate) fn close_and_reconnect(self: &Rc<Self>) -> Result<(), Error> {
         tracing::debug!("Closing and reconnecting");
 
@@ -1982,6 +1995,12 @@ where
         } else {
             self.current_timeout.set(INITIAL_TIMEOUT);
             self.close_once();
+
+            // NB: A state listener has opened the service again, or closed it
+            // for good, so there is nothing left to retry.
+            if self.connecting.get() || !self.should_be_open.get() {
+                return Ok(());
+            }
         }
 
         let timeout = self.current_timeout.get();
@@ -2085,20 +2104,20 @@ where
         }
     }
 
+    /// Change the state and tell every listener.
+    ///
+    /// A listener can change the state itself, for instance by closing the
+    /// service. Such a change is queued behind the one being delivered, so
+    /// that every listener sees the same changes in the same order.
     fn emit_state_change(&self, state: State) {
         if *self.state.borrow() == state {
             return;
         }
 
+        let open = state.is_open();
         *self.state.borrow_mut() = state.clone();
 
-        if state == State::Open {
-            self.start_probe();
-        } else {
-            self.stop_probe();
-        }
-
-        if state == State::Open {
+        if open {
             self.negotiating.set(false);
 
             // NB: Bumped before any listener runs, so that every listener sees
@@ -2107,26 +2126,47 @@ where
             self.g.generation.set(generation);
         }
 
+        // NB: Queued before anything which can report an error, since the
+        // error handler can change the state as well.
         {
-            // We need to collect callbacks to avoid the callback recursively
-            // borrowing state listeners, which it would if it modifies any
-            // existing state listeners.
             let mut defer = self.defer_state_listeners.borrow_mut();
 
             for (_, callback) in self.g.state_listeners.borrow().iter() {
-                defer.push_back(Rc::downgrade(callback));
-            }
-
-            if defer.is_empty() {
-                return;
+                defer.push_back((state.clone(), Rc::downgrade(callback)));
             }
         }
 
-        while let Some(callback) = self.defer_state_listeners.borrow_mut().pop_front() {
+        if open {
+            self.start_probe();
+        } else {
+            self.stop_probe();
+        }
+
+        self.deliver_state_changes();
+    }
+
+    /// Deliver queued state changes, unless that is already being done further
+    /// up the stack.
+    fn deliver_state_changes(&self) {
+        if self.delivering_state.replace(true) {
+            return;
+        }
+
+        loop {
+            // NB: The borrow has to end before the listener is called, since it
+            // can queue another change.
+            let next = self.defer_state_listeners.borrow_mut().pop_front();
+
+            let Some((state, callback)) = next else {
+                break;
+            };
+
             if let Some(callback) = callback.upgrade() {
-                callback.call(state.clone());
+                callback.call(state);
             }
         }
+
+        self.delivering_state.set(false);
     }
 
     /// Arm the timer which sends the next probe, if there is a probe.
@@ -2269,8 +2309,9 @@ where
 
     fn close_once(self: &Rc<Self>) {
         self.connecting.set(false);
-        self.emit_state_change(State::Closed);
 
+        // NB: The socket goes first, since a listener can open the service
+        // again, and it is the old socket which should be closed.
         if let Some(s) = self.socket.take() {
             tracing::debug!("Closing old socket once");
 
@@ -2279,6 +2320,7 @@ where
             }
         }
 
+        self.emit_state_change(State::Closed);
         self.close_pending();
     }
 
@@ -2331,7 +2373,7 @@ where
         self.negotiating.set(false);
 
         // We explicitly want to close and dispose of the old socket first.
-        if let Some(s) = self.socket.borrow_mut().take() {
+        if let Some(s) = self.socket.take() {
             tracing::debug!("Closing old socket");
 
             if let Err(error) = s.close() {
@@ -4871,6 +4913,10 @@ where
     /// might be volatile. It is always best to send a message over the
     /// connection on the server side that once received allows the client to
     /// know that it is connected.
+    ///
+    /// The callback can open or close the service. The change that causes is
+    /// delivered once every listener has been told of the current one, so all
+    /// of them see the same states in the same order.
     ///
     /// Dropping the returned handle will cancel the listener.
     ///
