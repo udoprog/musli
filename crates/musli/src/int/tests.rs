@@ -123,3 +123,52 @@ fn test_zigzag() {
     test!(i64, u64);
     test!(i128, u128);
 }
+
+/// The last byte of an encoded number can hold more bits than are left in the
+/// type, which must be an error rather than being truncated.
+#[test]
+fn test_continuation_overflow() {
+    fn decode<T>(mut bytes: &[u8]) -> Option<T>
+    where
+        T: Unsigned,
+    {
+        let cx = context::new();
+        let value = c::decode(&cx, &mut bytes).ok()?;
+        assert!(bytes.is_empty());
+        Some(value)
+    }
+
+    macro_rules! test {
+        ($ty:ty, $groups:expr, $last:expr) => {{
+            let mut bytes = vec![0xff; $groups];
+
+            bytes.push($last);
+            assert_eq!(decode::<$ty>(&bytes), Some(<$ty>::MAX));
+
+            // The first number which doesn't fit.
+            let mut bytes = vec![0x80; $groups];
+            bytes.push($last + 1);
+            assert_eq!(decode::<$ty>(&bytes), None);
+
+            // Every bit past the end set.
+            bytes[$groups] = 0x7f;
+            assert_eq!(decode::<$ty>(&bytes), None);
+
+            // One group too many.
+            let mut bytes = vec![0x80; $groups + 1];
+            bytes.push(0);
+            assert_eq!(decode::<$ty>(&bytes), None);
+        }};
+    }
+
+    test!(u8, 1, 0b1);
+    test!(u16, 2, 0b11);
+    test!(u32, 4, 0b1111);
+    test!(u64, 9, 0b1);
+    test!(u128, 18, 0b11);
+
+    #[cfg(target_pointer_width = "32")]
+    test!(usize, 4, 0b1111);
+    #[cfg(target_pointer_width = "64")]
+    test!(usize, 9, 0b1);
+}

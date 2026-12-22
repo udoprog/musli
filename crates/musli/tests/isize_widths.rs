@@ -105,3 +105,29 @@ fn variable_width_is_zig_zag_encoded() {
     assert_eq!(STORAGE.to_vec(&1isize).unwrap(), [2]);
     assert_eq!(STORAGE.to_vec(&(-2isize)).unwrap(), [3]);
 }
+
+/// A value which is wider than the `isize` of the host is rejected rather than
+/// silently truncated.
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn wider_than_host_is_rejected() {
+    const STORAGE: musli::storage::Encoding<PTR64> = musli::storage::Encoding::new().with_options();
+    const WIRE: musli::wire::Encoding<PTR64> = musli::wire::Encoding::new().with_options();
+
+    // The prefix which the wire format writes in front of the value.
+    let prefix = WIRE.to_vec(&0isize).unwrap()[0];
+
+    for (value, expected) in [
+        (i64::from(i32::MAX), Some(isize::MAX)),
+        (i64::from(i32::MIN), Some(isize::MIN)),
+        (i64::from(i32::MAX) + 1, None),
+        (i64::from(i32::MIN) - 1, None),
+        (1 << 32, None),
+        (i64::MIN, None),
+    ] {
+        let mut bytes = vec![prefix];
+        bytes.extend_from_slice(&value.to_le_bytes());
+        assert_eq!(STORAGE.from_slice(&bytes[1..]).ok(), expected, "{value}");
+        assert_eq!(WIRE.from_slice(&bytes).ok(), expected, "{value}");
+    }
+}

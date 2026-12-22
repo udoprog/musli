@@ -3,6 +3,11 @@
 
 #![cfg(all(feature = "storage", feature = "wire", feature = "descriptive"))]
 
+use core::fmt;
+use core::num::NonZero;
+
+use musli::alloc::Global;
+use musli::mode::Binary;
 use musli::options::{self, Options};
 use musli::{Decode, Encode};
 
@@ -165,4 +170,136 @@ matrix! {
         .integer(options::Integer::Variable)
         .float(options::Float::Fixed)
         .build(),
+}
+
+/// A type which can be copied bitwise if the options match its layout.
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(packed)]
+#[repr(C)]
+struct Point {
+    x: u32,
+    y: u32,
+}
+
+/// A type which can only be copied bitwise when it's encoded.
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(packed)]
+struct Id {
+    id: NonZero<u32>,
+}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+struct Mixed {
+    id: NonZero<u32>,
+    point: Point,
+    #[musli(packed)]
+    tuple: (u32, u32),
+    points: Vec<Point>,
+    ids: Vec<NonZero<u32>>,
+    array: [u16; 3],
+}
+
+/// The configured byte order applies to every value, regardless of whether it
+/// could have been copied bitwise if it was the native one.
+#[test]
+fn storage_byte_order() {
+    #[track_caller]
+    fn check<T>(value: T, numbers: &[&[u8]])
+    where
+        T: fmt::Debug + PartialEq + Encode<Binary> + for<'de> Decode<'de, Binary, Global>,
+    {
+        const BE: musli::storage::Encoding<FIXED_BE> =
+            musli::storage::Encoding::new().with_options();
+        const LE: musli::storage::Encoding<FIXED_LE> =
+            musli::storage::Encoding::new().with_options();
+
+        let bytes = BE.to_vec(&value).unwrap();
+        assert_eq!(bytes, numbers.concat(), "big endian {value:?}");
+        assert_eq!(BE.from_slice::<T>(&bytes).unwrap(), value);
+
+        // The same numbers, each with its bytes in the opposite order.
+        let expected = numbers
+            .iter()
+            .flat_map(|n| n.iter().rev().copied())
+            .collect::<Vec<_>>();
+
+        let bytes = LE.to_vec(&value).unwrap();
+        assert_eq!(bytes, expected, "little endian {value:?}");
+        assert_eq!(LE.from_slice::<T>(&bytes).unwrap(), value);
+    }
+
+    let one = &1u32.to_be_bytes()[..];
+    let two = &2u32.to_be_bytes()[..];
+    let three = &3u32.to_be_bytes()[..];
+    let len = &2usize.to_be_bytes()[..];
+
+    let id = |n| NonZero::new(n).unwrap();
+
+    check(1u32, &[one]);
+    check(id(1), &[one]);
+    check(Id { id: id(1) }, &[one]);
+    check(Point { x: 1, y: 2 }, &[one, two]);
+    check((Point { x: 1, y: 2 }, 3u32), &[len, one, two, three]);
+    check(vec![1u32, 2], &[len, one, two]);
+    check(vec![id(1), id(2)], &[len, one, two]);
+    check(
+        vec![Point { x: 1, y: 2 }, Point { x: 3, y: 1 }],
+        &[len, one, two, three, one],
+    );
+}
+
+#[test]
+fn round_trip_mixed() {
+    macro_rules! test {
+        ($($opt:ident),*) => {
+            $({
+                const STORAGE: musli::storage::Encoding<$opt> =
+                    musli::storage::Encoding::new().with_options();
+
+                let value = Mixed {
+                    id: NonZero::new(1).unwrap(),
+                    point: Point { x: 1, y: 2 },
+                    tuple: (3, 4),
+                    points: vec![Point { x: 5, y: 6 }, Point { x: 7, y: 8 }],
+                    ids: vec![NonZero::new(9).unwrap(), NonZero::new(10).unwrap()],
+                    array: [11, 12, 13],
+                };
+
+                let bytes = STORAGE.to_vec(&value).unwrap();
+                let back: Mixed = STORAGE.from_slice(&bytes).unwrap();
+                assert_eq!(back, value, "{}", stringify!($opt));
+            })*
+        };
+    }
+
+    test!(
+        DEFAULT,
+        FIXED,
+        FIXED_BE,
+        FIXED_LE,
+        FIXED_NATIVE,
+        VARIABLE_BE
+    );
+}
+
+/// A number which does not fit the type it's decoded as is an error in every
+/// format, rather than being truncated.
+#[test]
+fn too_large_is_rejected() {
+    macro_rules! test {
+        ($($format:ident),*) => {
+            $({
+                let bytes = musli::$format::to_vec(&u32::from(u16::MAX)).unwrap();
+                assert_eq!(musli::$format::from_slice::<u16>(&bytes).unwrap(), u16::MAX);
+
+                let bytes = musli::$format::to_vec(&(u32::from(u16::MAX) + 1)).unwrap();
+                assert!(musli::$format::from_slice::<u16>(&bytes).is_err());
+
+                let bytes = musli::$format::to_vec(&(u64::from(u32::MAX) + 1)).unwrap();
+                assert!(musli::$format::from_slice::<u32>(&bytes).is_err());
+            })*
+        };
+    }
+
+    test!(storage, wire, descriptive);
 }
