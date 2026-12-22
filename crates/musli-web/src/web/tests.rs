@@ -704,6 +704,144 @@ fn channel_send_error_after_pending_requests_were_failed() {
     assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
 }
 
+/// The body of a request which fails to encode once part of it was written.
+#[derive(musli::Encode)]
+struct Unencodable {
+    message: &'static str,
+    #[musli(with = self::unencodable)]
+    value: (),
+}
+
+mod unencodable {
+    use musli::{Context, Encoder};
+
+    pub(super) fn encode<E>(_: &(), encoder: E) -> Result<(), E::Error>
+    where
+        E: Encoder,
+    {
+        Err(encoder.cx().message("Cannot be encoded"))
+    }
+}
+
+impl api::Request for Unencodable {
+    type Endpoint = HelloEndpoint;
+
+    fn __do_not_implement_request() {}
+}
+
+/// Send a [`Hello`] and check that it goes out in a frame of its own, exactly
+/// as it does from a service on which nothing has failed.
+fn assert_sends_cleanly(service: &Service<MockImpl>) {
+    take_ops();
+    let serial = service.shared.serial.get();
+    let (outcomes, _request) = send_hello(service);
+    assert!(outcomes.borrow().is_empty(), "{:?}", outcomes.borrow());
+
+    let header = api::RequestHeader {
+        version: api::VERSION,
+        serial,
+        id: <HelloEndpoint as api::Endpoint>::ID.get(),
+        format: Format::DEFAULT.to_u8(),
+        channel: ChannelId::NONE,
+        app: 0,
+    };
+
+    let mut expected = Vec::new();
+    format::encode_envelope(Mode::Binary, &mut expected, &header).unwrap();
+    Format::DEFAULT.encode(&mut expected, &Hello).unwrap();
+
+    assert_eq!(take_ops(), vec![Op::Send(Mode::Binary, expected)]);
+}
+
+/// A frame which could not be sent used to stay in the output buffer, so that
+/// the next message went out behind it and the server saw the old one.
+#[test]
+fn failed_send_leaves_nothing_behind() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    open_session(&service);
+
+    let fail = || on_send(|| Err(Error::message("Send failed")));
+    let recover = || SEND.with(|s| *s.borrow_mut() = None);
+
+    // A request.
+    fail();
+    let (outcomes, _request) = send_hello(&service);
+    assert_eq!(*outcomes.borrow(), vec![Some(String::from("Send failed"))]);
+    recover();
+    assert_sends_cleanly(&service);
+
+    // Opening a channel.
+    fail();
+    let (events, _channel) = open_channel(&service);
+    assert_eq!(
+        take_events(&events),
+        vec![String::from("failed: Send failed")]
+    );
+    recover();
+    assert_sends_cleanly(&service);
+
+    // Closing a channel.
+    let (_events, channel) = open_channel(&service);
+    accept_channel(&service, 1);
+    assert!(channel.is_open());
+    fail();
+    drop(channel);
+    recover();
+    assert_sends_cleanly(&service);
+}
+
+/// Like [`failed_send_leaves_nothing_behind`], for the negotiation.
+#[test]
+fn failed_negotiation_leaves_nothing_behind() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+
+    on_send(|| Err(Error::message("Send failed")));
+    assert!(service.shared.send_negotiate().is_err());
+    SEND.with(|s| *s.borrow_mut() = None);
+
+    open_session(&service);
+    assert_sends_cleanly(&service);
+}
+
+/// A body which fails to encode leaves neither its envelope nor what was
+/// written of it for the next message.
+#[test]
+fn failed_encode_leaves_nothing_behind() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    open_session(&service);
+
+    let failures = Failures::default();
+
+    let _request = service
+        .handle()
+        .request()
+        .body(Unencodable {
+            message: "partial",
+            value: (),
+        })
+        .on_raw_packet({
+            let failures = failures.clone();
+
+            move |result: Result<RawPacket>| {
+                if let Err(error) = result {
+                    failures.borrow_mut().push(error);
+                }
+            }
+        })
+        .send();
+
+    assert!(matches!(
+        single(&failures).kind,
+        ErrorKind::EncodingBody(..)
+    ));
+    assert!(take_ops().is_empty());
+    assert!(!has_pending(&service));
+    assert_sends_cleanly(&service);
+}
+
 /// Every error a callback has been called with.
 type Failures = Rc<RefCell<Vec<Error>>>;
 
