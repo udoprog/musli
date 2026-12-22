@@ -2,7 +2,7 @@ use core::cmp::Ordering;
 
 use crate::buf::{Buf, Visit};
 use crate::error::Error;
-use crate::slice::Slice;
+use crate::slice::{Slice, load_element};
 use crate::traits::ZeroCopy;
 
 /// The result of a [`binary_search()`].
@@ -116,7 +116,7 @@ where
         // < size`. Thus `left + size/2 < left + size`, which coupled with
         // the `left + size <= slice.len()` invariant means we have `left +
         // size/2 < slice.len()`, and this is in-bounds.
-        let value = buf.load(slice.get_unchecked(mid))?;
+        let value = load_element(buf, slice, mid)?;
         let cmp = f(value)?;
 
         // The reason why we use if/else control flow rather than match

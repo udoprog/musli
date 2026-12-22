@@ -1,6 +1,6 @@
-use crate::buf::Load;
+use crate::buf::{Buf, Load};
 use crate::endian::ByteOrder;
-use crate::error::CoerceError;
+use crate::error::{CoerceError, Error, ErrorKind};
 use crate::pointer::{Ref, Size};
 use crate::traits::ZeroCopy;
 
@@ -27,6 +27,23 @@ mod sealed {
         E: ByteOrder,
     {
     }
+}
+
+/// Load the element at `index`, with an error if there is no such element or it
+/// cannot be referenced.
+#[inline]
+pub(crate) fn load_element<S, T>(buf: &Buf, slice: S, index: usize) -> Result<&T, Error>
+where
+    S: Slice<T>,
+{
+    let Some(element) = slice.get(index) else {
+        return Err(Error::new(ErrorKind::IndexOutOfBounds {
+            index,
+            len: slice.len(),
+        }));
+    };
+
+    buf.load(element)
 }
 
 /// A trait implemented by slice-like types.
@@ -157,6 +174,9 @@ where
     /// In contrast to [`get()`], this does not check that the index is within
     /// the bounds of the current slice, all though it's not unsafe since it
     /// cannot lead to anything inherently unsafe. Only garbled data.
+    ///
+    /// If the offset of the element cannot be represented, the returned
+    /// reference uses the largest offset which can.
     ///
     /// [`get()`]: Slice::get
     ///

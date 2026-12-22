@@ -232,10 +232,11 @@ where
 
     #[inline]
     fn try_from_parts(offset: O, metadata: T::Stored<O>) -> Result<Self, CoerceError> {
-        T::check_layout(
-            offset.swap_bytes::<E>().as_usize(),
-            T::to_metadata(metadata.swap_bytes::<E>()),
-        )?;
+        let native_offset = offset.swap_bytes::<E>().as_usize();
+        let native_metadata = T::to_metadata(metadata.swap_bytes::<E>());
+
+        T::check_layout(native_offset, native_metadata)?;
+        T::check_offsets::<O>(native_offset, native_metadata)?;
 
         Ok(Self {
             offset,
@@ -256,6 +257,8 @@ where
     ///   depends on the exact metadata).
     /// * The metadata does not describe a valid [`Layout`].
     /// * The `offset` plus this layout's size overflow `usize::MAX`.
+    /// * The reference is to a slice, and the offset of its last element cannot
+    ///   be represented by `O`.
     ///
     /// To guarantee that this constructor will never panic, [`Ref<T, E,
     /// usize>`] can be used. This also ensures that construction is a no-op.
@@ -313,6 +316,8 @@ where
     ///   depends on the exact metadata).
     /// * The metadata does not describe a valid [`Layout`].
     /// * The `offset` plus this layout's overflows `usize::MAX`.
+    /// * The reference is to a slice, and the offset of its last element cannot
+    ///   be represented by `O`.
     ///
     /// To guarantee that this constructor will never error, [`Ref<T, Native,
     /// usize>`] can be used. This also ensures that construction is a no-op.
@@ -330,6 +335,16 @@ where
     /// assert_eq!(reference.offset(), 42);
     /// assert_eq!(reference.len(), 10);
     /// # Ok::<_, musli_zerocopy::Error>(())
+    /// ```
+    ///
+    /// Every element in a slice must have an offset which can be represented:
+    ///
+    /// ```
+    /// use musli_zerocopy::Ref;
+    /// use musli_zerocopy::endian::Native;
+    ///
+    /// assert!(Ref::<[u32], Native, u8>::try_with_metadata(252u32, 1).is_ok());
+    /// assert!(Ref::<[u32], Native, u8>::try_with_metadata(252u32, 2).is_err());
     /// ```
     ///
     /// Using maximally sized metadata with different byte orderings:
@@ -361,8 +376,8 @@ where
         unsafe { Self::try_with_metadata_unchecked(offset, metadata) }
     }
 
-    /// Construct a reference doing only the layout conversion and checks,
-    /// trusting that the layout is valid.
+    /// Construct a reference doing only the offset and metadata conversion and
+    /// checks, trusting that the layout is valid.
     #[inline(always)]
     pub(crate) unsafe fn try_with_metadata_unchecked<U>(
         offset: U,
@@ -371,11 +386,48 @@ where
     where
         U: Size,
     {
+        let native_offset = O::try_from(offset)?;
+        T::check_offsets::<O>(native_offset.as_usize(), metadata)?;
+
         Ok(Ref {
-            offset: O::try_from(offset)?.swap_bytes::<E>(),
+            offset: native_offset.swap_bytes::<E>(),
             metadata: T::try_from_metadata(metadata)?.swap_bytes::<E>(),
             _marker: PhantomData,
         })
+    }
+}
+
+impl<T, E, O> Ref<T, E, O>
+where
+    T: ZeroCopy,
+    E: ByteOrder,
+    O: Size,
+{
+    /// Reference the element at `index` in a slice of `T` stored at `offset`.
+    ///
+    /// Returns `None` if the reference cannot be represented.
+    #[inline]
+    pub(crate) fn element(offset: usize, index: usize) -> Option<Self> {
+        let offset = size_of::<T>().checked_mul(index)?.checked_add(offset)?;
+        Self::try_with_metadata(offset, ()).ok()
+    }
+
+    /// Reference the element at `index` in a slice of `T` stored at `offset`,
+    /// using the largest valid offset if the element cannot be represented.
+    #[inline]
+    pub(crate) fn element_clamped(offset: usize, index: usize) -> Self {
+        let max = O::MAX.min(usize::MAX - size_of::<T>());
+
+        let offset = size_of::<T>()
+            .saturating_mul(index)
+            .saturating_add(offset)
+            .min(max);
+
+        Self {
+            offset: O::from_usize(offset).swap_bytes::<E>(),
+            metadata: (),
+            _marker: PhantomData,
+        }
     }
 }
 
@@ -443,8 +495,7 @@ where
             return None;
         }
 
-        let offset = self.offset.swap_bytes::<E>().as_usize() + size_of::<T>() * index;
-        Some(Ref::new(offset))
+        Ref::element(self.offset(), index)
     }
 
     /// Get an unchecked reference directly out of the slice without validation.
@@ -455,6 +506,9 @@ where
     /// In contrast to [`get()`], this does not check that the index is within
     /// the bounds of the current slice, all though it's not unsafe since it
     /// cannot lead to anything inherently unsafe. Only garbled data.
+    ///
+    /// If the offset of the element cannot be represented, the returned
+    /// reference uses the largest offset which can.
     ///
     /// [`get()`]: Ref::get
     ///
@@ -474,8 +528,7 @@ where
     /// # Ok::<_, musli_zerocopy::Error>(())
     /// ```
     pub fn get_unchecked(self, index: usize) -> Ref<T, E, O> {
-        let offset = self.offset.swap_bytes::<E>().as_usize() + size_of::<T>() * index;
-        Ref::new(offset)
+        Ref::element_clamped(self.offset(), index)
     }
 
     /// Split the slice reference at the given position `at`.
@@ -508,14 +561,12 @@ where
         let offset = self.offset();
         let len = self.len();
 
-        if at > len {
-            return Err(CoerceError::new(CoerceErrorKind::SplitAt { at, len }));
-        }
+        let (split, rest) = split_offset::<T>(offset, len, at)?;
 
         // SAFETY: Since we are splitting from a valid slice we know that they are valid.
         unsafe {
             let a = Self::try_with_metadata_unchecked(offset, at)?;
-            let b = Self::try_with_metadata_unchecked(offset + at * size_of::<T>(), len - at)?;
+            let b = Self::try_with_metadata_unchecked(split, rest)?;
             Ok((a, b))
         }
     }
@@ -614,6 +665,35 @@ where
     pub fn is_empty(self) -> bool {
         self.metadata.is_zero()
     }
+}
+
+/// Calculate the offset and length of what follows `at` in a slice of `T` with
+/// `len` elements stored at `offset`.
+#[inline]
+pub(crate) fn split_offset<T>(
+    offset: usize,
+    len: usize,
+    at: usize,
+) -> Result<(usize, usize), CoerceError> {
+    let Some(rest) = len.checked_sub(at) else {
+        return Err(CoerceError::new(CoerceErrorKind::SplitAt { at, len }));
+    };
+
+    let Some(size) = size_of::<T>().checked_mul(at) else {
+        return Err(CoerceError::new(CoerceErrorKind::SliceLengthOverflow {
+            item: at,
+            len: size_of::<T>(),
+        }));
+    };
+
+    let Some(split) = offset.checked_add(size) else {
+        return Err(CoerceError::new(CoerceErrorKind::Overflow {
+            at: offset,
+            len: size,
+        }));
+    };
+
+    Ok((split, rest))
 }
 
 /// An iterator over a `Ref<[T]>` which produces `Ref<T>` values.
@@ -801,6 +881,11 @@ where
     ///
     /// If the metadata conversion would overflow, this will wrap around the
     /// numerical bounds or panic for debug builds.
+    ///
+    /// # Panics
+    ///
+    /// This will panic if the resulting reference is not valid, see
+    /// [`Ref::with_metadata`].
     ///
     /// See [`try_coerce()`] for more documentation, which is also a checked
     /// variant of this method.

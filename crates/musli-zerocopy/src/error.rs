@@ -133,13 +133,39 @@ impl core::error::Error for CoerceError {}
 #[cfg_attr(test, derive(PartialEq))]
 #[non_exhaustive]
 pub(crate) enum CoerceErrorKind {
-    SplitAt { at: usize, len: usize },
-    SliceLengthOverflow { item: usize, len: usize },
-    LengthOverflow { len: usize, size: usize },
-    InvalidLayout { size: Option<usize>, align: usize },
-    InvalidOffsetRange { offset: usize, end: usize },
-    Underflow { at: usize, len: usize },
-    Overflow { at: usize, len: usize },
+    SplitAt {
+        at: usize,
+        len: usize,
+    },
+    SliceLengthOverflow {
+        item: usize,
+        len: usize,
+    },
+    LengthOverflow {
+        len: usize,
+        size: usize,
+    },
+    InvalidLayout {
+        size: Option<usize>,
+        align: usize,
+    },
+    InvalidOffsetRange {
+        offset: usize,
+        end: usize,
+    },
+    ElementOffset {
+        offset: usize,
+        len: usize,
+        max: usize,
+    },
+    Underflow {
+        at: usize,
+        len: usize,
+    },
+    Overflow {
+        at: usize,
+        len: usize,
+    },
 }
 
 impl fmt::Display for CoerceErrorKind {
@@ -174,6 +200,12 @@ impl fmt::Display for CoerceErrorKind {
             }
             Self::InvalidOffsetRange { offset, end } => {
                 write!(f, "Offset {offset} not in valid range 0-{end}")
+            }
+            Self::ElementOffset { offset, len, max } => {
+                write!(
+                    f,
+                    "Slice at offset {offset} has {len} elements, some of which are not in the valid range 0-{max}"
+                )
             }
             Self::Underflow { at, len } => {
                 write!(f, "Arithmetic underflow calculating {at} - {len}")

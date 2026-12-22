@@ -22,6 +22,7 @@
 pub use self::size::{DefaultSize, Size};
 mod size;
 
+pub(crate) use self::r#ref::split_offset;
 #[doc(inline)]
 pub use self::r#ref::{Iter, Ref};
 mod r#ref;

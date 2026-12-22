@@ -90,6 +90,17 @@ where
 
         Ok(())
     }
+
+    /// Check that everything a reference using `O` for its offsets gives access
+    /// to can itself be referenced using `O`.
+    #[inline(always)]
+    #[doc(hidden)]
+    fn check_offsets<O>(_offset: usize, _metadata: Self::Metadata) -> Result<(), CoerceError>
+    where
+        O: Size,
+    {
+        Ok(())
+    }
 }
 
 impl<T> Pointee for T
@@ -172,6 +183,30 @@ where
     #[inline(always)]
     fn pointee_layout(metadata: Self::Metadata) -> Result<Layout, LayoutError> {
         Layout::array::<T>(metadata)
+    }
+
+    #[inline(always)]
+    fn check_offsets<O>(offset: usize, metadata: Self::Metadata) -> Result<(), CoerceError>
+    where
+        O: Size,
+    {
+        let Some(last) = metadata.checked_sub(1) else {
+            return Ok(());
+        };
+
+        let last = size_of::<T>()
+            .checked_mul(last)
+            .and_then(|n| n.checked_add(offset));
+
+        if last.is_none_or(|last| last > O::MAX) {
+            return Err(CoerceError::new(CoerceErrorKind::ElementOffset {
+                offset,
+                len: metadata,
+                max: O::MAX,
+            }));
+        }
+
+        Ok(())
     }
 }
 

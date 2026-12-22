@@ -1,10 +1,9 @@
 use core::marker::PhantomData;
-use core::mem::size_of;
 
 use crate::buf::{Buf, Load};
 use crate::endian::{ByteOrder, DefaultEndian, Native};
-use crate::error::{CoerceError, CoerceErrorKind, Error};
-use crate::pointer::{Pointee, Ref, Size};
+use crate::error::{CoerceError, Error};
+use crate::pointer::{Pointee, Ref, Size, split_offset};
 use crate::slice::Slice;
 use crate::{DefaultSize, ZeroCopy};
 
@@ -190,7 +189,7 @@ where
             return None;
         }
 
-        Some(self.get_unchecked(index))
+        Ref::element(self.offset(), index)
     }
 
     /// Split the slice reference at the given position `at`.
@@ -222,15 +221,11 @@ where
     /// ```
     #[inline]
     pub fn split_at(self, at: usize) -> Result<(Self, Self), CoerceError> {
-        let offset = self.offset.swap_bytes::<E>().as_usize();
-        let len = self.len.swap_bytes::<E>().as_usize();
-
-        if at > len {
-            return Err(CoerceError::new(CoerceErrorKind::SplitAt { at, len }));
-        }
+        let offset = self.offset();
+        let (split, rest) = split_offset::<T>(offset, self.len(), at)?;
 
         let a = Self::try_from_raw_parts(offset, at)?;
-        let b = Self::try_from_raw_parts(offset + at * size_of::<T>(), len - at)?;
+        let b = Self::try_from_raw_parts(split, rest)?;
         Ok((a, b))
     }
 
@@ -242,6 +237,9 @@ where
     /// In contrast to [`get()`], this does not check that the index is within
     /// the bounds of the current slice, all though it's not unsafe since it
     /// cannot lead to anything inherently unsafe. Only garbled data.
+    ///
+    /// If the offset of the element cannot be represented, the returned
+    /// reference uses the largest offset which can.
     ///
     /// [`get()`]: Packed::get
     ///
@@ -264,8 +262,7 @@ where
     /// ```
     #[inline]
     pub fn get_unchecked(self, index: usize) -> Ref<T, E, usize> {
-        let offset = self.offset.swap_bytes::<E>().as_usize() + size_of::<T>() * index;
-        Ref::new(offset)
+        Ref::element_clamped(self.offset(), index)
     }
 
     /// Get the offset the packed slice points to.
