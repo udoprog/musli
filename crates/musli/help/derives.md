@@ -612,7 +612,8 @@ given parameter implements the necessary bounds.
 implementation. The latter allows for using the decode lifetime and allocator
 parameter. If these parameters are not part of the type signature, they can be
 specified in the `decode_bound` parameter directly like
-`#[musli(decode_bound<'de, A> = {..})]`.
+`#[musli(decode_bound<'de, A> = {..})]`. If both are specified, the [`Decode`]
+implementation has the bounds of both.
 
 An HRTB can also be used like `#[musli(decode_bound<A> = {T: for<'de>
 Decode<'de, Binary, A>})]`.
@@ -629,8 +630,9 @@ pub struct Mesh<V: AsRef<[u32]> = Vec<u32>> {
 }
 ```
 
-Note that any identifier mentioned in a bound configuration will cause the
-default bound to be excluded.
+Note that any type parameter mentioned in `bound` will cause its default bound
+to be excluded from the [`Encode`] implementation, and any type parameter
+mentioned in `decode_bound` from the [`Decode`] implementation.
 
 ```rust
 use std::marker::PhantomData;
@@ -860,7 +862,7 @@ This attribute causes the enum to be adjacently tagged, with the given tag. See
 representation.
 
 The value of the attributes specifies the name of the tag to use and the content
-where the data will be stored.
+where the data will be stored. Specifying `content` without `tag` is an error.
 
 The `tag` and `content` attributes support the same options such as `name`,
 which are:
@@ -928,6 +930,12 @@ to be successfully decoded is the one which will be used.
 
 Note that this *can* result in encoding being assymetric. And exactly which
 variant is being decoded depends on the format.
+
+An enum where every variant is empty is encoded as the name of the variant, even
+if it is untagged, since there is nothing else which tells its variants apart.
+
+A [`#[musli(default)]`](#muslidefault) variant is decoded like any other variant
+of an untagged enum, and is not used when no other variant matches.
 
 Note that a decoder must implement [`Decoder::try_clone`] for untagged enums to
 be decoded. If this is not implemented, the decoder must support
@@ -1015,6 +1023,9 @@ as:
 
 If the type of the tag is ambiguous it can be explicitly specified through the
 `#[musli(name(type = ..))]` attribute.
+
+It is an error to decode two variants with the same literal name, unless one of
+them uses `#[musli(pattern = ..)]`.
 
 <br>
 
@@ -1237,7 +1248,11 @@ being treated as a field.
 #### `#[musli(default)]`
 
 This defines the variant that will be used in case no other variant matches.
-Only one such variant can be defined.
+Only one such variant can be defined, and it must be empty. Anything stored in
+the unknown variant is skipped over.
+
+This can be used in enums which are externally, internally or adjacently tagged,
+but not in ones which are [`#[musli(untagged)]`](#musliuntagged).
 
 <br>
 
@@ -1253,6 +1268,27 @@ enum Animal {
     #[musli(default)]
     Unknown,
 }
+```
+
+Ignoring messages of an unknown type:
+
+```rust
+use musli::{Encode, Decode};
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(tag = "type")]
+enum Message {
+    Ping { id: u32 },
+    #[musli(default)]
+    Unknown,
+}
+
+let message: Message = musli::json::from_str(r#"{"type":"Ping","id":1}"#)?;
+assert_eq!(message, Message::Ping { id: 1 });
+
+let message: Message = musli::json::from_str(r#"{"type":"Pong","at":[1,2]}"#)?;
+assert_eq!(message, Message::Unknown);
+Ok::<_, musli::json::Error>(())
 ```
 
 <br>
@@ -1452,6 +1488,11 @@ as:
 If the type of the tag is ambiguous it can be explicitly specified through the
 `#[musli(name(type = ..))]` variant or container attributes.
 
+It is an error for two fields to have the same literal name. The exception is a
+type which only implements [`Encode`], where fields can share a name if each of
+them uses [`#[musli(skip_encoding_if = <path>)]`][skip-if]. This allows for
+encoding one of several alternatives.
+
 <br>
 
 #### `#[musli(pattern = ..)]` or `#[musli(pattern = (<pat> | <pat2> | ..))]`
@@ -1561,6 +1602,10 @@ This specifies the path to a module to use instead of the fields default
 
 It expects `encode` and `decode` function to be defined in the path being
 specified.
+
+This cannot be combined with `#[musli(packed)]`, `#[musli(bytes)]` or
+`#[musli(trace)]` on the same field, unless one of them is limited to another
+mode or to one of `encode_only` and `decode_only`.
 
 <br>
 

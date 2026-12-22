@@ -54,4 +54,10 @@ enum TransparentAndTagContent {
     Variant1(String),
 }
 
+#[derive(Encode, Decode)]
+#[musli(content = "content")]
+enum ContentWithoutTag {
+    Variant1(String),
+}
+
 fn main() {}

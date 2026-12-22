@@ -1,0 +1,47 @@
+error: In #[musli(Binary | Text, ..)] the struct has more than one field with the name "a"
+ --> tests/ui/duplicate_name_error.rs:7:13
+  |
+7 |     #[musli(name = "a")]
+  |             ^^^^
+
+error: In #[musli(Binary | Text, ..)] the struct has more than one field with the name "a"
+  --> tests/ui/duplicate_name_error.rs:14:19
+   |
+14 |     #[musli(Text, name = "a")]
+   |                   ^^^^
+
+error: In #[musli(Binary | Text, ..)] the struct has more than one field with the name 0
+  --> tests/ui/duplicate_name_error.rs:19:34
+   |
+19 | struct DefaultIndex(u32, #[musli(name = 0)] u32);
+   |                                  ^^^^
+
+error: In #[musli(Binary | Text, ..)] the struct has more than one field with the name "fooBar"
+  --> tests/ui/duplicate_name_error.rs:25:13
+   |
+25 |     #[musli(name = "fooBar")]
+   |             ^^^^
+
+error: In #[musli(Binary | Text, ..)] the struct has more than one field with the name "a"
+  --> tests/ui/duplicate_name_error.rs:33:13
+   |
+33 |     #[musli(name = "a")]
+   |             ^^^^
+
+error: In #[musli(Binary | Text, ..)] the variant has more than one field with the name b"a"
+  --> tests/ui/duplicate_name_error.rs:42:17
+   |
+42 |         #[musli(name = b"a")]
+   |                 ^^^^
+
+error: In #[musli(Binary | Text, ..)] the enum has more than one variant with the name "a"
+  --> tests/ui/duplicate_name_error.rs:52:13
+   |
+52 |     #[musli(name = "a")]
+   |             ^^^^
+
+error: In #[musli(Binary | Text, ..)] the enum has more than one variant with the name 1
+  --> tests/ui/duplicate_name_error.rs:61:13
+   |
+61 |     #[musli(name = 1)]
+   |             ^^^^

@@ -1,0 +1,29 @@
+error: #[musli(bytes)] cannot be combined with #[musli(with = <path>)], which is used instead of it
+ --> tests/ui/field_encoding_with_error.rs:5:13
+  |
+5 |     #[musli(bytes, with = module)]
+  |             ^^^^^
+
+error: #[musli(packed)] cannot be combined with #[musli(with = <path>)], which is used instead of it
+  --> tests/ui/field_encoding_with_error.rs:12:13
+   |
+12 |     #[musli(packed)]
+   |             ^^^^^^
+
+error: #[musli(trace)] cannot be combined with #[musli(with = <path>)], which is used instead of it
+  --> tests/ui/field_encoding_with_error.rs:18:13
+   |
+18 |     #[musli(trace, encode_with = module::encode, decode_with = module::decode)]
+   |             ^^^^^
+
+error: #[musli(bytes)] cannot be combined with #[musli(with = <path>)], which is used instead of it
+  --> tests/ui/field_encoding_with_error.rs:24:26
+   |
+24 |     #[musli(encode_only, bytes, encode_with = module::encode)]
+   |                          ^^^^^
+
+error: #[musli(bytes)] cannot be combined with #[musli(with = <path>)], which is used instead of it
+  --> tests/ui/field_encoding_with_error.rs:31:19
+   |
+31 |     #[musli(Text, bytes)]
+   |                   ^^^^^
