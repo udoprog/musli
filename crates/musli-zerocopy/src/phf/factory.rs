@@ -23,6 +23,25 @@ use crate::phf::{Entry, MapRef, SetRef};
 /// [`Map`]: crate::phf::Map
 /// [`bind()`]: crate::buf::Buf::bind
 ///
+/// # Errors
+///
+/// Errors if two keys are equal, since a perfect hash function cannot be
+/// constructed for them. Keys are compared through their [`Hash`]
+/// implementation, so different keys which feed the same data to the hasher are
+/// also considered equal.
+///
+/// This also errors if no perfect hash function has been found after a large
+/// number of attempts.
+///
+/// ```
+/// use musli_zerocopy::OwnedBuf;
+/// use musli_zerocopy::phf;
+///
+/// let mut buf = OwnedBuf::new();
+///
+/// assert!(phf::store_map(&mut buf, [(1u32, 1u32), (1, 2)]).is_err());
+/// ```
+///
 /// # Examples
 ///
 /// ```
@@ -89,6 +108,25 @@ where
 /// [`phf` crate]: https://crates.io/crates/phf
 /// [`Set`]: crate::phf::Set
 /// [`bind()`]: crate::buf::Buf::bind
+///
+/// # Errors
+///
+/// Errors if two values are equal, since a perfect hash function cannot be
+/// constructed for them. Values are compared through their [`Hash`]
+/// implementation, so different values which feed the same data to the hasher
+/// are also considered equal.
+///
+/// This also errors if no perfect hash function has been found after a large
+/// number of attempts.
+///
+/// ```
+/// use musli_zerocopy::OwnedBuf;
+/// use musli_zerocopy::phf;
+///
+/// let mut buf = OwnedBuf::new();
+///
+/// assert!(phf::store_set(&mut buf, [1u32, 1]).is_err());
+/// ```
 ///
 /// # Examples
 ///

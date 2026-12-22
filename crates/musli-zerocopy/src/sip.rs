@@ -9,7 +9,7 @@ use core::mem;
 use core::ptr;
 
 /// A 128-bit (2x64) hash output
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Hash128 {
     pub(crate) h1: u64,
     pub(crate) h2: u64,
