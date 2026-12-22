@@ -16,13 +16,13 @@
 use core::borrow::Borrow;
 use core::hash::{Hash, Hasher};
 
-use crate::ZeroCopy;
 use crate::buf::{Bindable, Buf, Visit};
 use crate::endian::{ByteOrder, DefaultEndian};
 use crate::error::Error;
 use crate::pointer::{DefaultSize, Size};
 use crate::sip::SipHasher13;
 use crate::swiss::map::{RawTable, RawTableRef};
+use crate::{Endian, ZeroCopy};
 
 /// A set bound to a [`Buf`] through [`Buf::bind`] for convenience.
 ///
@@ -111,7 +111,7 @@ where
     #[inline]
     fn bind(self, buf: &Buf) -> Result<Self::Bound<'_>, Error> {
         Ok(Set {
-            key: self.key,
+            key: self.key.to_ne(),
             table: self.table.bind(buf)?,
             buf,
         })
@@ -153,7 +153,7 @@ where
     E: ByteOrder,
     O: Size,
 {
-    key: u64,
+    key: Endian<u64, E>,
     table: RawTableRef<T, E, O>,
 }
 
@@ -165,7 +165,10 @@ where
 {
     #[cfg(feature = "alloc")]
     pub(crate) fn new(key: u64, table: RawTableRef<T, E, O>) -> Self {
-        Self { key, table }
+        Self {
+            key: Endian::new(key),
+            table,
+        }
     }
 
     /// Test if the set contains the given `key`.
@@ -205,7 +208,7 @@ where
     where
         H: ?Sized + Hash,
     {
-        let mut hasher = SipHasher13::new_with_keys(0, self.key);
+        let mut hasher = SipHasher13::new_with_keys(0, self.key.to_ne());
         value.hash(&mut hasher);
         hasher.finish()
     }

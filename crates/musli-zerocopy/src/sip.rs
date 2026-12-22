@@ -176,19 +176,15 @@ where
 
     // A specialized write function for values with size <= 8.
     //
-    // The hashing of multi-byte integers depends on endianness. E.g.:
-    // - little-endian: `write_u32(0xDDCCBBAA)` == `write([0xAA, 0xBB, 0xCC, 0xDD])`
-    // - big-endian:    `write_u32(0xDDCCBBAA)` == `write([0xDD, 0xCC, 0xBB, 0xAA])`
+    // Hashes are part of the stored format, so unlike the original hasher
+    // integers are hashed the same on all hardware, as their little-endian
+    // bytes: `write_u32(0xDDCCBBAA)` == `write([0xAA, 0xBB, 0xCC, 0xDD])`.
     //
-    // This function does the right thing for little-endian hardware. On
-    // big-endian hardware `x` must be byte-swapped first to give the right
-    // behaviour. After any byte-swapping, the input must be zero-extended to
-    // 64-bits. The caller is responsible for the byte-swapping and
-    // zero-extension.
+    // The caller is responsible for zero-extending `x` to 64-bits.
     #[inline]
     fn short_write<T>(&mut self, _x: T, x: u64) {
         let size = mem::size_of::<T>();
-        self.length += size;
+        self.length = self.length.wrapping_add(size);
 
         // The original number must be zero-extended, not sign-extended.
         debug_assert!(if size < 8 { x >> (8 * size) == 0 } else { true });
@@ -255,6 +251,11 @@ impl hash::Hasher for SipHasher13 {
     }
 
     #[inline]
+    fn write_isize(&mut self, i: isize) {
+        self.hasher.write_isize(i);
+    }
+
+    #[inline]
     fn write_u8(&mut self, i: u8) {
         self.hasher.write_u8(i);
     }
@@ -273,30 +274,53 @@ impl hash::Hasher for SipHasher13 {
     fn write_u64(&mut self, i: u64) {
         self.hasher.write_u64(i);
     }
+
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        self.hasher.write_u128(i);
+    }
 }
 
 impl<S> hash::Hasher for Hasher<S>
 where
     S: Sip,
 {
+    // NB: Pointer-sized integers are extended to 64 bits, since their size
+    // differs between platforms.
     #[inline]
     fn write_usize(&mut self, i: usize) {
-        self.short_write(i, i.to_le() as u64);
+        self.write_u64(i as u64);
+    }
+
+    #[inline]
+    fn write_isize(&mut self, i: isize) {
+        self.write_u64(i as i64 as u64);
     }
 
     #[inline]
     fn write_u8(&mut self, i: u8) {
-        self.short_write(i, i as u64);
+        self.short_write(i, u64::from(i));
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.short_write(i, u64::from(i));
     }
 
     #[inline]
     fn write_u32(&mut self, i: u32) {
-        self.short_write(i, i.to_le() as u64);
+        self.short_write(i, u64::from(i));
     }
 
     #[inline]
     fn write_u64(&mut self, i: u64) {
-        self.short_write(i, i.to_le());
+        self.short_write(i, i);
+    }
+
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        self.write_u64(i as u64);
+        self.write_u64((i >> 64) as u64);
     }
 
     #[inline]

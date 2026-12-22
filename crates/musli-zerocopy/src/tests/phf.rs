@@ -2,7 +2,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use crate::phf::{Entry, MapRef, SetRef};
-use crate::{Error, OwnedBuf, phf};
+use crate::{Endian, Error, OwnedBuf, phf};
 
 /// Every key stored in a perfect hash map must be found again.
 ///
@@ -197,13 +197,17 @@ fn many_entries_with_one_duplicate() {
 // Corrupt references with displacements but no entries.
 
 fn corrupt_map(buf: &mut OwnedBuf) -> MapRef<u32, u32> {
-    let displacements = buf.store_slice(&[Entry::new(0u32, 0u32)]).unwrap();
+    let displacements = buf
+        .store_slice(&[Entry::new(Endian::new(0u32), Endian::new(0u32))])
+        .unwrap();
     let entries = buf.store_slice::<Entry<u32, u32>>(&[]).unwrap();
     MapRef::new(0, entries, displacements)
 }
 
 fn corrupt_set(buf: &mut OwnedBuf) -> SetRef<u32> {
-    let displacements = buf.store_slice(&[Entry::new(0u32, 0u32)]).unwrap();
+    let displacements = buf
+        .store_slice(&[Entry::new(Endian::new(0u32), Endian::new(0u32))])
+        .unwrap();
     let entries = buf.store_slice::<u32>(&[]).unwrap();
     SetRef::new(0, entries, displacements)
 }

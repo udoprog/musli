@@ -1,4 +1,8 @@
 use crate::ZeroCopy;
+use crate::endian::Endian;
+
+/// The displacements of a bucket.
+pub(crate) type Displacement<E> = Entry<Endian<u32, E>, Endian<u32, E>>;
 
 /// An entry which is used when constructing a [`Map<K, V>`].
 ///

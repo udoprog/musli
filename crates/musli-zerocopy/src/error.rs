@@ -325,6 +325,9 @@ pub(crate) enum ErrorKind {
     StackOverflow {
         capacity: usize,
     },
+    TableLengthOverflow {
+        len: u64,
+    },
     TrieEmptyNode,
     TrieNodeOverflow {
         max: usize,
@@ -390,6 +393,9 @@ impl fmt::Display for ErrorKind {
             }
             ErrorKind::StackOverflow { capacity } => {
                 write!(f, "Stack with capacity {capacity} overflowed")
+            }
+            ErrorKind::TableLengthOverflow { len } => {
+                write!(f, "Table length {len} is not supported on this platform")
             }
             ErrorKind::TrieEmptyNode => {
                 write!(f, "Trie contains a misplaced node with an empty string")

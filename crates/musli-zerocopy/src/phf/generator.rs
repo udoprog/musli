@@ -6,9 +6,9 @@ use alloc::vec::Vec;
 
 use crate::buf::{Buf, Visit};
 use crate::error::{Error, ErrorKind};
-use crate::phf::Entry;
-use crate::phf::hashing::{HashKey, Hashes, displace, hash, hash128};
-use crate::{ByteOrder, Ref, Size, ZeroCopy};
+use crate::phf::hashing::{HashKey, Hashes, checked_index, displace, hash, hash128, out_of_bounds};
+use crate::phf::{Displacement, Entry};
+use crate::{ByteOrder, Endian, Ref, Size, ZeroCopy};
 
 use rand::rngs::SmallRng;
 use rand::{RngExt as _, SeedableRng};
@@ -35,7 +35,7 @@ pub(crate) fn displacements_len(len: usize) -> usize {
 pub(crate) fn generate_hash<K, T, F, E, O>(
     buf: &mut Buf,
     entries: &Ref<[T], E, O>,
-    displacements: &Ref<[Entry<u32, u32>], E, O>,
+    displacements: &Ref<[Displacement<E>], E, O>,
     map: &Ref<[usize], E, O>,
     access: F,
 ) -> Result<HashState, Error>
@@ -61,7 +61,7 @@ where
 
         // Reset the state of displacements and maps since we're trying again.
         for d in buf.load_mut(*displacements)? {
-            *d = Entry::new(0, 0);
+            *d = Entry::new(Endian::new(0), Endian::new(0));
         }
 
         for m in buf.load_mut(*map)? {
@@ -118,7 +118,7 @@ where
 fn try_generate_hash<K, T, F, E, O>(
     buf: &mut Buf,
     entries: &Ref<[T], E, O>,
-    displacements: &Ref<[Entry<u32, u32>], E, O>,
+    displacements: &Ref<[Displacement<E>], E, O>,
     map: &Ref<[usize], E, O>,
     key: HashKey,
     access: &F,
@@ -131,22 +131,20 @@ where
     E: ByteOrder,
     O: Size,
 {
-    let mut hashes = Vec::new();
-
-    for entry in entries.iter() {
-        let entry = buf.load(entry)?;
-        let entry_key = access(entry);
-        let h = hash(buf, entry_key, &key)?;
-        hashes.push(h);
-    }
-
     let mut buckets = (0..displacements.len())
-        .map(|index| (index, Vec::<usize>::new()))
+        .map(|index| (index, Vec::<(usize, Hashes)>::new()))
         .collect::<Vec<_>>();
 
-    for (index, hash) in hashes.iter().enumerate() {
-        let to = hash.g % buckets.len();
-        buckets[to].1.push(index);
+    for (index, entry) in entries.iter().enumerate() {
+        let hashes = hash(buf, access(buf.load(entry)?), &key)?;
+        let len = buckets.len();
+        let to = checked_index(hashes.g, len)?;
+
+        let Some((_, keys)) = buckets.get_mut(to) else {
+            return Err(out_of_bounds(to, len));
+        };
+
+        keys.push((index, hashes));
     }
 
     // NB: the index of a bucket has to be kept around, since a lookup finds the
@@ -156,8 +154,7 @@ where
     // ones to find displacements for and the table is emptiest to begin with.
     buckets.sort_by_key(|(_, keys)| Reverse(keys.len()));
 
-    let table_len = hashes.len();
-    // let mut map = vec![usize::MAX; table_len];
+    let table_len = entries.len();
 
     // store whether an element from the bucket being placed is
     // located at a certain position, to allow for efficient overlap
@@ -170,37 +167,40 @@ where
     let mut generation = 0u64;
 
     // the actual values corresponding to the markers above, as
-    // (index, key) pairs, for adding to the main map once we've
+    // (slot, key) pairs, for adding to the main map once we've
     // chosen the right displacements.
     let mut values_to_add = vec![];
 
     'outer: for (bucket_index, bucket) in buckets.iter() {
-        let d_ref = displacements.at(*bucket_index);
+        let Some(d_ref) = displacements.get(*bucket_index) else {
+            return Err(out_of_bounds(*bucket_index, displacements.len()));
+        };
 
         for d1 in 0..(table_len as u32) {
             'inner: for d2 in 0..(table_len as u32) {
                 values_to_add.clear();
-                generation += 1;
+                generation = generation.wrapping_add(1);
 
-                for &key in bucket {
-                    let Hashes { f1, f2, .. } = hashes[key];
-                    let index = displace(f1, f2, d1, d2) as usize;
-                    let index = index % table_len;
+                for &(key, Hashes { f1, f2, .. }) in bucket {
+                    let index = checked_index(displace(f1, f2, d1, d2) as usize, table_len)?;
 
-                    if *buf.load(map.at(index))? != usize::MAX || try_map[index] == generation {
+                    let (Some(slot), Some(tried)) = (map.get(index), try_map.get_mut(index)) else {
+                        return Err(out_of_bounds(index, table_len));
+                    };
+
+                    if *buf.load(slot)? != usize::MAX || *tried == generation {
                         continue 'inner;
                     }
 
-                    try_map[index] = generation;
-                    values_to_add.push((index, key));
+                    *tried = generation;
+                    values_to_add.push((slot, key));
                 }
 
                 // We've picked a good set of displacements
-                *buf.load_mut(d_ref)? = Entry::new(d1, d2);
+                *buf.load_mut(d_ref)? = Entry::new(Endian::new(d1), Endian::new(d2));
 
-                for &(i, key) in &values_to_add {
-                    let m = buf.load_mut(map.at(i))?;
-                    *m = key;
+                for &(slot, key) in &values_to_add {
+                    *buf.load_mut(slot)? = key;
                 }
 
                 continue 'outer;

@@ -4,43 +4,28 @@ use super::EMPTY;
 use super::bitmask::BitMask;
 use core::{mem, ptr};
 
-// Use the native word size as the group size. Using a 64-bit group size on
-// a 32-bit architecture will just end up being more expensive because
-// shifts and multiplies will need to be emulated.
-
-cfg_if! {
-    if #[cfg(any(
-        target_pointer_width = "64",
-        target_arch = "aarch64",
-        target_arch = "x86_64",
-        target_arch = "wasm32",
-    ))] {
-        type GroupWord = u64;
-        type NonZeroGroupWord = core::num::NonZeroU64;
-    } else {
-        type GroupWord = u32;
-        type NonZeroGroupWord = core::num::NonZeroU32;
-    }
-}
+// NB: This is wider than the native word size, since groups have to be as wide as
+// they are in the other implementations.
+type GroupWord = u128;
+type NonZeroGroupWord = core::num::NonZeroU128;
 
 pub(crate) type BitMaskWord = GroupWord;
 pub(crate) type NonZeroBitMaskWord = NonZeroGroupWord;
 pub(crate) const BITMASK_STRIDE: usize = 8;
 // We only care about the highest bit of each byte for the mask.
-#[allow(clippy::cast_possible_truncation, clippy::unnecessary_cast)]
-pub(crate) const BITMASK_MASK: BitMaskWord = 0x8080_8080_8080_8080_u64 as GroupWord;
+pub(crate) const BITMASK_MASK: BitMaskWord = repeat(0x80);
 pub(crate) const BITMASK_ITER_MASK: BitMaskWord = !0;
 
 /// Helper function to replicate a byte across a `GroupWord`.
 #[inline]
-fn repeat(byte: u8) -> GroupWord {
+const fn repeat(byte: u8) -> GroupWord {
     GroupWord::from_ne_bytes([byte; Group::WIDTH])
 }
 
 /// Abstraction over a group of control bytes which can be scanned in
 /// parallel.
 ///
-/// This implementation uses a word-sized integer.
+/// This implementation uses a 128-bit integer.
 #[derive(Copy, Clone)]
 pub(crate) struct Group(GroupWord);
 

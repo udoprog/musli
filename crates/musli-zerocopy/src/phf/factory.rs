@@ -1,15 +1,15 @@
 #![allow(clippy::type_complexity)]
 
 use core::hash::Hash;
+use core::mem;
 
 use alloc::vec;
 
-use crate::Ref;
-use crate::ZeroCopy;
 use crate::buf::{StoreBuf, Visit};
 use crate::error::Error;
-use crate::phf::hashing::HashKey;
-use crate::phf::{Entry, MapRef, SetRef};
+use crate::phf::hashing::{HashKey, out_of_bounds};
+use crate::phf::{Displacement, Entry, MapRef, SetRef};
+use crate::{Endian, Ref, ZeroCopy};
 
 /// Store a map based on a perfect hash function into a buffer.
 ///
@@ -188,7 +188,7 @@ fn store_raw<K, I, S, F>(
     (
         HashKey,
         Ref<[I::Item], S::ByteOrder, S::Size>,
-        Ref<[Entry<u32, u32>], S::ByteOrder, S::Size>,
+        Ref<[Displacement<S::ByteOrder>], S::ByteOrder, S::Size>,
     ),
     Error,
 >
@@ -200,7 +200,10 @@ where
 {
     let entries = build_slice(buf, entries)?;
     let len = crate::phf::generator::displacements_len(entries.len());
-    let displacements = build_slice(buf, (0..len).map(|_| Entry::new(0, 0)))?;
+    let displacements = build_slice(
+        buf,
+        (0..len).map(|_| Entry::new(Endian::new(0), Endian::new(0))),
+    )?;
 
     let len = buf.len();
 
@@ -223,19 +226,28 @@ where
 
     for (slot, a) in map.iter().enumerate() {
         let entry = *buf.as_buf().load(a)?;
-        permutation[entry] = slot;
+
+        let Some(to) = permutation.get_mut(entry) else {
+            return Err(out_of_bounds(entry, entries.len()));
+        };
+
+        *to = slot;
     }
 
-    for from in 0..permutation.len() {
-        loop {
-            let to = permutation[from];
+    for from in 0..entries.len() {
+        let Some(mut to) = permutation.get(from).copied() else {
+            return Err(out_of_bounds(from, entries.len()));
+        };
 
-            if from == to {
-                break;
-            }
+        while from != to {
+            let (Some(a), Some(b), Some(next)) =
+                (entries.get(from), entries.get(to), permutation.get_mut(to))
+            else {
+                return Err(out_of_bounds(to, entries.len()));
+            };
 
-            buf.swap(entries.at(from), entries.at(to))?;
-            permutation.swap(from, to);
+            buf.swap(a, b)?;
+            to = mem::replace(next, to);
         }
     }
 

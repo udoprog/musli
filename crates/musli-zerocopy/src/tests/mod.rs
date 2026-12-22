@@ -6,3 +6,4 @@ mod phf;
 mod primitives;
 mod reference;
 mod swiss;
+mod tables;

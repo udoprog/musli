@@ -9,11 +9,11 @@ use super::imp::{
 /// addresses for group match results.
 ///
 /// For implementation reasons, the bits in the set may be sparsely packed with
-/// groups of 8 bits representing one element. If any of these bits are non-zero
-/// then this element is considered to true in the mask. If this is the
-/// case, `BITMASK_STRIDE` will be 8 to indicate a divide-by-8 should be
-/// performed on counts/indices to normalize this difference. `BITMASK_MASK` is
-/// similarly a mask of all the actually-used bits.
+/// groups of 4 or 8 bits representing one element. If any of these bits are
+/// non-zero then this element is considered to true in the mask. If this is the
+/// case, `BITMASK_STRIDE` will be the size of the group, to indicate that counts
+/// and indices should be divided by it to normalize this difference.
+/// `BITMASK_MASK` is similarly a mask of all the actually-used bits.
 ///
 /// To iterate over a bit mask, it must be converted to a form where only 1 bit
 /// is set per element. This is done by applying `BITMASK_ITER_MASK` on the
