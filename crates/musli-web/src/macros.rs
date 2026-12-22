@@ -8,8 +8,9 @@ macro_rules! tungstenite_impl {
     ($krate:ident, $impl_ty:ident, $version:literal) => {
         use alloc::boxed::Box;
         use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
 
-        use core::future::{Future, poll_fn};
+        use core::future::Future;
         use core::pin::Pin;
         use core::task::{Context, Poll};
 
@@ -244,20 +245,26 @@ macro_rules! tungstenite_impl {
             }
         }
 
-        impl Socket {
+        impl crate::client::sealed_socket::Sealed for Socket {}
+
+        impl SocketImpl for Socket {
+            type Error = Error;
+
             #[inline]
-            fn poll_next_message(
+            fn poll_recv(
                 &mut self,
                 cx: &mut Context<'_>,
-            ) -> Poll<Option<Result<WsMessage, Error>>> {
-                match self {
+            ) -> Poll<Option<Result<Message, Self::Error>>> {
+                let message = match self {
                     Socket::Url(socket) => Pin::new(&mut **socket).poll_next(cx),
                     Socket::Stream(socket) => Pin::new(&mut **socket).poll_next(cx),
-                }
+                };
+
+                message.map(|message| message.map(|message| message.map(convert)))
             }
 
             #[inline]
-            fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
                 match self {
                     Socket::Url(socket) => Pin::new(&mut **socket).poll_ready(cx),
                     Socket::Stream(socket) => Pin::new(&mut **socket).poll_ready(cx),
@@ -265,7 +272,18 @@ macro_rules! tungstenite_impl {
             }
 
             #[inline]
-            fn start_send(&mut self, message: WsMessage) -> Result<(), Error> {
+            fn start_send(&mut self, mode: Mode, data: Vec<u8>) -> Result<(), Self::Error> {
+                let message = match mode {
+                    Mode::Binary => WsMessage::Binary(Bytes::from(data)),
+                    // NB: A text frame is only ever written in a mode which guarantees
+                    // that everything in it is valid UTF-8, so the lossy path is never
+                    // taken.
+                    Mode::Text => WsMessage::Text(match String::from_utf8(data) {
+                        Ok(text) => Utf8Bytes::from(text),
+                        Err(error) => Utf8Bytes::from(&*String::from_utf8_lossy(error.as_bytes())),
+                    }),
+                };
+
                 match self {
                     Socket::Url(socket) => Pin::new(&mut **socket).start_send(message),
                     Socket::Stream(socket) => Pin::new(&mut **socket).start_send(message),
@@ -273,7 +291,7 @@ macro_rules! tungstenite_impl {
             }
 
             #[inline]
-            fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
                 match self {
                     Socket::Url(socket) => Pin::new(&mut **socket).poll_flush(cx),
                     Socket::Stream(socket) => Pin::new(&mut **socket).poll_flush(cx),
@@ -281,53 +299,11 @@ macro_rules! tungstenite_impl {
             }
 
             #[inline]
-            fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
                 match self {
                     Socket::Url(socket) => Pin::new(&mut **socket).poll_close(cx),
                     Socket::Stream(socket) => Pin::new(&mut **socket).poll_close(cx),
                 }
-            }
-        }
-
-        impl crate::client::sealed_socket::Sealed for Socket {}
-
-        impl SocketImpl for Socket {
-            type Error = Error;
-
-            #[inline]
-            fn recv(
-                &mut self,
-            ) -> impl Future<Output = Option<Result<Message, Self::Error>>> + Send + '_ {
-                poll_fn(move |cx| {
-                    self.poll_next_message(cx)
-                        .map(|message| message.map(|message| message.map(convert)))
-                })
-            }
-
-            #[inline]
-            fn send(
-                &mut self,
-                mode: Mode,
-                data: &[u8],
-            ) -> impl Future<Output = Result<(), Self::Error>> + Send + '_ {
-                let message = match mode {
-                    Mode::Binary => WsMessage::Binary(Bytes::copy_from_slice(data)),
-                    // NB: A text frame is only ever written in a mode which guarantees
-                    // that everything in it is valid UTF-8, so the lossy path is never
-                    // taken.
-                    Mode::Text => WsMessage::Text(Utf8Bytes::from(&*String::from_utf8_lossy(data))),
-                };
-
-                async move {
-                    poll_fn(|cx| self.poll_ready(cx)).await?;
-                    self.start_send(message)?;
-                    poll_fn(|cx| self.poll_flush(cx)).await
-                }
-            }
-
-            #[inline]
-            fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send + '_ {
-                poll_fn(move |cx| self.poll_close(cx))
             }
         }
 

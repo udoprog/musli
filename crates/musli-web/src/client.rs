@@ -25,8 +25,10 @@
 
 use core::cell::Cell;
 use core::fmt;
-use core::future::Future;
+use core::future::{Future, poll_fn};
 use core::marker::PhantomData;
+use core::pin::pin;
+use core::task::{Context, Poll, ready};
 use core::{any, mem};
 
 use alloc::boxed::Box;
@@ -34,8 +36,8 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
@@ -53,6 +55,16 @@ use crate::format;
 const INITIAL_TIMEOUT: Duration = Duration::from_millis(250);
 /// The maximum reconnect timeout.
 const MAX_TIMEOUT: Duration = Duration::from_millis(4000);
+/// How long an attempt to connect may take before it is given up on.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the server may take to accept a message before the connection is
+/// given up on.
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a connection which is being closed may take to write what is left.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+/// The default time without anything being received after which the connection
+/// is given up on, see [`ServiceBuilder::idle_timeout`].
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The maximum amount of fuzz added to a reconnect timeout.
 const MAX_FUZZ: u64 = 50;
 /// The default seed used for reconnect fuzzing.
@@ -114,25 +126,30 @@ where
 
     /// Receive the next message.
     ///
-    /// The returned future must be cancel safe, since it is used in a `select!`
-    /// loop together with the command queue of the service.
+    /// This and the methods which write are polled by the same task, so that a
+    /// message which is stuck on its way out does not keep others from being
+    /// received.
     #[doc(hidden)]
-    fn recv(&mut self) -> impl Future<Output = Option<Result<Message, Self::Error>>> + Send + '_;
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Message, Self::Error>>>;
 
-    /// Send a message in the given [`Mode`] and flush it.
+    /// Wait until a message can be passed to [`SocketImpl::start_send`].
+    #[doc(hidden)]
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
+
+    /// Start sending a message in the given [`Mode`].
     ///
     /// [`Mode::Binary`] writes a binary frame and [`Mode::Text`] a text frame,
     /// which is what carries the mode between peers.
     #[doc(hidden)]
-    fn send(
-        &mut self,
-        mode: Mode,
-        data: &[u8],
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + '_;
+    fn start_send(&mut self, mode: Mode, data: Vec<u8>) -> Result<(), Self::Error>;
 
-    /// Close the socket.
+    /// Flush every message which has been started.
     #[doc(hidden)]
-    fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send + '_;
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
+
+    /// Flush every message which has been started and close the socket.
+    #[doc(hidden)]
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
 }
 
 pub(crate) mod sealed_client {
@@ -209,6 +226,7 @@ where
         format: Format::DEFAULT,
         mode: Mode::DEFAULT,
         app: 0,
+        idle_timeout: Some(IDLE_TIMEOUT),
         _marker: PhantomData,
     }
 }
@@ -990,6 +1008,7 @@ where
     format: Format,
     mode: Mode,
     app: u32,
+    idle_timeout: Option<Duration>,
     _marker: PhantomData<T>,
 }
 
@@ -1020,6 +1039,7 @@ where
             format: self.format,
             mode: self.mode,
             app: self.app,
+            idle_timeout: self.idle_timeout,
             _marker: self._marker,
         }
     }
@@ -1244,6 +1264,49 @@ where
         self
     }
 
+    /// Configure how long the connection may be silent before it is given up
+    /// on.
+    ///
+    /// A server which vanishes, such as when its machine or the network goes
+    /// down, does not close the connection, so all there is to notice is that
+    /// nothing arrives. Once nothing has been received for this long, pings
+    /// included, the connection is treated as lost: it is reported through
+    /// [`ServiceBuilder::on_error`], pending requests fail, and the service
+    /// [reconnects].
+    ///
+    /// This has to be longer than the interval at which the server sends pings,
+    /// or a connection which is merely quiet is dropped over and over. A server
+    /// built with this crate sends one every 10 seconds by default, see
+    /// `ws::Connect::ping_interval`. Use `None` for a server which sends them
+    /// seldom or not at all, in which case one which vanishes is only noticed
+    /// when sending to it fails.
+    ///
+    /// Defaults to 60 seconds.
+    ///
+    /// [reconnects]: Self::reconnect
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use musli_web::tungstenite030;
+    ///
+    /// # async fn example() -> anyhow::Result<()> {
+    /// // The server is configured to ping every 2 minutes.
+    /// let mut service = tungstenite030::connect("ws://127.0.0.1:8080/ws")
+    ///     .idle_timeout(Some(Duration::from_secs(300)))
+    ///     .build();
+    ///
+    /// service.run().await?;
+    /// # Ok(()) }
+    /// ```
+    #[inline]
+    pub fn idle_timeout(mut self, idle_timeout: Option<Duration>) -> Self {
+        self.idle_timeout = idle_timeout;
+        self
+    }
+
     /// Associate the specified seed with the service.
     ///
     /// This affects the random fuzzing which is applied to reconnect timeouts.
@@ -1288,7 +1351,10 @@ where
             on_error: Box::new(self.on_error),
             reconnect: self.reconnect,
             socket: None,
+            outbound: Outbound::new(),
             pending: HashMap::new(),
+            idle_timeout: self.idle_timeout,
+            received: Instant::now(),
             timeout: INITIAL_TIMEOUT,
             next_attempt: Some(Instant::now()),
             rng: SmallRng::seed_from_u64(self.seed),
@@ -1325,7 +1391,14 @@ where
     on_error: Box<dyn Callback<Error>>,
     reconnect: bool,
     socket: Option<T::Socket>,
+    /// What is waiting to be written to the socket.
+    outbound: Outbound<T::Error>,
+    /// Requests which have been written to the socket.
     pending: HashMap<u32, Pending>,
+    /// How long nothing may be received for.
+    idle_timeout: Option<Duration>,
+    /// When something was last received, or the socket was established.
+    received: Instant,
     timeout: Duration,
     next_attempt: Option<Instant>,
     rng: SmallRng,
@@ -1366,10 +1439,105 @@ impl Stopped {
     }
 }
 
-/// The event produced by one iteration of the [`Service::run`] loop.
-enum Output<E> {
+/// A message waiting to be written, and the request to register once it is.
+struct Frame {
+    mode: Mode,
+    data: Vec<u8>,
+    pending: Option<(u32, Pending)>,
+}
+
+/// Messages on their way to the server.
+struct Outbound<E> {
+    frames: VecDeque<Frame>,
+    /// Whether the socket holds messages which have not been flushed.
+    flushing: bool,
+    /// Whether the socket has to be flushed before it takes another message.
+    blocked: bool,
+    /// Since when the server has had something to accept, or when the socket
+    /// was last flushed if there has been more ever since.
+    since: Option<Instant>,
+    /// Why nothing more can be written.
+    error: Option<E>,
+}
+
+impl<E> Outbound<E> {
+    const fn new() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            flushing: false,
+            blocked: false,
+            since: None,
+            error: None,
+        }
+    }
+
+    fn push(&mut self, frame: Frame) {
+        self.frames.push_back(frame);
+
+        if self.since.is_none() {
+            self.since = Some(Instant::now());
+        }
+    }
+
+    /// Write as much as `socket` accepts.
+    ///
+    /// A request is moved to `pending` as soon as any part of it could have
+    /// been written, since the server might handle it from then on.
+    fn poll_write<S>(
+        &mut self,
+        socket: &mut S,
+        pending: &mut HashMap<u32, Pending>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), E>>
+    where
+        S: SocketImpl<Error = E>,
+    {
+        loop {
+            if !self.frames.is_empty() {
+                if socket.poll_ready(cx)?.is_pending() {
+                    self.blocked = true;
+                    return Poll::Pending;
+                }
+
+                // NB: Only a flush shows that the server accepts anything, since
+                // the socket has a buffer of its own.
+                if mem::take(&mut self.blocked) {
+                    self.since = Some(Instant::now());
+                }
+
+                if let Some(frame) = self.frames.pop_front() {
+                    if let Some((serial, request)) = frame.pending {
+                        if let Some(existing) = pending.insert(serial, request) {
+                            existing.error(Error::new(ErrorKind::Cancelled));
+                        }
+                    }
+
+                    self.flushing = true;
+                    socket.start_send(frame.mode, frame.data)?;
+                }
+
+                continue;
+            }
+
+            if self.flushing {
+                ready!(socket.poll_flush(cx))?;
+                self.flushing = false;
+            }
+
+            self.since = None;
+            return Poll::Ready(Ok(()));
+        }
+    }
+}
+
+/// What [`Service::run`] has to act on next.
+enum Step<E> {
     /// A message was received over the socket.
     Message(Option<Result<Message, E>>),
+    /// The socket cannot be written to.
+    Failed(E),
+    /// The time at which the connection might have to be given up on.
+    Deadline,
     /// A command was received from a handle.
     Command(Option<Command>),
     /// It is time to try and establish a connection.
@@ -1419,6 +1587,14 @@ where
     ///
     /// Errors right away, without connecting, if a header was passed to
     /// [`ServiceBuilder::header`] which cannot be sent.
+    ///
+    /// # Unresponsive servers
+    ///
+    /// The connection is also treated as lost if nothing has been received for
+    /// a while, see [`ServiceBuilder::idle_timeout`], or if the server takes
+    /// more than 60 seconds to accept a message. An attempt to connect which
+    /// takes more than 30 seconds has failed. [`Handle::close`] waits for none
+    /// of these: whatever was sent before it is given one second to be written.
     pub async fn run(&mut self) -> Result<()> {
         if self.invalid_header.is_none() {
             self.drive().await;
@@ -1439,56 +1615,29 @@ where
     /// Drive the connection until the service is closed.
     async fn drive(&mut self) {
         while !self.closed {
-            let output = {
-                let rx = &mut self.rx;
-
-                match &mut self.socket {
-                    Some(socket) => {
-                        tokio::select! {
-                            message = socket.recv() => Output::Message(message),
-                            command = rx.recv() => Output::Command(command),
-                        }
-                    }
-                    None => match self.next_attempt {
-                        Some(deadline) => {
-                            tokio::select! {
-                                _ = tokio::time::sleep_until(deadline) => Output::Connect,
-                                command = rx.recv() => Output::Command(command),
-                            }
-                        }
-                        None => Output::Command(rx.recv().await),
-                    },
-                }
-            };
-
-            match output {
-                Output::Connect => {
+            match self.step().await {
+                Step::Connect => {
                     self.connect().await;
                 }
-                Output::Command(command) => {
-                    let Some(command) = command else {
-                        // No more commands can be received.
-                        self.closed = true;
-                        break;
-                    };
-
-                    self.command(command).await;
+                Step::Command(command) => {
+                    self.command(command.unwrap_or(Command::Close));
                 }
-                Output::Message(message) => {
-                    let Some(message) = message else {
-                        tracing::debug!("Connection closed by server");
+                Step::Deadline => {
+                    if let Some(error) = self.unresponsive() {
+                        self.on_error.call(error);
                         self.disconnect().await;
-                        continue;
-                    };
-
-                    let message = match message {
-                        Ok(message) => message,
-                        Err(error) => {
-                            self.on_error.call(Error::transport(error));
-                            self.disconnect().await;
-                            continue;
-                        }
-                    };
+                    }
+                }
+                Step::Failed(error) | Step::Message(Some(Err(error))) => {
+                    self.on_error.call(Error::transport(error));
+                    self.disconnect().await;
+                }
+                Step::Message(None) => {
+                    tracing::debug!("Connection closed by server");
+                    self.disconnect().await;
+                }
+                Step::Message(Some(Ok(message))) => {
+                    self.received = Instant::now();
 
                     match message {
                         // NB: The frame type is the mode, so a message can
@@ -1513,6 +1662,94 @@ where
                 }
             }
         }
+    }
+
+    /// Wait for the next thing to act on, while writing what is outbound.
+    async fn step(&mut self) -> Step<T::Error> {
+        let deadline = self.deadline();
+
+        let Some(socket) = &mut self.socket else {
+            let Some(next_attempt) = self.next_attempt else {
+                return Step::Command(self.rx.recv().await);
+            };
+
+            return tokio::select! {
+                _ = tokio::time::sleep_until(next_attempt) => Step::Connect,
+                command = self.rx.recv() => Step::Command(command),
+            };
+        };
+
+        let outbound = &mut self.outbound;
+        let pending = &mut self.pending;
+        let mut deadline = pin!(deadline.map(tokio::time::sleep_until));
+
+        let io = poll_fn(|cx| {
+            if outbound.error.is_none() {
+                if let Poll::Ready(Err(error)) = outbound.poll_write(socket, pending, cx) {
+                    outbound.error = Some(error);
+                }
+            }
+
+            // NB: What has arrived is looked at before giving up on the
+            // connection, since it can tell why the server went away.
+            if let Poll::Ready(message) = socket.poll_recv(cx) {
+                return Poll::Ready(Step::Message(message));
+            }
+
+            if let Some(error) = outbound.error.take() {
+                return Poll::Ready(Step::Failed(error));
+            }
+
+            if let Some(deadline) = deadline.as_mut().as_pin_mut() {
+                return deadline.poll(cx).map(|()| Step::Deadline);
+            }
+
+            Poll::Pending
+        });
+
+        tokio::select! {
+            step = io => step,
+            command = self.rx.recv() => Step::Command(command),
+        }
+    }
+
+    /// The earliest time at which [`Service::unresponsive`] can hold.
+    ///
+    /// NB: Anything which is received or written moves this further away, so
+    /// at worst it is too early.
+    fn deadline(&self) -> Option<Instant> {
+        // NB: A time which cannot be represented is never reached.
+        let idle = self
+            .idle_timeout
+            .and_then(|timeout| self.received.checked_add(timeout));
+
+        let stalled = self
+            .outbound
+            .since
+            .and_then(|since| since.checked_add(SEND_TIMEOUT));
+
+        match (idle, stalled) {
+            (Some(idle), Some(stalled)) => Some(idle.min(stalled)),
+            (idle, stalled) => idle.or(stalled),
+        }
+    }
+
+    /// Check if the server has not been heard from, or has not accepted what
+    /// was sent to it, for too long.
+    fn unresponsive(&self) -> Option<Error> {
+        if let Some(timeout) = self.idle_timeout {
+            if self.received.elapsed() >= timeout {
+                return Some(Error::message(format_args!(
+                    "Nothing received from the server for {timeout:?}"
+                )));
+            }
+        }
+
+        if self.outbound.since?.elapsed() >= SEND_TIMEOUT {
+            return Some(Error::message("Timed out while sending to the server"));
+        }
+
+        None
     }
 
     /// Carry out what processing a message said has to happen next.
@@ -1576,16 +1813,15 @@ where
 
     /// Stop the service for good, emitting `state`.
     async fn stop(&mut self, stopped: Stopped, state: State) {
-        if let Some(mut socket) = self.socket.take() {
-            _ = socket.close().await;
-        }
-
+        let socket = self.socket.take();
         self.negotiating = false;
-        self.close_pending(|| stopped.error());
-        self.emit_state(state);
         self.next_attempt = None;
         self.closed = true;
+
+        let frames = self.close_pending(|| stopped.error());
         self.stopped = Some(stopped);
+        self.emit_state(state);
+        Self::close_socket(socket, frames).await;
     }
 
     /// Establish the connection now, returning a failure to the caller instead
@@ -1600,6 +1836,9 @@ where
     /// The error is not reported through [`ServiceBuilder::on_error`]. The
     /// underlying transport error is available through
     /// [`core::error::Error::source`] on the returned error.
+    ///
+    /// An attempt which takes more than 30 seconds fails, and so does one during
+    /// which [`Handle::close`] is called.
     ///
     /// Errors without connecting if a header was passed to
     /// [`ServiceBuilder::header`] which cannot be sent, see
@@ -1622,19 +1861,56 @@ where
             return Ok(());
         }
 
-        let socket = self.open().await.map_err(Error::transport)?;
+        let Some(socket) = self.open().await? else {
+            self.finish();
+            return Err(Error::service_down());
+        };
+
         self.established(socket);
         Ok(())
     }
 
     /// Open a new socket, either through the caller-supplied connector or by
     /// connecting to the url.
-    async fn open(&mut self) -> Result<T::Socket, T::Error> {
+    ///
+    /// Commands are handled while this is waiting, and `None` is returned if the
+    /// service was closed by one.
+    async fn open(&mut self) -> Result<Option<T::Socket>> {
         tracing::debug!(url = self.url.as_str(), "Connecting");
 
-        match &mut self.connector {
-            Some(connector) => T::connect_with(connector, &self.headers).await,
-            None => T::connect(&self.url, &self.headers).await,
+        let connector = &mut self.connector;
+        let headers = &self.headers;
+        let url = self.url.as_str();
+
+        let open = async move {
+            match connector {
+                Some(connector) => T::connect_with(connector, headers).await,
+                None => T::connect(url, headers).await,
+            }
+        };
+
+        let mut open = pin!(tokio::time::timeout(CONNECT_TIMEOUT, open));
+
+        loop {
+            let command = tokio::select! {
+                result = &mut open => {
+                    return match result {
+                        Ok(Ok(socket)) => Ok(Some(socket)),
+                        Ok(Err(error)) => Err(Error::transport(error)),
+                        Err(..) => Err(Error::message("Timed out while connecting")),
+                    };
+                }
+                command = self.rx.recv() => command,
+            };
+
+            match command {
+                Some(Command::Send { pending, .. }) => pending.error(Error::not_connected()),
+                Some(Command::Disconnect { .. }) => {}
+                Some(Command::Close) | None => {
+                    self.closed = true;
+                    return Ok(None);
+                }
+            }
         }
     }
 
@@ -1643,6 +1919,8 @@ where
         tracing::debug!("Connection established");
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
         self.socket = Some(socket);
+        self.outbound = Outbound::new();
+        self.received = Instant::now();
         self.negotiating = false;
         self.next_attempt = None;
     }
@@ -1659,11 +1937,13 @@ where
     /// Try to establish a connection.
     async fn connect(&mut self) {
         match self.open().await {
-            Ok(socket) => {
+            Ok(Some(socket)) => {
                 self.established(socket);
             }
+            // NB: The service was closed in the meantime.
+            Ok(None) => {}
             Err(error) => {
-                self.on_error.call(Error::transport(error));
+                self.on_error.call(error);
                 self.schedule_reconnect();
             }
         }
@@ -1671,31 +1951,38 @@ where
 
     /// Tear down the current connection and schedule a reconnect.
     async fn disconnect(&mut self) {
-        if let Some(mut socket) = self.socket.take() {
-            _ = socket.close().await;
-        }
-
+        let socket = self.socket.take();
         self.negotiating = false;
         self.emit_state(State::Closed);
+
+        // NB: Nothing of these has been written, so the server never saw them.
+        for frame in mem::replace(&mut self.outbound, Outbound::new()).frames {
+            if let Some((_, pending)) = frame.pending {
+                pending.error(Error::not_connected());
+            }
+        }
+
         self.close_pending(|| Error::new(ErrorKind::ConnectionLost("Connection closed")));
         self.schedule_reconnect();
+        Self::close_socket(socket, VecDeque::new()).await;
     }
 
     /// Shut the service down for good.
     async fn shutdown(&mut self) {
         self.closed = true;
         let socket = self.socket.take();
-        self.finish();
-
-        if let Some(mut socket) = socket {
-            _ = socket.close().await;
-        }
+        let frames = self.finish();
+        Self::close_socket(socket, frames).await;
     }
 
     /// Tell everyone who is waiting for the service that it is gone.
-    fn finish(&mut self) {
+    ///
+    /// Returns what was still waiting to be written.
+    fn finish(&mut self) -> VecDeque<Frame> {
         self.shared.set_gone();
-        self.close_pending(|| Error::new(ErrorKind::ConnectionLost("Client service closed")));
+
+        let frames =
+            self.close_pending(|| Error::new(ErrorKind::ConnectionLost("Client service closed")));
 
         // NB: Closed first, so that nothing is queued behind what is drained.
         self.rx.close();
@@ -1704,6 +1991,29 @@ where
             if let Command::Send { pending, .. } = command {
                 pending.error(Error::service_down());
             }
+        }
+
+        frames
+    }
+
+    /// Write `frames` to a socket which is no longer used and close it, unless
+    /// the server takes too long to accept them.
+    async fn close_socket(socket: Option<T::Socket>, frames: VecDeque<Frame>) {
+        let Some(mut socket) = socket else {
+            return;
+        };
+
+        let close = async move {
+            for frame in frames {
+                poll_fn(|cx| socket.poll_ready(cx)).await?;
+                socket.start_send(frame.mode, frame.data)?;
+            }
+
+            poll_fn(|cx| socket.poll_close(cx)).await
+        };
+
+        if tokio::time::timeout(CLOSE_TIMEOUT, close).await.is_err() {
+            tracing::debug!("Timed out while closing the socket");
         }
     }
 
@@ -1722,16 +2032,29 @@ where
             .min(MAX_TIMEOUT);
 
         self.timeout = self.timeout.saturating_mul(2).min(MAX_TIMEOUT);
-        self.next_attempt = Some(Instant::now() + timeout);
+        let now = Instant::now();
+        self.next_attempt = Some(now.checked_add(timeout).unwrap_or(now));
         tracing::debug!(?timeout, "Scheduling reconnect");
     }
 
     /// Fail every pending request, since there is no chance they will be
     /// responded to any more.
-    fn close_pending(&mut self, error: impl Fn() -> Error) {
+    ///
+    /// Returns what was still waiting to be written.
+    fn close_pending(&mut self, error: impl Fn() -> Error) -> VecDeque<Frame> {
         for (_, pending) in self.pending.drain() {
             pending.error(error());
         }
+
+        let mut frames = mem::replace(&mut self.outbound, Outbound::new()).frames;
+
+        for frame in &mut frames {
+            if let Some((_, pending)) = frame.pending.take() {
+                pending.error(error());
+            }
+        }
+
+        frames
     }
 
     fn emit_state(&mut self, state: State) {
@@ -1746,7 +2069,7 @@ where
     }
 
     /// Handle a command received from a handle.
-    async fn command(&mut self, command: Command) {
+    fn command(&mut self, command: Command) {
         match command {
             Command::Send {
                 serial,
@@ -1755,22 +2078,16 @@ where
                 data,
                 pending,
             } => {
-                let current = generation == self.shared.generation();
-
-                let Some(socket) = self.socket.as_mut().filter(|_| current) else {
+                if self.socket.is_none() || generation != self.shared.generation() {
                     pending.error(Error::not_connected());
                     return;
-                };
-
-                if let Err(error) = socket.send(mode, &data).await {
-                    pending.error(Error::transport(error));
-                    self.disconnect().await;
-                    return;
                 }
 
-                if let Some(existing) = self.pending.insert(serial, pending) {
-                    existing.error(Error::new(ErrorKind::Cancelled));
-                }
+                self.outbound.push(Frame {
+                    mode,
+                    data,
+                    pending: Some((serial, pending)),
+                });
             }
             Command::Disconnect {
                 channel,
@@ -1779,11 +2096,11 @@ where
                 // NB: The server closed the channel along with the connection
                 // it was opened over, and its id may since have been handed to
                 // another channel over the current one.
-                if generation != self.shared.generation() {
+                if self.socket.is_none() || generation != self.shared.generation() {
                     return;
                 }
 
-                if let Err(error) = self.send_disconnect(channel).await {
+                if let Err(error) = self.send_disconnect(channel) {
                     self.on_error.call(error);
                 }
             }
@@ -1793,11 +2110,7 @@ where
         }
     }
 
-    async fn send_disconnect(&mut self, channel: ChannelId) -> Result<()> {
-        let Some(socket) = self.socket.as_mut() else {
-            return Ok(());
-        };
-
+    fn send_disconnect(&mut self, channel: ChannelId) -> Result<()> {
         let mut data = Vec::new();
         let mode = self.shared.mode();
 
@@ -1815,11 +2128,11 @@ where
 
         tracing::debug!(?channel, "Sending disconnect");
 
-        if let Err(error) = socket.send(mode, &data).await {
-            let error = Error::transport(error);
-            self.disconnect().await;
-            return Err(error);
-        }
+        self.outbound.push(Frame {
+            mode,
+            data,
+            pending: None,
+        });
 
         Ok(())
     }
@@ -2066,21 +2379,14 @@ where
             }
         }
 
-        let Some(socket) = self.socket.as_mut() else {
-            return;
-        };
-
         tracing::debug!(?format, ?mode, "Requesting format");
 
-        if let Err(error) = socket.send(mode, &data).await {
-            self.on_error.call(Error::transport(error));
-            self.disconnect().await;
-            return;
-        }
-
         self.negotiating = true;
-        self.pending
-            .insert(serial, Pending::Negotiate { format, mode });
+        self.outbound.push(Frame {
+            mode,
+            data,
+            pending: Some((serial, Pending::Negotiate { format, mode })),
+        });
     }
 }
 

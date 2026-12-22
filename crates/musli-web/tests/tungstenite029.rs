@@ -2436,6 +2436,20 @@ mod raw_server {
             self.send(data).await;
         }
 
+        /// Send a broadcast with an empty body.
+        pub(crate) async fn broadcast(&mut self, id: MessageId) {
+            let mut data = Vec::new();
+            write_header(&mut data, ids::VERSION, VERSION);
+            write_header(&mut data, ids::RESPONSE_BROADCAST, u32::from(id.get()));
+            write_header(
+                &mut data,
+                ids::RESPONSE_FORMAT,
+                u32::from(Format::DEFAULT.to_u8()),
+            );
+            data.push(END_OF_HEADERS);
+            self.send(data).await;
+        }
+
         /// Receive a request to open a channel and answer it with `channel`.
         pub(crate) async fn open_channel(&mut self, channel: u32) {
             let (serial, id, _) = self.request().await;
@@ -4918,5 +4932,101 @@ mod client_channels {
         let channel = open(handle, &mut peer, 8).await;
         assert_usable(&channel, &mut peer).await;
         client.close().await;
+    }
+}
+
+/// A server which vanishes or stalls without closing the connection.
+mod unresponsive {
+    use super::*;
+
+    use crate::raw_server::RawServer;
+
+    /// Run `service` in the background.
+    fn spawn(mut service: tungstenite029::prelude::ws::Service) -> (Handle, JoinHandle<()>) {
+        let handle = service.handle().clone();
+
+        let task = tokio::spawn(async move {
+            service.run().await.expect("Client service failed");
+        });
+
+        (handle, task)
+    }
+
+    /// The connection is replaced once nothing has arrived for too long.
+    #[tokio::test]
+    async fn a_silent_server_is_reconnected_to() {
+        let server = RawServer::bind().await;
+
+        let service = tungstenite029::connect(server.url())
+            .idle_timeout(Some(Duration::from_millis(500)))
+            .build();
+
+        let (handle, task) = spawn(service);
+
+        // NB: Kept around, so that the connection is never closed.
+        let _silent = server.accept().await;
+        timeout!(handle.wait_until_open()).expect("Failed to open connection");
+        let mut states = handle.on_state_change();
+
+        assert!(timeout!(states.wait_until(ClientState::Closed)));
+        let _peer = server.accept().await;
+        assert!(timeout!(states.wait_until(ClientState::Open)));
+
+        handle.close();
+        timeout!(task).expect("Client task panicked");
+    }
+
+    /// A server which accepts the connection but never answers the handshake
+    /// does not keep the service from closing.
+    #[tokio::test]
+    async fn close_during_the_handshake() {
+        let server = RawServer::bind().await;
+        let (handle, task) = spawn(tungstenite029::connect(server.url()).build());
+
+        let _stream = server.accept_stream().await;
+        handle.close();
+        timeout!(task).expect("Client task panicked");
+    }
+
+    /// While the server does not read a large request, what it sends is still
+    /// received and the service can be closed.
+    #[tokio::test]
+    async fn a_stuck_request_blocks_nothing_else() {
+        let server = RawServer::bind().await;
+        let (handle, task) = spawn(tungstenite029::connect(server.url()).build());
+
+        let mut peer = server.accept().await;
+        timeout!(handle.wait_until_open()).expect("Failed to open connection");
+        let mut listener = handle.on_broadcast::<api::Tick>();
+
+        let request = tokio::spawn({
+            let handle = handle.clone();
+
+            async move {
+                // NB: More than the buffers of both ends of a socket hold.
+                let message = "x".repeat(32 * 1024 * 1024);
+                let request = api::HelloRequest { message: &message };
+                handle.request().body(request).send().await.map(|_| ())
+            }
+        });
+
+        // Give the request time to fill up the buffers.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        peer.broadcast(api::Tick::ID).await;
+
+        timeout!(listener.recv_raw())
+            .expect("Listener is closed")
+            .expect("Broadcast failed");
+
+        assert!(!request.is_finished());
+
+        handle.close();
+        timeout!(task).expect("Client task panicked");
+
+        let error = timeout!(request)
+            .expect("Request task panicked")
+            .expect_err("The request was never answered");
+        assert!(error.is_connection_lost(), "{error}");
     }
 }
