@@ -93,7 +93,7 @@ where
     pub(crate) fn new(cfg: Config, input: &'de [u8], alloc: A) -> Self {
         Self {
             cfg,
-            parser: SliceParser::new(input),
+            parser: SliceParser::new(input.strip_prefix(parser::BOM).unwrap_or(input)),
             doc: DocState::new(alloc),
             _marker: PhantomData,
         }

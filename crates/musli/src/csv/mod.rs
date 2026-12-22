@@ -6,8 +6,9 @@
 //! inside of quoted fields are doubled up.
 //!
 //! The top-level value being encoded or decoded is a whole CSV document. A
-//! sequence such as a [`Vec`] is a sequence of records, while anything else
-//! such as a single struct is treated as a document with a single record.
+//! sequence such as a [`Vec`] or a tuple is a sequence of records, while
+//! anything else such as a single struct is treated as a document with a single
+//! record.
 //!
 //! The supported records are:
 //! * Structs with named fields, where each field is a column. If headers are
@@ -21,6 +22,11 @@
 //! containers such as maps, sequences or structs inside of a field raise an
 //! error.
 //!
+//! CSV does not say which type a field has, so decoding into types which need to
+//! know, such as [`Value`], is not supported.
+//!
+//! A UTF-8 byte order mark at the start of a document is skipped when reading.
+//!
 //! CSV with headers is upgrade stable for structs:
 //!
 //! * ✔ Can tolerate missing fields if they are annotated with
@@ -30,6 +36,7 @@
 //! [Müsli]: https://github.com/udoprog/musli
 //! [RFC 4180]: https://www.rfc-editor.org/rfc/rfc4180
 //! [`csv` crate]: https://docs.rs/csv
+//! [`Value`]: crate::value::Value
 //! [`Vec`]: rust_alloc::vec::Vec
 //!
 //! ```
@@ -101,6 +108,10 @@
 //!
 //! Like with the `csv` crate, an empty field is decoded as `None` for fields
 //! which are an [`Option`], so `Some(String::new())` reads back as `None`.
+//!
+//! Records can be an [`Option`] too, but if headers are enabled the first one
+//! can't be `None`. It has no fields to write a header row from, so encoding it
+//! is an error.
 //!
 //! <br>
 //!

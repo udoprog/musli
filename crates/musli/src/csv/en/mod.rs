@@ -32,6 +32,7 @@ use crate::hint::{MapHint, SequenceHint};
 use crate::{Context, Writer};
 
 use super::encoding::Config;
+use super::parser::BOM;
 
 /// The state of the encoding of a sequence of records.
 pub(crate) struct EncState {
@@ -64,13 +65,16 @@ pub(crate) enum Pass {
 }
 
 /// Test if the given field needs to be quoted.
+///
+/// This includes a field which starts with a byte order mark, since it would be
+/// skipped over when reading if it is at the start of the document.
 #[inline]
 fn needs_quotes(cfg: &Config, bytes: &[u8]) -> bool {
     let term = cfg.terminator.read_byte();
 
     bytes.iter().any(|&b| {
         b == cfg.delimiter || b == cfg.quote || matches!(b, b'\r' | b'\n') || Some(b) == term
-    })
+    }) || bytes.starts_with(BOM)
 }
 
 /// Write the content of a single field, quoting it if necessary.
@@ -712,11 +716,15 @@ where
 
     #[inline]
     fn encode_none(mut self) -> Result<(), Self::Error> {
-        if self.pass == Pass::Header {
-            return self.single()?.encode_none();
+        // The header row has to come first, but a missing record doesn't say
+        // which fields there are.
+        if self.pass == Pass::Header
+            || (self.cfg.has_headers && !self.state.borrow_mut().header_done)
+        {
+            return Err(self.cx.message(
+                "Cannot encode `None` as the first CSV record, since the header row is written from the fields of the first record",
+            ));
         }
-
-        self.begin()?;
 
         // A missing record is written as a single empty field, which is exempt
         // from the field count check since it has no fields.
