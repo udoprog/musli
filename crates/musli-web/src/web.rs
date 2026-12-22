@@ -1494,17 +1494,52 @@ impl<H> Shared<H>
 where
     H: WebImpl,
 {
+    /// Send the frame which `encode` writes.
+    ///
+    /// The buffer it is given is empty, and nothing is left in it for the next
+    /// frame if this one cannot be encoded or sent.
+    fn send_frame(
+        &self,
+        mode: Mode,
+        encode: impl FnOnce(&mut Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
+        // NB: The buffer is taken, so that nothing is borrowed while a body is
+        // encoded, which runs foreign code.
+        let mut out = self.output.take();
+        let result = self.try_send_frame(mode, &mut out, encode);
+
+        out.clear();
+        out.shrink_to(MAX_CAPACITY);
+        self.output.replace(out);
+        result
+    }
+
+    fn try_send_frame(
+        &self,
+        mode: Mode,
+        out: &mut Vec<u8>,
+        encode: impl FnOnce(&mut Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
+        const NOT_CONNECTED: ErrorKind = ErrorKind::NotConnected("Socket is not connected");
+
+        if self.socket.borrow().is_none() {
+            return Err(Error::new(NOT_CONNECTED));
+        }
+
+        encode(out)?;
+
+        let Some(ref socket) = *self.socket.borrow() else {
+            return Err(Error::new(NOT_CONNECTED));
+        };
+
+        socket.send(mode, out.as_slice())
+    }
+
     /// Send a client message.
     fn send_client_request<T>(&self, serial: u32, channel: ChannelId, body: &T) -> Result<()>
     where
         T: api::Request,
     {
-        let Some(ref socket) = *self.socket.borrow() else {
-            return Err(Error::new(ErrorKind::NotConnected(
-                "Socket is not connected",
-            )));
-        };
-
         let format = self.format.get();
         let mode = self.mode.get();
 
@@ -1517,35 +1552,25 @@ where
             app: 0,
         };
 
-        let out = &mut *self.output.borrow_mut();
+        self.send_frame(mode, |out| {
+            format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
+            format
+                .encode(&mut *out, body)
+                .map_err(Error::encoding_body)?;
 
-        format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
-        format
-            .encode(&mut *out, body)
-            .map_err(Error::encoding_body)?;
+            tracing::debug!(
+                header.serial,
+                ?header.id,
+                len = out.len(),
+                "Sending request"
+            );
 
-        tracing::debug!(
-            header.serial,
-            ?header.id,
-            len = out.len(),
-            "Sending request"
-        );
-
-        socket.send(mode, out.as_slice())?;
-
-        out.clear();
-        out.shrink_to(MAX_CAPACITY);
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Send a client message.
     fn send_connect(&self, serial: u32) -> Result<()> {
-        let Some(ref socket) = *self.socket.borrow() else {
-            return Err(Error::new(ErrorKind::NotConnected(
-                "Socket is not connected",
-            )));
-        };
-
         let mode = self.mode.get();
 
         let header = api::RequestHeader {
@@ -1558,22 +1583,18 @@ where
             app: 0,
         };
 
-        let out = &mut *self.output.borrow_mut();
+        self.send_frame(mode, |out| {
+            format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
 
-        format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
+            tracing::debug!(
+                header.serial,
+                ?header.id,
+                len = out.len(),
+                "Sending request"
+            );
 
-        tracing::debug!(
-            header.serial,
-            ?header.id,
-            len = out.len(),
-            "Sending request"
-        );
-
-        socket.send(mode, out.as_slice())?;
-
-        out.clear();
-        out.shrink_to(MAX_CAPACITY);
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Ask the server to use the requested format for the rest of the
@@ -1593,42 +1614,28 @@ where
         let serial = self.serial.get();
         self.serial.set(serial.wrapping_add(1));
 
-        {
-            let Some(ref socket) = *self.socket.borrow() else {
-                return Err(Error::new(ErrorKind::NotConnected(
-                    "Socket is not connected",
-                )));
-            };
+        let header = api::RequestHeader {
+            version: api::VERSION,
+            serial,
+            id: MessageId::NEGOTIATE.get(),
+            format: format.to_u8(),
+            channel: ChannelId::NONE,
+            app: self.app,
+        };
 
-            let header = api::RequestHeader {
-                version: api::VERSION,
-                serial,
-                id: MessageId::NEGOTIATE.get(),
-                format: format.to_u8(),
-                channel: ChannelId::NONE,
-                app: self.app,
-            };
-
-            let out = &mut *self.output.borrow_mut();
-
+        self.send_frame(mode, |out| {
             // NB: The frame this goes out in is what asks for the mode, so the
             // envelope and the metadata have to be spelled the same way.
             format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
 
             if let Some(metadata) = &metadata {
-                if let Err(error) = format::encode_metadata(mode, &mut *out, metadata) {
-                    out.clear();
-                    return Err(Error::encoding_metadata(error));
-                }
+                format::encode_metadata(mode, &mut *out, metadata)
+                    .map_err(Error::encoding_metadata)?;
             }
 
             tracing::debug!(?format, ?mode, "Requesting format");
-
-            socket.send(mode, out.as_slice())?;
-
-            out.clear();
-            out.shrink_to(MAX_CAPACITY);
-        }
+            Ok(())
+        })?;
 
         self.negotiating.set(true);
 
@@ -1659,12 +1666,6 @@ where
     }
 
     fn _send_disconnect(&self, channel: ChannelId) -> Result<()> {
-        let Some(ref socket) = *self.socket.borrow() else {
-            return Err(Error::new(ErrorKind::NotConnected(
-                "Socket is not connected",
-            )));
-        };
-
         let mode = self.mode.get();
 
         let header = api::RequestHeader {
@@ -1677,22 +1678,18 @@ where
             app: 0,
         };
 
-        let out = &mut *self.output.borrow_mut();
+        self.send_frame(mode, |out| {
+            format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
 
-        format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
+            tracing::debug!(
+                header.serial,
+                ?header.id,
+                len = out.len(),
+                "Sending request"
+            );
 
-        tracing::debug!(
-            header.serial,
-            ?header.id,
-            len = out.len(),
-            "Sending request"
-        );
-
-        socket.send(mode, out.as_slice())?;
-
-        out.clear();
-        out.shrink_to(MAX_CAPACITY);
-        Ok(())
+            Ok(())
+        })
     }
 
     pub(crate) fn next_buffer(self: &Rc<Self>, needed: usize) -> Box<BufData> {
