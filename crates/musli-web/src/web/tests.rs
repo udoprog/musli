@@ -1440,6 +1440,59 @@ fn undecodable_packet_is_decode() {
     assert!(error.is_empty_packet());
 }
 
+/// A response using a format the client does not know fails its request.
+#[test]
+fn unknown_format_fails_the_request() {
+    let (builder, errors) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    open_session(&service);
+
+    let (failures, request) = send_hello_failures(&service);
+
+    let header = api::ResponseHeader {
+        format: 200,
+        ..response_header(last_serial())
+    };
+
+    deliver(&service, Mode::Binary, &header, b"");
+
+    let error = single(&failures);
+    assert_kind(&error, "decode");
+    assert!(!request.is_pending());
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+}
+
+/// The listeners of a broadcast which cannot be read are not left behind to be
+/// called with the next one.
+#[test]
+fn unreadable_broadcast_calls_nobody() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    let (received, _listener) = on_ping(&service);
+
+    for error in [0, MessageId::ERROR_MESSAGE.get()] {
+        let header = api::ResponseHeader {
+            error,
+            format: 200,
+            ..broadcast_header(Ping::ID)
+        };
+
+        let mut buf = service.shared.next_buffer(0);
+        format::encode_envelope(Mode::Binary, &mut buf.data, &header).unwrap();
+        let error = service.shared.message(Mode::Binary, buf).unwrap_err();
+        assert_kind(&error, "decode");
+    }
+
+    deliver(
+        &service,
+        Mode::Binary,
+        &broadcast_header(Ping::ID),
+        b"readable",
+    );
+
+    assert_eq!(*received.borrow(), vec![b"readable".to_vec()]);
+}
+
 /// A frame using a format the client does not know is a decode error.
 #[test]
 fn unknown_format_is_decode() {

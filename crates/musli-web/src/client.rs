@@ -2328,17 +2328,15 @@ where
                 }));
             }
             Pending::Request { id, reply } => {
-                let format = Self::body_format(&header)?;
-
-                let packet = RawPacket {
+                let packet = Self::body_format(&header).map(|format| RawPacket {
                     id,
                     buf: bytes,
                     at: Cell::new(at),
                     format,
                     channel: header.channel,
-                };
+                });
 
-                _ = reply.send(Ok(packet));
+                _ = reply.send(packet);
             }
         }
 

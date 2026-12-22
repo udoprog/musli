@@ -1831,35 +1831,38 @@ where
                 return Ok(());
             }
 
-            if !self.defer_broadcasts(broadcast) {
-                return Ok(());
-            };
-
-            if let Some(id) = MessageId::new(header.error) {
-                let error = Self::server_error(id, &header, &buf, at, "Unsupported broadcast")?;
-
-                while let Some(callback) = self.next_broadcast() {
-                    if let Some(callback) = callback.upgrade() {
-                        callback.call(Err(Error::server(error.clone())));
-                    }
-                }
-
+            if !self.g.broadcasts.borrow().contains_key(&broadcast) {
                 return Ok(());
             }
 
-            let format = Self::body_format(&header)?;
-
-            let packet = RawPacket {
-                buf: Some(buf.clone()),
-                at: Cell::new(at),
-                id: broadcast,
-                format,
-                channel: header.channel,
+            // NB: Worked out before any listener is queued, since a listener
+            // which is left in the queue is called with the next broadcast.
+            let result = if let Some(id) = MessageId::new(header.error) {
+                Err(Self::server_error(
+                    id,
+                    &header,
+                    &buf,
+                    at,
+                    "Unsupported broadcast",
+                )?)
+            } else {
+                Ok(RawPacket {
+                    buf: Some(buf.clone()),
+                    at: Cell::new(at),
+                    id: broadcast,
+                    format: Self::body_format(&header)?,
+                    channel: header.channel,
+                })
             };
+
+            self.defer_broadcasts(broadcast);
 
             while let Some(callback) = self.next_broadcast() {
                 if let Some(callback) = callback.upgrade() {
-                    callback.call(Ok(packet.clone()));
+                    callback.call(match &result {
+                        Ok(packet) => Ok(packet.clone()),
+                        Err(error) => Err(Error::server(error.clone())),
+                    });
                 }
             }
         } else {
@@ -1939,7 +1942,13 @@ where
                             return Ok(());
                         };
 
-                        let format = Self::body_format(&header)?;
+                        let format = match Self::body_format(&header) {
+                            Ok(format) => format,
+                            Err(error) => {
+                                p.callback.error(error);
+                                return Ok(());
+                            }
+                        };
 
                         let packet = RawPacket {
                             id: p.id,
@@ -1963,7 +1972,8 @@ where
         Ok(())
     }
 
-    fn defer_broadcasts(self: &Rc<Self>, kind: MessageId) -> bool {
+    /// Queue every listener of the given broadcast.
+    fn defer_broadcasts(&self, kind: MessageId) {
         // Note: We need to defer this, since the outcome of calling
         // the broadcast callback might be that the broadcast
         // listener is modified, which could require mutable access
@@ -1973,14 +1983,12 @@ where
         let broadcasts = self.g.broadcasts.borrow();
 
         let Some(broadcasts) = broadcasts.get(&kind) else {
-            return false;
+            return;
         };
 
         for (_, callback) in broadcasts.iter() {
             defer.push_back(Rc::downgrade(callback));
         }
-
-        !defer.is_empty()
     }
 
     /// Take the next broadcast listener to call.
