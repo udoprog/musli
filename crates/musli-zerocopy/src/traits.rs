@@ -558,11 +558,21 @@ where
     }
 
     /// Convert a mutable reference to a `ZeroCopy` type into mutable bytes
-    /// requiring `!Self::PADDED`.
+    /// requiring `!Self::PADDED` and [`Self::ANY_BITS`].
     ///
     /// See the [type level documentation] for examples.
     ///
     /// [type level documentation]: Self
+    ///
+    /// Using this with a type which cannot inhabit every bit pattern is a
+    /// compile error, since any bytes can be written to it:
+    ///
+    /// ```compile_fail,E0080
+    /// use musli_zerocopy::ZeroCopy;
+    ///
+    /// let mut value = true;
+    /// value.to_bytes_mut().fill(0xff);
+    /// ```
     ///
     /// # Examples
     ///
@@ -598,7 +608,11 @@ where
         const {
             assert!(
                 !Self::PADDED,
-                "ZeroCopy::to_bytes_unpadded can only be used on unpadded types"
+                "ZeroCopy::to_bytes_mut can only be used on unpadded types"
+            );
+            assert!(
+                Self::ANY_BITS,
+                "ZeroCopy::to_bytes_mut can only be used on types which can inhabit any bit pattern"
             );
         }
 
@@ -606,7 +620,7 @@ where
     }
 
     /// Convert a mutable reference to a `ZeroCopy` type into mutable bytes
-    /// assuming it might be [`Self::PADDED`].
+    /// requiring [`Self::ANY_BITS`] and assuming it might be [`Self::PADDED`].
     ///
     /// This will call [`initialize_padding()`] to ensure that the returned bit
     /// pattern is initialized.
@@ -615,6 +629,16 @@ where
     ///
     /// [`initialize_padding()`]: Self::initialize_padding
     /// [type level documentation]: Self
+    ///
+    /// Using this with a type which cannot inhabit every bit pattern is a
+    /// compile error, since any bytes can be written to it:
+    ///
+    /// ```compile_fail,E0080
+    /// use musli_zerocopy::ZeroCopy;
+    ///
+    /// let mut value = 'a';
+    /// value.to_bytes_mut_padded().fill(0xff);
+    /// ```
     ///
     /// # Examples
     ///
@@ -648,8 +672,16 @@ where
     /// assert_eq!(&bytes[4..8], 42u32.to_ne_bytes());
     /// # Ok::<_, musli_zerocopy::Error>(())
     /// ```
+    #[track_caller]
     #[inline]
     fn to_bytes_mut_padded(&mut self) -> &mut [u8] {
+        const {
+            assert!(
+                Self::ANY_BITS,
+                "ZeroCopy::to_bytes_mut_padded can only be used on types which can inhabit any bit pattern"
+            );
+        }
+
         self.initialize_padding();
 
         unsafe { self.to_bytes_mut_unchecked() }
@@ -658,6 +690,12 @@ where
     /// Convert a `ZeroCopy` type into mutable bytes.
     ///
     /// See the [type level documentation] for examples.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that [`initialize_padding()`] has been called for
+    /// a padded type, and that the bytes are a valid bit pattern for `Self` when
+    /// it is next used.
     ///
     /// [`initialize_padding()`]: Self::initialize_padding
     /// [type level documentation]: Self

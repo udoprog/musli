@@ -14,7 +14,7 @@ use alloc::alloc;
 use crate::buf::{self, AllocError, Buf, DefaultAlignment, Padder, StoreBuf};
 use crate::endian::{ByteOrder, DefaultEndian};
 use crate::error::{Error, ErrorKind};
-use crate::mem::PackedMaybeUninit;
+use crate::mem::{PackedMaybeUninit, UninitMut};
 use crate::pointer::{DefaultSize, Ref, Size};
 use crate::traits::{UnsizedZeroCopy, ZeroCopy};
 
@@ -563,9 +563,8 @@ where
     /// from being written. It would only result in garbled data, but wouldn't
     /// be a safety concern.
     ///
-    /// > **Note:** this does not return [`std::mem::MaybeUninit`], instead we
-    /// > use an internal [`MaybeUninit`] which is similar but has different
-    /// > properties. See [its documentation][MaybeUninit] for more.
+    /// The returned [`UninitMut`] can only be used to write a value, which
+    /// ensures that the buffer stays initialized.
     ///
     /// # Errors
     ///
@@ -612,7 +611,7 @@ where
     pub fn load_uninit_mut<T, U, I>(
         &mut self,
         at: Ref<PackedMaybeUninit<T>, U, I>,
-    ) -> Result<&mut PackedMaybeUninit<T>, Error>
+    ) -> Result<UninitMut<'_, T>, Error>
     where
         T: ZeroCopy,
         U: ByteOrder,
@@ -620,16 +619,22 @@ where
     {
         let offset = at.offset();
 
-        if offset + size_of::<T>() > self.len {
+        if offset
+            .checked_add(size_of::<T>())
+            .is_none_or(|end| end > self.len)
+        {
             return Err(Error::new(ErrorKind::OutOfRangeBounds {
-                range: offset..offset + size_of::<T>(),
+                range: offset..offset.saturating_add(size_of::<T>()),
                 len: self.len,
             }));
         }
 
-        // SAFETY: `MaybeUninit<T>` has no representation requirements and is
-        // unaligned.
-        Ok(unsafe { &mut *(self.data.as_ptr().add(offset) as *mut PackedMaybeUninit<T>) })
+        // SAFETY: We've checked that the value is within the initialized region
+        // of the buffer above. `PackedMaybeUninit<T>` has no representation
+        // requirements and is unaligned.
+        Ok(UninitMut::new(unsafe {
+            &mut *(self.data.as_ptr().add(offset) as *mut PackedMaybeUninit<T>)
+        }))
     }
 
     /// Insert a value with the given size.

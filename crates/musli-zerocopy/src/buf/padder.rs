@@ -9,7 +9,10 @@ use crate::traits::{ZeroCopy, ZeroSized};
 ///
 /// This knows how to find and initialize padding regions in `repr(C)` types,
 /// and provides a builder-like API to doing so.
+// NB: `repr(C)` ensures that `Padder<T>` and `Padder<U>` have the same layout,
+// which `transparent` relies on.
 #[must_use = "For the writer to have an effect on `OwnedBuf` you must call `Padder::remaining` / `Padder::remaining_unsized`"]
+#[repr(C)]
 pub struct Padder<'a, T: ?Sized> {
     data: NonNull<MaybeUninit<u8>>,
     offset: usize,

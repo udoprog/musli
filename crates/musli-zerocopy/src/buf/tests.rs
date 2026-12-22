@@ -1,6 +1,6 @@
 #![allow(clippy::assertions_on_constants)]
 
-use core::array;
+use core::{array, mem};
 
 use anyhow::Result;
 
@@ -374,5 +374,94 @@ fn owned_buf_write_with_custom_parameters() -> Result<()> {
         .with_size::<usize>();
     buf.write_all(b"hello")?;
     assert_eq!(buf.as_slice(), b"hello");
+    Ok(())
+}
+
+#[test]
+fn to_bytes_mut_accepts_any_bytes() {
+    let mut value = 42u32;
+    value.to_bytes_mut().fill(0xff);
+    assert_eq!(value, u32::MAX);
+
+    let mut value = Inner {
+        first: 1,
+        second: 2,
+    };
+    value.to_bytes_mut_padded().fill(0xff);
+    assert_eq!(value.first, u8::MAX);
+    assert_eq!(value.second, u64::MAX);
+}
+
+/// Every byte of a buffer must be initialized, both before and after a value
+/// with padding is written to it.
+#[test]
+fn load_uninit_mut_leaves_buffer_initialized() -> Result<()> {
+    fn sum(bytes: &[u8]) -> u32 {
+        bytes.iter().map(|b| u32::from(*b)).sum()
+    }
+
+    let value = Inner {
+        first: 1,
+        second: 2,
+    };
+
+    let mut buf = OwnedBuf::new();
+    let at = buf.store_uninit::<Inner>()?;
+    buf.load_uninit_mut(at)?;
+    assert_eq!(sum(buf.as_slice()), 0);
+    let written = buf.load_uninit_mut(at)?.write(&value);
+    assert_eq!(sum(written), 3);
+    assert_eq!(sum(buf.as_slice()), 3);
+    assert_eq!(buf.load(at.assume_init())?, &value);
+
+    let mut bytes = [0xffu8; 32];
+
+    {
+        let mut buf = SliceMut::new(&mut bytes);
+        let at = buf.store_uninit::<Inner>()?;
+        buf.load_uninit_mut(at)?;
+        assert_eq!(sum(buf.as_slice()), 0);
+        buf.load_uninit_mut(at)?.write(&value);
+        assert_eq!(sum(buf.as_slice()), 3);
+    }
+
+    assert_eq!(sum(&bytes), 3 + 16 * 0xff);
+    Ok(())
+}
+
+/// Swapping what `load_uninit_mut` returns only swaps which location is written
+/// to, and never the contents of the buffers.
+#[test]
+fn load_uninit_mut_swap() -> Result<()> {
+    let mut a = OwnedBuf::new();
+    let mut b = OwnedBuf::new();
+
+    let a_at = a.store_uninit::<u32>()?;
+    let b_at = b.store_uninit::<u32>()?;
+
+    {
+        let mut a = a.load_uninit_mut(a_at)?;
+        let mut b = b.load_uninit_mut(b_at)?;
+        mem::swap(&mut a, &mut b);
+        a.write(&1);
+    }
+
+    assert_eq!(a.load(a_at.assume_init())?, &0);
+    assert_eq!(b.load(b_at.assume_init())?, &1);
+    Ok(())
+}
+
+#[test]
+fn owned_buf_load_uninit_mut_rejects_out_of_bounds() -> Result<()> {
+    let mut buf = OwnedBuf::new();
+    buf.store(&0u32)?;
+
+    let past_end = Ref::<PackedMaybeUninit<u64>>::new(0u32);
+    assert!(buf.load_uninit_mut(past_end).is_err());
+
+    // The largest offset a reference to the value can have.
+    let last = usize::MAX - mem::size_of::<u32>();
+    let last = Ref::<PackedMaybeUninit<u32>, Little, usize>::new(last);
+    assert!(buf.load_uninit_mut(last).is_err());
     Ok(())
 }
