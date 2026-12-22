@@ -1,7 +1,7 @@
-use core::convert::Infallible;
 use core::fmt;
 use core::future::Future;
 
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use tokio::sync::oneshot;
+use tokio::time::Duration;
 
 use crate::api::{self, ChannelId, Format, MessageId, Mode};
 use crate::format;
 
 use super::{
-    ClientImpl, Command, Error, ErrorKind, Message, Pending, RawPacket, Refused, Result, Service,
-    SocketImpl, State, connect, sealed_client, sealed_socket,
+    ClientImpl, Command, Error, ErrorKind, INITIAL_TIMEOUT, Message, Pending, RawPacket, Refused,
+    Result, Service, SocketImpl, State, connect, connect_with, sealed_client, sealed_socket,
 };
 
 #[derive(Debug)]
@@ -31,7 +32,11 @@ impl fmt::Display for MockError {
 impl core::error::Error for MockError {}
 
 /// A socket which accepts everything sent and never receives anything.
-struct MockSocket;
+#[derive(Default)]
+struct MockSocket {
+    /// The peer has closed the connection.
+    closed: bool,
+}
 
 impl sealed_socket::Sealed for MockSocket {}
 
@@ -39,6 +44,10 @@ impl SocketImpl for MockSocket {
     type Error = MockError;
 
     async fn recv(&mut self) -> Option<Result<Message, Self::Error>> {
+        if self.closed {
+            return None;
+        }
+
         core::future::pending().await
     }
 
@@ -57,6 +66,8 @@ impl SocketImpl for MockSocket {
     }
 }
 
+type MockConnector = Box<dyn FnMut() -> Result<MockSocket, MockError> + Send>;
+
 #[derive(Clone, Copy)]
 struct MockImpl;
 
@@ -65,7 +76,7 @@ impl sealed_client::Sealed for MockImpl {}
 impl ClientImpl for MockImpl {
     type Error = MockError;
     type Socket = MockSocket;
-    type Connector = Infallible;
+    type Connector = MockConnector;
     type Headers = ();
 
     fn header(_: &mut Self::Headers, _: &str, _: &str) -> Result<(), Self::Error> {
@@ -73,14 +84,14 @@ impl ClientImpl for MockImpl {
     }
 
     async fn connect(_: &str, _: &Self::Headers) -> Result<Self::Socket, Self::Error> {
-        Ok(MockSocket)
+        Ok(MockSocket::default())
     }
 
     async fn connect_with(
         connector: &mut Self::Connector,
         _: &Self::Headers,
     ) -> Result<Self::Socket, Self::Error> {
-        match *connector {}
+        connector()
     }
 }
 
@@ -111,7 +122,7 @@ fn request(
 #[tokio::test]
 async fn replaced_request_is_cancelled() {
     let mut service: Service<MockImpl> = connect::<MockImpl>("mock://").build();
-    service.socket = Some(MockSocket);
+    service.socket = Some(MockSocket::default());
 
     let (first, mut first_rx) = request(&service, 7);
     let (second, mut second_rx) = request(&service, 7);
@@ -187,7 +198,7 @@ fn accessors_are_exclusive() {
 /// A service with an established mock socket over which a negotiation has
 /// been sent, and a request pending.
 async fn negotiating(service: &mut Service<MockImpl>) -> oneshot::Receiver<Result<RawPacket>> {
-    service.established(MockSocket);
+    service.established(MockSocket::default());
     service.send_negotiate().await;
     assert!(service.negotiating);
 
@@ -318,7 +329,7 @@ async fn other_close_during_negotiation_is_dropped() {
 #[tokio::test]
 async fn application_close_before_negotiation_is_dropped() {
     let mut service = connect::<MockImpl>("mock://").build();
-    service.established(MockSocket);
+    service.established(MockSocket::default());
 
     service
         .close_received(Some((4000, String::from("early"))))
@@ -343,10 +354,10 @@ async fn metadata_is_built_per_negotiation() {
         })
         .build();
 
-    service.established(MockSocket);
+    service.established(MockSocket::default());
     service.send_negotiate().await;
     service.disconnect().await;
-    service.established(MockSocket);
+    service.established(MockSocket::default());
     service.send_negotiate().await;
 
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -386,7 +397,7 @@ async fn invalid_metadata_stops_the_service() {
 async fn negotiating_invalid(
     service: &mut Service<MockImpl>,
 ) -> oneshot::Receiver<Result<RawPacket>> {
-    service.established(MockSocket);
+    service.established(MockSocket::default());
 
     let (command, rx) = request(service, 100);
     service.command(command).await;
@@ -394,4 +405,47 @@ async fn negotiating_invalid(
     service.send_negotiate().await;
     assert!(!service.negotiating);
     rx
+}
+
+/// A server which accepts connections only to close them is backed off from
+/// like one which cannot be reached.
+#[tokio::test(start_paused = true)]
+async fn backs_off_from_a_server_which_closes() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+
+    let connector: MockConnector = Box::new({
+        let attempts = attempts.clone();
+
+        move || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Ok(MockSocket { closed: true })
+        }
+    });
+
+    let mut service = connect_with::<MockImpl>("mock://", connector).build();
+
+    tokio::time::timeout(Duration::from_secs(8), service.run())
+        .await
+        .expect_err("The service must keep trying");
+
+    // Straight away, and then after roughly 0.25, 0.75, 1.75, 3.75 and 7.75
+    // seconds.
+    assert_eq!(attempts.load(Ordering::SeqCst), 6);
+}
+
+/// The backoff starts over once a connection opens, and not before.
+#[tokio::test]
+async fn backoff_starts_over_once_open() {
+    let mut service = connect::<MockImpl>("mock://").build();
+
+    service.established(MockSocket::default());
+    service.disconnect().await;
+    let backoff = service.timeout;
+    assert!(backoff > INITIAL_TIMEOUT);
+
+    _ = negotiating(&mut service).await;
+    assert_eq!(service.timeout, backoff);
+
+    negotiated(&mut service);
+    assert_eq!(service.timeout, INITIAL_TIMEOUT);
 }
