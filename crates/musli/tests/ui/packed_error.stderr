@@ -68,3 +68,15 @@ error: In #[musli(Binary | Text, ..)] a #[musli(packed)] variant cannot be used 
    |
 57 | #[musli(tag = "type")]
    |         ^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(skip_encoding_if)] cannot be used in a #[musli(packed)] struct, since packed fields are identified by their position
+  --> tests/ui/packed_error.rs:66:13
+   |
+66 |     #[musli(skip_encoding_if = Option::is_none)]
+   |             ^^^^^^^^^^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(skip_encoding_if)] cannot be used in a #[musli(packed)] variant, since packed fields are identified by their position
+  --> tests/ui/packed_error.rs:76:26
+   |
+76 |         #[musli(default, skip_encoding_if = Option::is_none)]
+   |                          ^^^^^^^^^^^^^^^^

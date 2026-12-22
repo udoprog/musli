@@ -60,4 +60,22 @@ pub enum PackedVariant {
     Variant(u32),
 }
 
+#[derive(Encode, Decode)]
+#[musli(packed)]
+struct PackedSkipEncodingIf {
+    #[musli(skip_encoding_if = Option::is_none)]
+    a: Option<u32>,
+    b: u32,
+}
+
+#[derive(Encode, Decode)]
+enum PackedVariantSkipEncodingIf {
+    #[musli(packed)]
+    Variant {
+        a: u32,
+        #[musli(default, skip_encoding_if = Option::is_none)]
+        b: Option<u32>,
+    },
+}
+
 fn main() {}
