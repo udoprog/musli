@@ -64,12 +64,25 @@ where
     /// representation of the serialization format is identical to the memory
     /// layout of the type.
     ///
-    /// Note that setting this to `true` has safety implications, since it
-    /// implies that assuming the type is correctly aligned it can be validly
-    /// bitwise copied when encoded. Setting it to `false` is always safe.
+    /// # Safety
     ///
-    /// This being set to `true` also implies that the type is `Copy`, and must
-    /// not have a `Drop` implementation.
+    /// This is trusted by unsafe code even though setting it does not require
+    /// `unsafe`. Leaving it as the default `false` or deriving [`Decode`] is
+    /// always safe. If it's set to `true` without all of the following being
+    /// the case, decoding the type is undefined behavior:
+    ///
+    /// * Every bit pattern is a valid value, since the bytes come from the input
+    ///   and are not checked. This rules out types such as [`bool`], [`char`],
+    ///   references, most enums, and anything containing them.
+    /// * Any value can be made up from bytes without breaking an invariant which
+    ///   unsafe code relies on, such as a pointer being valid. The type should
+    ///   not implement [`Drop`].
+    ///
+    /// The type must also have the same bytes as what [`decode`] reads when
+    /// numbers have a fixed width and the native byte order, so it can't have
+    /// any padding, or it will decode into the wrong value.
+    ///
+    /// [`decode`]: Decode::decode
     const IS_BITWISE_DECODE: bool = false;
 
     /// Decode the current value.
