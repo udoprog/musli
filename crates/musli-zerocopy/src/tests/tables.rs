@@ -102,6 +102,7 @@ where
 {
     let tables = buf.load(Ref::<SwissTables<E>>::zero())?;
     let map = buf.bind(tables.map)?;
+    let set = buf.bind(tables.set)?;
 
     assert_eq!(tables.map.len(), SWISS_LEN as usize);
     assert_eq!(map.len(), SWISS_LEN as usize);
@@ -116,6 +117,7 @@ where
 
         let actual = tables.set.contains(buf, string.as_str())?;
         assert_eq!(actual, expected.is_some(), "{string}");
+        assert_eq!(set.contains(string.as_str())?, expected.is_some());
     }
 
     Ok(())
@@ -127,6 +129,7 @@ where
 {
     let tables = buf.load(Ref::<PhfTables<E>>::zero())?;
     let map = buf.bind(tables.map)?;
+    let set = buf.bind(tables.set)?;
 
     for n in 0..PHF_LEN * 2 {
         let expected = (n < PHF_LEN).then(|| value(n));
@@ -138,6 +141,7 @@ where
 
         let actual = tables.set.contains(buf, string.as_str())?;
         assert_eq!(actual, expected.is_some(), "{string}");
+        assert_eq!(set.contains(string.as_str())?, expected.is_some());
     }
 
     Ok(())
@@ -172,34 +176,6 @@ fn phf_archives() -> Result<(), Error> {
     read_phf::<Little>(&store_phf::<Little>()?)?;
     read_phf::<Big>(&store_phf::<Big>()?)?;
     Ok(())
-}
-
-#[test]
-fn bound_sets() -> Result<(), Error> {
-    fn check<E>() -> Result<(), Error>
-    where
-        E: ByteOrder,
-    {
-        let mut buf = OwnedBuf::new().with_byte_order::<E>();
-
-        let values = strings(&mut buf, PHF_LEN)?;
-        let swiss = swiss::store_set(&mut buf, values.iter().copied())?;
-        let phf = phf::store_set(&mut buf, values)?;
-
-        let swiss = buf.bind(swiss)?;
-        let phf = buf.bind(phf)?;
-
-        for n in 0..PHF_LEN * 2 {
-            let string = string(n);
-            assert_eq!(swiss.contains(string.as_str())?, n < PHF_LEN, "{string}");
-            assert_eq!(phf.contains(string.as_str())?, n < PHF_LEN, "{string}");
-        }
-
-        Ok(())
-    }
-
-    check::<Little>()?;
-    check::<Big>()
 }
 
 /// Integers are hashed as their little-endian bytes, and pointer-sized ones as
