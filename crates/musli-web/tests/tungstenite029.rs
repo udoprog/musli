@@ -2699,6 +2699,56 @@ async fn a_ping_is_answered_once() {
     server.shutdown().await;
 }
 
+/// A server which has as many handlers running as it may stops reading, and with
+/// it stops seeing pongs, which must not get the peer disconnected.
+#[tokio::test]
+async fn running_handlers_do_not_time_out_the_connection() {
+    async fn upgrade(ws: WebSocketUpgrade, State(handler): State<TestHandler>) -> Response {
+        ws.on_upgrade(move |socket| async move {
+            let Ok(mut server) = musli_web::axum08::server(socket, handler)
+                .max_in_flight(1)
+                .ping_interval(Duration::from_millis(100))
+                .close_timeout(Duration::from_millis(500))
+                .connect()
+                .await
+            else {
+                return;
+            };
+
+            _ = server.run().await;
+        })
+    }
+
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("Failed to bind");
+    let addr = listener.local_addr().expect("Missing local address");
+
+    let (events, _events) = mpsc::unbounded_channel();
+    let app = Router::new().route("/ws", any(upgrade).with_state(TestHandler { events }));
+
+    let task = tokio::spawn(async move {
+        _ = axum::serve(listener, app).await;
+    });
+
+    let url = format!("ws://{addr}/ws");
+    let client = TestClient::builder(&url, false, Format::DEFAULT, Mode::DEFAULT);
+    let handle = client.open().await.clone();
+
+    let request = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.call(api::HangRequest).await }
+    });
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(handle.state(), ClientState::Open);
+    assert!(!request.is_finished());
+
+    client.close().await;
+    _ = timeout!(request);
+    task.abort();
+}
+
 /// Once a mode is settled, a frame of the other type carries an envelope the
 /// connection has no way to read, so it is a protocol violation.
 #[tokio::test]
