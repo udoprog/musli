@@ -53,12 +53,23 @@ pub trait Encode<M> {
     /// representation of the serialization format is identical to the memory
     /// layout of the type.
     ///
-    /// Note that setting this to `true` has safety implications, since it
-    /// implies that assuming the type is correctly aligned it can be validly
-    /// bitwise copied when encoded. Setting it to `false` is always safe.
+    /// # Safety
     ///
-    /// This being set to `true` also implies that the type is `Copy`, and must
-    /// not have a `Drop` implementation.
+    /// This is trusted by unsafe code even though setting it does not require
+    /// `unsafe`. Leaving it as the default `false` or deriving [`Encode`] is
+    /// always safe. If it's set to `true` without all of the following being
+    /// the case, encoding the type is undefined behavior:
+    ///
+    /// * Every byte of [`Self::Encode`] is initialized for every value of it,
+    ///   so it has no padding between or after its fields.
+    /// * It has no interior mutability.
+    ///
+    /// Its bytes must also be the same as what [`encode`] writes when numbers
+    /// have a fixed width and the native byte order, or it will not decode into
+    /// the same value.
+    ///
+    /// [`Self::Encode`]: Encode::Encode
+    /// [`encode`]: Encode::encode
     const IS_BITWISE_ENCODE: bool = false;
 
     /// The underlying type being encoded.
