@@ -69,9 +69,7 @@ use alloc::string::String;
 use wasm_bindgen02::JsCast;
 use wasm_bindgen02::closure::Closure;
 use web_sys03::js_sys::{ArrayBuffer, Math, Uint8Array};
-use web_sys03::{
-    BinaryType, CloseEvent, ErrorEvent, MessageEvent, WebSocket, Window, XmlHttpRequest, window,
-};
+use web_sys03::{BinaryType, CloseEvent, MessageEvent, WebSocket, Window, XmlHttpRequest, window};
 
 use crate::api::Mode;
 use crate::web::{
@@ -133,7 +131,7 @@ pub mod prelude {
 pub struct Handles {
     close: Closure<dyn Fn(CloseEvent)>,
     message: Closure<dyn Fn(MessageEvent)>,
-    error: Closure<dyn Fn(ErrorEvent)>,
+    error: Closure<dyn Fn(web_sys03::Event)>,
 }
 
 /// WebSocket implementation for web-sys `0.3.x`.
@@ -216,10 +214,15 @@ impl WindowImpl for Window {
     #[inline]
     fn onbeforeunload(&self, callback: impl Fn() + 'static) -> Result<Self::OnBeforeUnload, Error> {
         let closure = Closure::new(callback);
-        window()
-            .unwrap()
-            .set_onbeforeunload(Some(closure.as_ref().unchecked_ref()));
-        Ok(Event { closure })
+
+        // NB: Added next to any other listener, since the page can have one of
+        // its own.
+        self.add_event_listener_with_callback(BEFORE_UNLOAD, closure.as_ref().unchecked_ref())?;
+
+        Ok(Event {
+            window: self.clone(),
+            closure,
+        })
     }
 
     #[inline]
@@ -232,7 +235,8 @@ impl WindowImpl for Window {
 
         let id = self.set_timeout_with_callback_and_timeout_and_arguments_0(
             closure.as_ref().unchecked_ref(),
-            millis as i32,
+            // NB: A browser takes a negative timeout to mean straight away.
+            i32::try_from(millis).unwrap_or(i32::MAX),
         )?;
 
         Ok(Timeout {
@@ -312,9 +316,21 @@ impl Drop for Timeout {
     }
 }
 
+const BEFORE_UNLOAD: &str = "beforeunload";
+
+/// A `beforeunload` listener, removed when dropped.
 pub struct Event {
-    #[allow(dead_code)]
+    window: Window,
     closure: Closure<dyn FnMut()>,
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        _ = self.window.remove_event_listener_with_callback(
+            BEFORE_UNLOAD,
+            self.closure.as_ref().unchecked_ref(),
+        );
+    }
 }
 
 impl crate::web::sealed_web::Sealed for Web03Impl {}
@@ -355,9 +371,11 @@ impl WebImpl for Web03Impl {
         let error = {
             let shared = shared.clone();
 
-            Closure::new(move |e: ErrorEvent| {
+            // NB: A socket fires a plain event, which says nothing about what
+            // went wrong.
+            Closure::new(move |_: web_sys03::Event| {
                 if let Some(shared) = shared.upgrade() {
-                    shared.web03_error(e);
+                    shared.web03_error();
                 }
             })
         };
@@ -424,8 +442,8 @@ impl Shared<Web03Impl> {
         }
     }
 
-    fn web03_error(self: &Rc<Self>, e: ErrorEvent) {
-        tracing::debug!(message = e.message(), "Error event");
+    fn web03_error(self: &Rc<Self>) {
+        tracing::debug!("Error event");
 
         if let Err(e) = self.close_and_reconnect() {
             self.on_error.call(e);

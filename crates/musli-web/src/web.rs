@@ -955,6 +955,11 @@ impl fmt::Debug for Connect {
 
 /// The default interval between probes, see [`Probe::interval`].
 const DEFAULT_PROBE_INTERVAL: u32 = 30_000;
+/// The shortest interval between probes, see [`Probe::interval`].
+const MIN_PROBE_INTERVAL: u32 = 1_000;
+/// The longest a browser can wait, since it treats the time as a signed 32-bit
+/// number of milliseconds.
+const MAX_TIMER: u32 = i32::MAX.unsigned_abs();
 
 /// An HTTP health check of the server, see [`ServiceBuilder::probe`].
 #[derive(Debug)]
@@ -993,12 +998,16 @@ impl Probe {
     ///
     /// Each wait is shortened or lengthened by up to a fifth of the interval
     /// at random, so that many pages loaded at once do not probe in lockstep.
-    /// Intervals longer than [`u32::MAX`] milliseconds are cut down to it.
+    /// Intervals shorter than a second are raised to it. No wait is longer than
+    /// [`i32::MAX`] milliseconds, just under 25 days, which is the most a
+    /// browser supports.
     ///
     /// Defaults to 30 seconds.
     #[inline]
     pub fn interval(mut self, interval: Duration) -> Self {
-        self.interval = u32::try_from(interval.as_millis()).unwrap_or(u32::MAX);
+        self.interval = u32::try_from(interval.as_millis())
+            .unwrap_or(MAX_TIMER)
+            .clamp(MIN_PROBE_INTERVAL, MAX_TIMER);
         self
     }
 }
@@ -1052,7 +1061,9 @@ where
     probe_request: RefCell<Option<<H::Window as WindowImpl>::Probe>>,
     handle: Handle<H>,
     pub(crate) on_error: Box<dyn Callback<Error>>,
-    window: H::Window,
+    /// The window, or `None` if there is none, in which case the service can
+    /// never be opened.
+    window: Option<H::Window>,
     handles: H::Handles,
     serial: Cell<u32>,
     defer_broadcasts: RefCell<VecDeque<Weak<dyn Callback<Result<RawPacket>>>>>,
@@ -1353,38 +1364,41 @@ where
     ///
     /// In order to close or open the service again, see [`Service::close`] and
     /// [`Service::open`].
+    ///
+    /// The service needs a window, which for instance a web worker does not
+    /// have. Without one it starts closed, and both this and every attempt to
+    /// open it is reported through [`ServiceBuilder::on_error`].
     pub fn build(self) -> Service<H> {
-        let window = match H::Window::new() {
-            Ok(window) => window,
-            Err(error) => {
-                panic!("{error}")
-            }
+        let (window, error) = match H::Window::new() {
+            Ok(window) => (Some(window), None),
+            Err(error) => (None, Some(error)),
         };
 
         let shared = Rc::<Shared<H>>::new_cyclic(move |shared| {
-            let window_onbeforeunload = if self.close_before_unload {
-                let shared = shared.clone();
+            let window_onbeforeunload =
+                if let (true, Some(window)) = (self.close_before_unload, &window) {
+                    let shared = shared.clone();
 
-                let result = window.onbeforeunload(move || {
-                    tracing::debug!("Trying to close WebSocket connection on page unload");
+                    let result = window.onbeforeunload(move || {
+                        tracing::debug!("Trying to close WebSocket connection on page unload");
 
-                    if let Some(shared) = shared.upgrade() {
-                        shared.close();
+                        if let Some(shared) = shared.upgrade() {
+                            shared.close();
+                        }
+                    });
+
+                    match result {
+                        Ok(onbeforeunload) => Some(onbeforeunload),
+                        Err(error) => {
+                            self.on_error.call(Error::message(format_args!(
+                                "Failed to set onbeforeunload: {error}"
+                            )));
+                            None
+                        }
                     }
-                });
-
-                match result {
-                    Ok(onbeforeunload) => Some(onbeforeunload),
-                    Err(error) => {
-                        self.on_error.call(Error::message(format_args!(
-                            "Failed to set onbeforeunload: {error}"
-                        )));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
 
             Shared {
                 connect: self.connect,
@@ -1428,7 +1442,12 @@ where
         });
 
         let service = Service { shared };
-        service.open();
+
+        match error {
+            Some(error) => service.shared.on_error.call(error),
+            None => service.open(),
+        }
+
         service
     }
 }
@@ -2015,7 +2034,7 @@ where
         // We need a weak reference back to shared state to handle the timeout.
         let shared = Rc::downgrade(self);
 
-        let timeout = self.window.set_timeout(timeout, move || {
+        let timeout = self.window()?.set_timeout(timeout, move || {
             if let Some(shared) = shared.upgrade() {
                 Self::try_once(&shared);
             }
@@ -2183,15 +2202,21 @@ where
         };
 
         let jitter = probe.interval / 5;
-        let delay = (probe.interval - jitter).saturating_add(H::random(jitter.saturating_mul(2)));
+        let delay = probe
+            .interval
+            .saturating_sub(jitter)
+            .saturating_add(H::random(jitter.saturating_mul(2)))
+            .min(MAX_TIMER);
         let shared = self.handle.shared.clone();
 
         tracing::debug!(delay, "Scheduling probe");
 
-        let result = self.window.set_timeout(delay, move || {
-            if let Some(shared) = shared.upgrade() {
-                shared.send_probe();
-            }
+        let result = self.window().and_then(|window| {
+            window.set_timeout(delay, move || {
+                if let Some(shared) = shared.upgrade() {
+                    shared.send_probe();
+                }
+            })
         });
 
         match result {
@@ -2236,10 +2261,12 @@ where
 
         tracing::debug!(url = probe.url, "Sending probe");
 
-        let result = self.window.probe(&probe.url, move |result| {
-            if let Some(shared) = shared.upgrade() {
-                shared.probe_done(serial, result);
-            }
+        let result = self.window().and_then(|window| {
+            window.probe(&probe.url, move |result| {
+                if let Some(shared) = shared.upgrade() {
+                    shared.probe_done(serial, result);
+                }
+            })
         });
 
         match result {
@@ -2285,6 +2312,12 @@ where
         }
 
         self.start_probe();
+    }
+
+    fn window(&self) -> Result<&H::Window> {
+        self.window
+            .as_ref()
+            .ok_or_else(|| Error::message("No window to connect from"))
     }
 
     #[inline]
@@ -2345,9 +2378,11 @@ where
     }
 
     fn try_connect(self: &Rc<Self>) -> Result<()> {
+        let window = self.window()?;
+
         let url = match &self.connect.kind {
             ConnectKind::Location { path } => {
-                let location = match WindowImpl::location(&self.window) {
+                let location = match WindowImpl::location(window) {
                     Ok(location) => location,
                     Err(e) => {
                         return Err(Error::message(format_args!("Could not get location: {e}")));
