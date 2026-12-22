@@ -1383,8 +1383,9 @@ where
     /// own.
     ///
     /// Unless disabled through [`ServiceBuilder::reconnect`], a connection
-    /// which is lost is re-established with an exponential backoff. Any
-    /// requests which were in flight at that point are failed.
+    /// which is lost is re-established with an exponential backoff, which
+    /// starts over once a connection opens. Any requests which were in flight
+    /// at that point are failed.
     ///
     /// This returns once [`Handle::close`] has been called, or the connection
     /// has been lost while reconnecting is disabled.
@@ -1616,7 +1617,15 @@ where
         self.socket = Some(socket);
         self.negotiating = false;
         self.next_attempt = None;
+    }
+
+    /// The format has been negotiated, so the connection can be used.
+    fn opened(&mut self) {
+        self.negotiating = false;
+        // NB: Only once the connection can be used, so that a server which
+        // accepts connections just to close them is backed off from.
         self.timeout = INITIAL_TIMEOUT;
+        self.emit_state(State::Open);
     }
 
     /// Try to establish a connection.
@@ -1935,8 +1944,7 @@ where
                     // NB: The frame this arrived in is the mode the server
                     // settled on, so there is nothing to guess at.
                     self.shared.set_mode(mode);
-                    self.negotiating = false;
-                    self.emit_state(State::Open);
+                    self.opened();
                 }
                 pending => {
                     pending.error(Error::server(error));
@@ -1955,8 +1963,7 @@ where
                 tracing::debug!(?accepted, ?mode, "Format negotiated");
                 self.shared.set_format(accepted);
                 self.shared.set_mode(mode);
-                self.negotiating = false;
-                self.emit_state(State::Open);
+                self.opened();
             }
             Pending::Channel { reply } => {
                 _ = reply.send(Ok((header.channel, self.shared.generation())));
