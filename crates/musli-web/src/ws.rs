@@ -2236,7 +2236,7 @@ where
     }
 
     /// Modify how long the connection stays open without the peer answering a
-    /// ping.
+    /// ping, and how long the client may take to negotiate.
     ///
     /// This is not counted while the server has stopped reading, see
     /// [`Connect::max_in_flight`] and [`Connect::max_outbound`], since it does
@@ -2275,9 +2275,10 @@ where
     /// # Errors
     ///
     /// Errors if the connection goes away before the format has been
-    /// negotiated, or if the client sends anything other than a negotiation as
-    /// its first message. Both tear the connection down, since a peer which
-    /// does not negotiate cannot be talked to safely.
+    /// negotiated, if that takes longer than [`Connect::close_timeout`], or if
+    /// the client sends anything other than a negotiation as its first message.
+    /// All of them tear the connection down, since a peer which does not
+    /// negotiate cannot be talked to safely.
     ///
     /// Errors with [`Error::is_refused`] if [`Handler::connect`] refused the
     /// connection, once the close frame saying so has been flushed.
@@ -2295,6 +2296,7 @@ where
             }),
             channels: OwnedChannels::new(self.channels, self.max_channels),
             closing: false,
+            close: None,
             pool: BufPool::new(self.max_capacity),
             outbound: VecDeque::new(),
             outbound_bytes: 0,
@@ -2313,7 +2315,6 @@ where
             socket_send: false,
             socket_flush: false,
             pong_pending: false,
-            socket_recv: true,
             set: JoinSet::new(),
             requests: HashMap::new(),
             hooks: VecDeque::new(),
@@ -2370,7 +2371,14 @@ where
     /// The channels the client holds, which are freed when the server is
     /// dropped.
     channels: OwnedChannels<C>,
+    /// Whether the connection is winding down.
+    ///
+    /// Nothing is read any more once it is. A stream which has ended reports
+    /// `Ready(None)` on every poll and registers no waker, so it would mask
+    /// every arm of [`Select`] behind it.
     closing: bool,
+    /// The close frame to send once everything ahead of it has been sent.
+    close: Option<S::Message>,
     pool: BufPool,
     outbound: VecDeque<Buf>,
     /// The number of bytes in `outbound` which are yet to be written.
@@ -2409,12 +2417,6 @@ where
     /// or a peer which sends pings and never reads would grow it for as long as
     /// the connection lasts.
     pong_pending: bool,
-    /// Whether the peer's stream might still produce a message.
-    ///
-    /// A stream which has ended reports `Ready(None)` on every poll and
-    /// registers no waker, so it has to stop being polled once it has ended or
-    /// it masks every arm of [`Select`] behind it.
-    socket_recv: bool,
     set: JoinSet<HandlerOutput<H>>,
     /// The header of the request each task in `set` handles, kept here so that
     /// a request can be answered even if its handler panics.
@@ -2426,7 +2428,8 @@ where
     hook: Option<(ChannelId, Hook)>,
     /// The task of `hook`.
     hook_set: JoinSet<()>,
-    /// Whether the socket can still be used.
+    /// Whether messages can still be sent, which they cannot once either side
+    /// has sent a close frame.
     connected: bool,
     /// The format used for messages the server originates on this connection,
     /// as agreed by the [negotiation protocol].
@@ -2512,17 +2515,13 @@ where
         let mut failure = None::<Error>;
 
         loop {
-            let drained = self.out.is_empty() && !self.socket_flush;
-
-            if failure.is_some() && drained {
+            if (negotiated || failure.is_some()) && !self.has_output() {
                 break;
             }
 
-            if negotiated && drained && self.outbound.is_empty() {
-                break;
+            if let Err(error) = self.handle_send() {
+                return Err(failure.unwrap_or(error));
             }
-
-            self.handle_send()?;
 
             let result = {
                 let inner = Select::<S::Socket, H> {
@@ -2530,11 +2529,8 @@ where
                     // NB: Only one negotiation is ever read, so the hook runs
                     // exactly once and anything the client sent after it is
                     // left for `run`.
-                    wants_socket_recv: self.socket_recv
-                        && !self.pong_pending
-                        && !negotiated
-                        && failure.is_none(),
-                    wants_socket_send: !self.socket_send,
+                    wants_socket_recv: !self.pong_pending && !negotiated && failure.is_none(),
+                    wants_socket_send: self.connected && !self.socket_send,
                     wants_socket_flush: self.socket_flush,
                     set: &mut self.set,
                     hook_set: &mut self.hook_set,
@@ -2545,7 +2541,12 @@ where
 
             match result {
                 Output::Close => {
-                    return Err(gone(failure));
+                    if negotiated || failure.is_some() {
+                        return Err(gone(failure));
+                    }
+
+                    self.close(CLOSE_NORMAL, "connection timed out");
+                    failure = Some(Error::new(ErrorKind::NotNegotiated));
                 }
                 Output::Ping => {
                     self.handle_ping()?;
@@ -2570,10 +2571,9 @@ where
                             self.flush_pong();
                             None
                         }
-                        Message::Pong(data) => {
-                            self.handle_pong(data)?;
-                            None
-                        }
+                        // NB: Does not push the close deadline back, which is
+                        // what limits how long negotiating may take.
+                        Message::Pong(..) => None,
                         Message::Close => {
                             return Err(gone(failure));
                         }
@@ -2584,14 +2584,24 @@ where
                             Ok(()) => negotiated = true,
                             Err(error) => failure = Some(error),
                         }
+
+                        // NB: What is left is to send the answer, no matter
+                        // how much of the timeout is left.
+                        self.reset_deadline();
                     }
                 }
                 Output::Send(result) => {
-                    result?;
+                    if let Err(error) = result {
+                        return Err(failure.unwrap_or_else(|| Error::from(error)));
+                    }
+
                     self.socket_send = true;
                 }
                 Output::Flushed(result) => {
-                    result?;
+                    if let Err(error) = result {
+                        return Err(failure.unwrap_or_else(|| Error::from(error)));
+                    }
+
                     self.socket_flush = false;
                     self.pong_pending = false;
                 }
@@ -2625,29 +2635,24 @@ where
             // which does not agree on it is refused before anything else about
             // the message is looked at.
             Err(error) if error.unsupported_version().is_some() => {
-                self.out.push_back(S::close(
-                    CLOSE_PROTOCOL_ERROR,
-                    "Unsupported protocol version",
-                ));
+                self.close(CLOSE_PROTOCOL_ERROR, "Unsupported protocol version");
                 return Err(Error::new(ErrorKind::UnsupportedVersion { error }));
             }
             Err(error) if error.is_unknown_header() => {
-                self.out
-                    .push_back(S::close(CLOSE_PROTOCOL_ERROR, "Unknown header"));
+                self.close(CLOSE_PROTOCOL_ERROR, "Unknown header");
                 return Err(Error::new(ErrorKind::UnknownHeader { error }));
             }
             Err(error) => {
-                self.out
-                    .push_back(S::close(CLOSE_PROTOCOL_ERROR, "Invalid request header"));
+                self.close(CLOSE_PROTOCOL_ERROR, "Invalid request header");
                 return Err(Error::new(ErrorKind::NegotiateHeader { error }));
             }
         };
 
         if MessageId::new(header.id) != Some(MessageId::NEGOTIATE) {
-            self.out.push_back(S::close(
+            self.close(
                 CLOSE_PROTOCOL_ERROR,
                 "Expected a negotiation as the first message",
-            ));
+            );
 
             return Err(Error::new(ErrorKind::ExpectedNegotiate { id: header.id }));
         }
@@ -2663,10 +2668,7 @@ where
                 "Incompatible client"
             );
 
-            self.out.push_back(S::close(
-                CLOSE_POLICY_VIOLATION,
-                "Incompatible application version",
-            ));
+            self.close(CLOSE_POLICY_VIOLATION, "Incompatible application version");
 
             return Err(Error::new(ErrorKind::Incompatible {
                 server: self.app,
@@ -2681,11 +2683,11 @@ where
         {
             Some(Ok(metadata)) => metadata,
             Some(Err(error)) => {
-                self.out
-                    .push_back(S::close(CLOSE_PROTOCOL_ERROR, "Invalid metadata"));
+                self.close(CLOSE_PROTOCOL_ERROR, "Invalid metadata");
                 return Err(Error::new(ErrorKind::InvalidMetadata { error }));
             }
             None => {
+                self.close(CLOSE_PROTOCOL_ERROR, "Invalid request header");
                 return Err(Error::new(ErrorKind::OutOfBounds {
                     offset: at,
                     len: bytes.len(),
@@ -2699,7 +2701,7 @@ where
                 reason = refuse.reason,
                 "Refused connection"
             );
-            self.out.push_back(S::close(refuse.code, &refuse.reason));
+            self.close(refuse.code, &refuse.reason);
 
             return Err(Error::new(ErrorKind::Refused {
                 code: refuse.code,
@@ -2805,12 +2807,7 @@ where
         // message to the sink. Breaking as soon as the queues are empty leaves
         // the close frame in the sink's buffer, never on the wire. Waiting is
         // bounded by the deadline `begin_closing` arms.
-        while !self.closing
-            || !self.out.is_empty()
-            || !self.outbound.is_empty()
-            || self.socket_flush
-            || self.has_hooks()
-        {
+        while !self.closing || self.has_output() || self.has_hooks() {
             match self.drive().await {
                 Ok(ControlFlow::Continue(())) => {}
                 Ok(ControlFlow::Break(())) => break,
@@ -2841,7 +2838,8 @@ where
         // keeps making progress towards reading again.
         let hold = self.pong_pending || self.is_saturated();
         self.hold_deadline(hold);
-        let wants_socket_recv = self.socket_recv && !hold;
+        // NB: Nothing the peer sends is acted on once the connection is closing.
+        let wants_socket_recv = !self.closing && !hold;
 
         let result = {
             let inner = Select::<S::Socket, H> {
@@ -2873,20 +2871,14 @@ where
                     return Ok(ControlFlow::Continue(()));
                 }
 
-                self.out
-                    .push_back(S::close(CLOSE_NORMAL, "connection timed out"));
-                self.begin_closing();
+                self.close(CLOSE_NORMAL, "connection timed out");
             }
             Output::Ping => {
                 self.handle_ping()?;
             }
             Output::Recv(message) => {
                 let Some(message) = message else {
-                    // NB: An ended stream is `Ready(None)` on every poll,
-                    // so it has to be fused here or it masks the send and
-                    // flush arms and nothing can ever drain.
-                    self.socket_recv = false;
-                    self.begin_closing();
+                    self.disconnect();
                     return Ok(ControlFlow::Continue(()));
                 };
 
@@ -2898,20 +2890,12 @@ where
                         if self.mode.is_text() {
                             self.handle_message(bytes)?;
                         } else {
-                            self.out.push_back(S::close(
-                                CLOSE_PROTOCOL_ERROR,
-                                "Unexpected text message",
-                            ));
-                            self.begin_closing();
+                            self.close(CLOSE_PROTOCOL_ERROR, "Unexpected text message");
                         }
                     }
                     Message::Binary(bytes) => {
                         if self.mode.is_text() {
-                            self.out.push_back(S::close(
-                                CLOSE_PROTOCOL_ERROR,
-                                "Unexpected binary message",
-                            ));
-                            self.begin_closing();
+                            self.close(CLOSE_PROTOCOL_ERROR, "Unexpected binary message");
                         } else {
                             self.handle_message(bytes)?;
                         }
@@ -2923,7 +2907,11 @@ where
                         self.handle_pong(data)?;
                     }
                     Message::Close => {
-                        self.begin_closing();
+                        // NB: Nothing can be sent to a peer which has closed
+                        // the connection, except for the answer to the close.
+                        // The socket has queued that by itself.
+                        self.disconnect();
+                        self.socket_flush = true;
                     }
                 }
             }
@@ -2937,7 +2925,13 @@ where
             }
             Output::Flushed(result) => {
                 if let Err(err) = result {
-                    return Err(Error::from(err));
+                    if self.connected {
+                        return Err(Error::from(err));
+                    }
+
+                    // NB: All that was left is a close frame, and the peer did
+                    // not wait for it.
+                    tracing::debug!(?err, "Failed to flush close frame");
                 };
 
                 self.socket_flush = false;
@@ -3022,7 +3016,7 @@ where
     /// Stop using the socket and drop everything which is queued for it.
     fn disconnect(&mut self) {
         self.connected = false;
-        self.socket_recv = false;
+        self.close = None;
         self.socket_flush = false;
         self.pong_pending = false;
         self.out.clear();
@@ -3112,9 +3106,9 @@ where
     fn hello(&mut self) -> Result<(), Error> {
         tracing::debug!("Hello");
 
-        let mut buf = self.pool.get();
+        let app = self.app;
 
-        let result = (|| {
+        let buf = self.pool.with(|buf| {
             let mut writer = buf.writer();
 
             writer
@@ -3133,21 +3127,16 @@ where
                         // NB: Stated here, ahead of negotiation, so that a
                         // client from another build can tell before it has
                         // agreed to anything.
-                        app: self.app,
+                        app,
                     },
                 )
                 .map_err(Error::encode_broadcast_header)?;
 
             writer.flush();
             Ok::<_, Error>(())
-        })();
+        })?;
 
-        if result.is_err() {
-            self.pool.put(buf);
-        } else {
-            self.push_outbound(buf);
-        }
-
+        self.push_outbound(buf);
         Ok(())
     }
 
@@ -3221,29 +3210,21 @@ where
             // held so the close frame explaining it still reaches the peer.
             Err(error) if error.unsupported_version().is_some() => {
                 tracing::debug!(?error, "Unsupported protocol version");
-                self.out.push_back(S::close(
-                    CLOSE_PROTOCOL_ERROR,
-                    "Unsupported protocol version",
-                ));
-                self.begin_closing();
+                self.close(CLOSE_PROTOCOL_ERROR, "Unsupported protocol version");
                 self.failure
                     .get_or_insert_with(|| Error::new(ErrorKind::UnsupportedVersion { error }));
                 return Ok(());
             }
             Err(error) if error.is_unknown_header() => {
                 tracing::debug!(?error, "Unknown header");
-                self.out
-                    .push_back(S::close(CLOSE_PROTOCOL_ERROR, "Unknown header"));
-                self.begin_closing();
+                self.close(CLOSE_PROTOCOL_ERROR, "Unknown header");
                 self.failure
                     .get_or_insert_with(|| Error::new(ErrorKind::UnknownHeader { error }));
                 return Ok(());
             }
             Err(error) => {
                 tracing::debug!(?error, "Invalid request header");
-                self.out
-                    .push_back(S::close(CLOSE_PROTOCOL_ERROR, "Invalid request header"));
-                self.begin_closing();
+                self.close(CLOSE_PROTOCOL_ERROR, "Invalid request header");
                 return Ok(());
             }
         };
@@ -3470,7 +3451,7 @@ where
 
     /// Queue a buffer to be written to the peer.
     fn push_outbound(&mut self, buf: Buf) {
-        if !self.connected {
+        if self.closing {
             self.pool.put(buf);
             return;
         }
@@ -3491,7 +3472,27 @@ where
         in_flight >= self.max_in_flight || self.outbound_bytes >= self.max_outbound
     }
 
-    /// Begin winding the connection down.
+    /// Close the connection, telling the peer why once everything which is
+    /// already queued for it has been sent.
+    fn close(&mut self, code: u16, reason: &str) {
+        if self.closing {
+            return;
+        }
+
+        self.close = Some(S::close(code, reason));
+        self.begin_closing();
+    }
+
+    /// Test if there is anything left to send or flush.
+    fn has_output(&self) -> bool {
+        !self.out.is_empty()
+            || !self.outbound.is_empty()
+            || self.close.is_some()
+            || self.socket_flush
+    }
+
+    /// Begin winding the connection down, after which nothing more is read from
+    /// the peer or queued for it.
     ///
     /// This re-arms the close deadline so that draining whatever is left to
     /// send is bounded too. Re-arming is also what keeps [`Server::run`] from
@@ -3542,7 +3543,7 @@ where
             return false;
         }
 
-        self.stalled = self.socket_flush || !self.out.is_empty() || !self.outbound.is_empty();
+        self.stalled = self.has_output();
         self.reset_deadline();
         true
     }
@@ -3563,7 +3564,7 @@ where
 
         // NB: A ping which is still waiting to be sent serves just as well, and
         // queueing another would grow the queue while the peer is not reading.
-        if !self.connected || !self.out.is_empty() {
+        if self.closing || !self.out.is_empty() {
             return Ok(());
         }
 
@@ -3656,6 +3657,16 @@ where
             self.socket_flush = true;
             self.socket_send = false;
             break;
+        }
+
+        // NB: Still ready means that everything ahead of it has been sent. The
+        // socket refuses anything which is sent after it.
+        if self.socket_send {
+            if let Some(message) = self.close.take() {
+                self.connected = false;
+                self.socket_flush = true;
+                socket.as_mut().start_send(message)?;
+            }
         }
 
         Ok(())
@@ -4310,6 +4321,9 @@ mod tests {
         write_blocked: bool,
         /// Messages the peer has sent which are yet to be read.
         incoming: VecDeque<Message>,
+        /// Whether either side has sent a close frame, after which a real
+        /// socket refuses to send anything.
+        closed: bool,
     }
 
     impl socket_sealed::Sealed for TestSocket {}
@@ -4326,12 +4340,15 @@ mod tests {
             let this = unsafe { Pin::get_unchecked_mut(self) };
 
             if let Some(message) = this.incoming.pop_front() {
+                this.closed |= matches!(message, Message::Close);
                 return Poll::Ready(Some(Ok(message)));
             }
 
             if !this.ended {
                 return Poll::Pending;
             }
+
+            this.closed = true;
 
             this.polls_after_end += 1;
 
@@ -4355,8 +4372,11 @@ mod tests {
 
         fn start_send(self: Pin<&mut Self>, item: Self::Message) -> Result<(), Self::Error> {
             // SAFETY: Nothing in this socket is structurally pinned.
+            let this = unsafe { Pin::get_unchecked_mut(self) };
+            assert!(!this.closed, "Sent {item:?} after closing");
+            this.closed = matches!(item, TestMessage::Close(..));
             SENT.with(|sent| sent.borrow_mut().push(item.clone()));
-            unsafe { Pin::get_unchecked_mut(self).sent.push(item) };
+            this.sent.push(item);
             Ok(())
         }
 
@@ -4509,6 +4529,7 @@ mod tests {
             }),
             channels: OwnedChannels::new(Channels::new(), DEFAULT_MAX_CHANNELS),
             closing: false,
+            close: None,
             pool: BufPool::new(MAX_CAPACITY),
             outbound: VecDeque::new(),
             outbound_bytes: 0,
@@ -4527,7 +4548,6 @@ mod tests {
             socket_send: false,
             socket_flush: false,
             pong_pending: false,
-            socket_recv: true,
             set: JoinSet::new(),
             requests: HashMap::new(),
             hooks: VecDeque::new(),
@@ -4570,80 +4590,186 @@ mod tests {
         // The state left behind by a close frame which the socket has not been
         // able to take yet, with the wind-down deadline elapsed on top of it.
         server.closing = true;
-        server.out.push_back(TestMessage::Close(CLOSE_NORMAL));
+        server.close = Some(TestMessage::Close(CLOSE_NORMAL));
 
         server.run().await.unwrap();
 
         assert!(socket(&mut server).sent.is_empty());
-        assert_eq!(server.out.len(), 1);
+        assert!(server.close.is_some());
     }
 
-    /// A peer which disconnects with a response still queued must not pin the
-    /// connection task forever.
+    /// A peer which is gone ends the connection at once, no matter what is still
+    /// queued for it, since none of it can be sent.
     ///
-    /// A stream which has ended reports `Ready(None)` on every poll, which sits
-    /// ahead of the send and flush arms in [`Select`] and used to mask them, so
-    /// `outbound` could never drain and [`Server::run`] could never reach its
-    /// break.
-    ///
-    /// Nothing here may lean on the close deadline: a loop which never yields
-    /// is exactly the condition under which the runtime cannot deliver a timer,
-    /// so the deadline is left a full [`CLOSE_TIMEOUT`] out and this test would
-    /// hang rather than pass if the wind-down needed it.
+    /// A stream which has ended reports `Ready(None)` on every poll, so nothing
+    /// here may lean on the close deadline: a loop which keeps polling it never
+    /// yields, which is exactly the condition under which the runtime cannot
+    /// deliver a timer.
     #[tokio::test]
-    async fn ended_stream_drains_outbound() {
-        let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
+    async fn ended_stream_ends_the_connection() {
+        for write_blocked in [false, true] {
+            let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
 
-        // The state a connection is left in when the peer goes away after its
-        // request has been handled but before the response reached the socket.
-        server.closing = true;
-        server.socket_flush = true;
-        server.outbound.push_back(response(&server));
-        socket(&mut server).ended = true;
+            // NB: Something the sink is still holding on to.
+            server.socket_flush = true;
+            server.push_outbound(response(&server));
+            socket(&mut server).ended = true;
+            socket(&mut server).write_blocked = write_blocked;
+
+            tokio::time::timeout(Duration::from_secs(5), server.run())
+                .await
+                .expect("The connection should end")
+                .unwrap();
+
+            assert!(socket(&mut server).sent.is_empty());
+            assert!(!server.has_output());
+            assert_eq!(server.outbound_bytes, 0);
+        }
+    }
+
+    /// Nothing can be sent to a peer which has closed the connection, so what is
+    /// queued for it is dropped rather than failing the connection.
+    #[tokio::test]
+    async fn peer_closing_drops_queued_output() {
+        let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
+        server.push_outbound(response(&server));
+        server.push_outbound(response(&server));
+
+        push(&mut server, Message::Close);
+        push(&mut server, request(Mode::Binary, 1));
+
+        server.run().await.unwrap();
+        assert!(socket(&mut server).sent.is_empty());
+        assert!(!server.has_output());
+        assert!(close_reasons().is_empty());
+        assert_eq!(socket(&mut server).incoming.len(), 1);
+    }
+
+    /// A close frame is sent once, after what was queued ahead of it, and
+    /// nothing the peer sends is acted on after it.
+    #[tokio::test]
+    async fn a_violation_closes_once() {
+        let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
+        server.push_outbound(response(&server));
+
+        push(&mut server, request(Mode::Text, 1));
+        push(&mut server, request(Mode::Text, 2));
+        push(&mut server, request(Mode::Binary, 3));
 
         server.run().await.unwrap();
 
-        let sent = socket(&mut server).sent.as_slice();
-        assert!(matches!(sent, [TestMessage::Binary(..)]));
-        assert!(server.outbound.is_empty());
-        assert!(!server.socket_flush);
-        assert!(!server.socket_recv);
+        assert_eq!(
+            close_reasons(),
+            [(
+                CLOSE_PROTOCOL_ERROR,
+                String::from("Unexpected text message")
+            )]
+        );
+
+        let sent = &socket(&mut server).sent[..];
+        assert!(
+            matches!(
+                sent,
+                [
+                    TestMessage::Binary(..),
+                    TestMessage::Close(CLOSE_PROTOCOL_ERROR)
+                ]
+            ),
+            "{sent:?}"
+        );
+        assert!(server.set.is_empty());
+        assert_eq!(socket(&mut server).incoming.len(), 2);
     }
 
-    /// A peer which is gone while the write side still has backpressure must
-    /// wind down on the close deadline rather than spin.
-    ///
-    /// This is the case which separates fusing the stream from merely polling
-    /// the send and flush arms ahead of it. Reordering the arms would rescue
-    /// [`ended_stream_drains_outbound`], where the sink takes the write
-    /// immediately, but not this: with the write side `Pending` there is no arm
-    /// left to reach, so a stream which is still polled after it ended hands
-    /// back `Ready(None)` forever and [`Server::run`] never yields.
-    ///
-    /// Fused, [`Select`] returns `Pending`, the task parks, and the deadline
-    /// gets the chance to fire which the spin used to deny it. Leaning on it
-    /// here is the point, so the deadline is short.
+    /// Nothing which completes or is broadcast after the connection has begun
+    /// to close is queued.
     #[tokio::test]
+    async fn nothing_is_queued_while_closing() {
+        let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
+        server.close(CLOSE_NORMAL, "done");
+        server.close(CLOSE_NORMAL, "done again");
+        server.push_outbound(response(&server));
+        server.handle_ping().unwrap();
+
+        server.run().await.unwrap();
+        assert_eq!(socket(&mut server).sent, [TestMessage::Close(CLOSE_NORMAL)]);
+        assert_eq!(close_reasons().len(), 1);
+    }
+
+    /// A peer which never takes the close frame is given up on once the close
+    /// deadline elapses.
+    #[tokio::test(start_paused = true)]
     async fn blocked_write_winds_down_on_deadline() {
-        let mut server = server_with(Instant::now() + Duration::from_millis(50));
+        let mut server = server_with(Instant::now() + CLOSE_TIMEOUT);
+        socket(&mut server).write_blocked = true;
+        push(&mut server, request(Mode::Text, 1));
 
-        server.closing = true;
-        server.socket_flush = true;
-        server.outbound.push_back(response(&server));
-
-        {
-            let socket = socket(&mut server);
-            socket.ended = true;
-            socket.write_blocked = true;
-        }
-
+        let start = Instant::now();
         server.run().await.unwrap();
 
         // Nothing could be delivered, which is the honest outcome against a
         // socket which never took the write. Ending at all is what matters.
+        assert_eq!(start.elapsed(), CLOSE_TIMEOUT);
         assert!(socket(&mut server).sent.is_empty());
-        assert_eq!(server.outbound.len(), 1);
-        assert!(!server.socket_recv);
+        assert!(server.close.is_some());
+    }
+
+    /// A peer cannot hold on to a connection without negotiating, even if it
+    /// answers every ping.
+    #[tokio::test(start_paused = true)]
+    async fn negotiating_is_limited() {
+        let window = Duration::from_secs(5);
+        let mut server = server_with(Instant::now() + window);
+        server.close_timeout = window;
+        server.ping_interval = Duration::from_secs(1);
+        let start = Instant::now();
+
+        let error = loop {
+            let step = Duration::from_millis(500);
+
+            if let Ok(result) = tokio::time::timeout(step, server.negotiate()).await {
+                break result.unwrap_err();
+            }
+
+            assert!(start.elapsed() <= window, "Still negotiating");
+
+            for data in take_pings(&mut server) {
+                push(&mut server, Message::Pong(data));
+            }
+        };
+
+        assert_eq!(start.elapsed(), window);
+        assert!(matches!(error.kind, ErrorKind::NotNegotiated));
+        assert_eq!(
+            close_reasons(),
+            [(CLOSE_NORMAL, String::from("connection timed out"))]
+        );
+        assert_eq!(sent().last(), Some(&TestMessage::Close(CLOSE_NORMAL)));
+    }
+
+    /// The close timeout which limits negotiating starts over once negotiated.
+    #[tokio::test(start_paused = true)]
+    async fn negotiating_late_does_not_shorten_the_timeout() {
+        let window = Duration::from_secs(5);
+        let mut server = server_with(Instant::now() + window);
+        server.close_timeout = window;
+
+        let step = Duration::from_secs(4);
+        assert!(
+            tokio::time::timeout(step, server.negotiate())
+                .await
+                .is_err()
+        );
+
+        push(
+            &mut server,
+            negotiation(Mode::Binary, Format::DEFAULT.to_u8(), &[]),
+        );
+        server.negotiate().await.unwrap();
+
+        let start = Instant::now();
+        server.run().await.unwrap();
+        assert_eq!(start.elapsed(), window);
     }
 
     /// Negotiate a connection with the given timeouts against a peer which says

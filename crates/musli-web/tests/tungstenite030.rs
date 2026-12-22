@@ -556,6 +556,12 @@ impl TestServer {
         timeout!(self.errors.recv()).expect("Server is gone")
     }
 
+    /// Assert that no connection has torn itself down with an error.
+    async fn expect_no_error(&mut self) {
+        let result = tokio::time::timeout(Duration::from_millis(200), self.errors.recv()).await;
+        assert!(result.is_err(), "Unexpected error: {result:?}");
+    }
+
     /// Shut the server down, releasing the port it is bound to.
     async fn shutdown(self) {
         _ = self.shutdown.send(true);
@@ -1965,6 +1971,8 @@ mod raw {
     use tokio::net::TcpStream;
 
     use crate::TIMEOUT;
+    use tokio_tungstenite030::tungstenite::protocol::CloseFrame;
+    use tokio_tungstenite030::tungstenite::protocol::frame::coding::CloseCode;
     use tokio_tungstenite030::tungstenite::{Message as WsMessage, Utf8Bytes};
     use tokio_tungstenite030::{MaybeTlsStream, WebSocketStream, connect_async};
 
@@ -2233,6 +2241,23 @@ mod raw {
                     WsMessage::Pong(data) => pongs.push(data),
                     WsMessage::Ping(..) => continue,
                     message => panic!("Unexpected message: {message:?}"),
+                }
+            }
+        }
+
+        /// Close the connection and return the code the server answers with.
+        pub(crate) async fn close(mut self) -> Option<u16> {
+            let frame = CloseFrame {
+                code: CloseCode::Normal,
+                reason: Utf8Bytes::from_static("done"),
+            };
+
+            self.send_message(WsMessage::Close(Some(frame))).await;
+
+            loop {
+                match timeout!(self.next())? {
+                    WsMessage::Close(frame) => return frame.map(|f| u16::from(f.code)),
+                    _ => continue,
                 }
             }
         }
@@ -2816,6 +2841,29 @@ async fn a_request_over_a_channel_which_is_not_open_is_refused() {
 
     drop(channel);
     client.close().await;
+    server.shutdown().await;
+}
+
+/// A client which closes the connection while broadcasts are on their way to it
+/// is nothing out of the ordinary, and has its close frame answered.
+#[tokio::test]
+async fn closing_during_broadcasts_is_not_an_error() {
+    let mut server = TestServer::new().await;
+
+    for _ in 0..20 {
+        let mut raw = raw::RawClient::connect(&server.url()).await;
+        _ = raw.frame().await;
+        raw.negotiate(1, Format::Wire).await;
+        _ = raw.frame().await;
+
+        for tick in 0..32 {
+            server.tick(tick);
+        }
+
+        assert_eq!(raw.close().await, Some(1000));
+    }
+
+    server.expect_no_error().await;
     server.shutdown().await;
 }
 

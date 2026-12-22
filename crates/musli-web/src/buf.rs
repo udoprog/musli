@@ -255,6 +255,9 @@ impl Buf {
     }
 }
 
+/// The number of buffers a [`BufPool`] holds on to.
+const MAX_POOLED: usize = 16;
+
 pub(crate) struct BufPool {
     pool: RefCell<Vec<Buf>>,
     /// Buffers are shrunk back down to this when they are returned, so a single
@@ -297,9 +300,17 @@ impl BufPool {
 
     #[inline]
     pub(crate) fn put(&self, mut buf: Buf) {
+        let mut pool = self.pool.borrow_mut();
+
+        // NB: A burst of messages would otherwise hold on to its memory for the
+        // lifetime of the connection.
+        if pool.len() >= MAX_POOLED {
+            return;
+        }
+
         buf.clear();
         buf.shrink_to(self.max_capacity);
-        self.pool.borrow_mut().push(buf);
+        pool.push(buf);
     }
 }
 
@@ -309,7 +320,7 @@ mod tests {
 
     use musli::Encode;
 
-    use super::{Buf, BufPool};
+    use super::{Buf, BufPool, MAX_POOLED};
     use crate::api::Format;
 
     /// A pooled buffer which grew past the pool's capacity must give the
@@ -333,6 +344,17 @@ mod tests {
             "Expected the allocation to be released, got {}",
             buf.buffer.capacity()
         );
+    }
+
+    #[test]
+    fn test_pool_limits_kept_buffers() {
+        let pool = BufPool::new(16);
+
+        for _ in 0..MAX_POOLED * 2 {
+            pool.put(Buf::default());
+        }
+
+        assert_eq!(pool.pool.borrow().len(), MAX_POOLED);
     }
 
     #[test]
