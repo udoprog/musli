@@ -379,6 +379,11 @@ where
     /// This can be useful if you want a quick human-readable overview of
     /// errors. The line separator used will be platform dependent.
     ///
+    /// While the report is held, the context does not collect new errors. See
+    /// [`errors`] for details.
+    ///
+    /// [`errors`]: DefaultContext::errors
+    ///
     /// # Examples
     ///
     /// ```
@@ -400,6 +405,14 @@ where
     }
 
     /// Iterate over all reported errors.
+    ///
+    /// The iterator and each [`Error`] borrow what the context has collected.
+    /// The context can still be used while any of them is held, but errors
+    /// raised by that use are not collected and lack the path to where they
+    /// were raised. Drop them, or convert the errors to strings, before using
+    /// the context again.
+    ///
+    /// [`Error`]: super::Error
     ///
     /// # Examples
     ///

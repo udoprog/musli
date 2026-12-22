@@ -8,7 +8,7 @@ use core::slice;
 
 use crate::alloc::{Allocator, String, Vec};
 
-use super::{Access, Shared};
+use super::{Access, Exclusive, Shared};
 
 mod sealed {
     use crate::alloc::Allocator;
@@ -161,6 +161,11 @@ where
     mark: Cell<usize>,
     errors: UnsafeCell<Vec<(Range<usize>, String<A>), A>>,
     path: UnsafeCell<Vec<Step<A>, A>>,
+    // How many elements of `path` are part of the current path. The rest are
+    // left behind from when they could not be removed since they were borrowed.
+    depth: Cell<usize>,
+    // Whether `errors` is left behind from before the context was cleared.
+    stale: Cell<bool>,
     // How many elements of `path` we've gone over capacity.
     cap: Cell<usize>,
     include_type: bool,
@@ -181,6 +186,8 @@ where
             mark: Cell::new(0),
             errors: UnsafeCell::new(errors),
             path: UnsafeCell::new(path),
+            depth: Cell::new(0),
+            stale: Cell::new(false),
             cap: Cell::new(0),
             include_type: false,
             access: Access::new(),
@@ -204,12 +211,55 @@ where
     pub(super) fn errors(&self) -> Errors<'_, A> {
         let access = self.access.shared();
 
-        Errors {
-            path: unsafe { (*self.path.get()).as_slice() },
-            errors: unsafe { (*self.errors.get()).as_slice().iter() },
-            cap: self.cap.get(),
-            _access: access,
+        // SAFETY: We hold shared access for as long as the slices are borrowed.
+        let (path, mut errors) = unsafe { (self.current_path(), (*self.errors.get()).as_slice()) };
+
+        if self.stale.get() {
+            errors = &[];
         }
+
+        Errors {
+            path,
+            errors: errors.iter(),
+            cap: self.cap.get(),
+            access,
+        }
+    }
+
+    /// Get the current path.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold shared access for as long as the path is borrowed.
+    #[inline]
+    unsafe fn current_path(&self) -> &[Step<A>] {
+        // SAFETY: The caller holds shared access.
+        let path = unsafe { (*self.path.get()).as_slice() };
+        path.get(..self.depth.get()).unwrap_or(path)
+    }
+
+    /// Acquire exclusive access to the path and errors, and remove what was
+    /// left behind in them while they were borrowed.
+    ///
+    /// Returns `None` if they are still borrowed.
+    #[inline]
+    fn exclusive(&self) -> Option<Exclusive<'_>> {
+        let access = self.access.exclusive()?;
+
+        // SAFETY: We've checked that we have exclusive access just above.
+        unsafe {
+            let path = &mut *self.path.get();
+
+            while path.len() > self.depth.get() {
+                path.pop();
+            }
+
+            if self.stale.replace(false) {
+                (*self.errors.get()).clear();
+            }
+        }
+
+        Some(access)
     }
 
     /// Push a path.
@@ -220,18 +270,23 @@ where
         // Once a step has been capped, every step entered under it is capped
         // as well. Otherwise popping would remove them in the wrong order.
         if cap > 0 {
-            self.cap.set(cap + 1);
+            self.cap.set(cap.saturating_add(1));
             return;
         }
 
-        let _access = self.access.exclusive();
+        let Some(_access) = self.exclusive() else {
+            self.cap.set(1);
+            return;
+        };
 
         // SAFETY: We've checked that we have exclusive access just above.
         let path = unsafe { &mut (*self.path.get()) };
 
         if path.push(step).is_err() {
-            self.cap.set(self.cap.get() + 1);
+            self.cap.set(1);
         }
+
+        self.depth.set(path.len());
     }
 
     /// Pop the last path.
@@ -244,12 +299,8 @@ where
             return;
         }
 
-        let _access = self.access.exclusive();
-
-        // SAFETY: We've checked that we have exclusive access just above.
-        unsafe {
-            (*self.path.get()).pop();
-        }
+        self.depth.set(self.depth.get().saturating_sub(1));
+        drop(self.exclusive());
     }
 
     #[inline]
@@ -267,7 +318,9 @@ where
     /// Push an error into the collection.
     #[inline]
     fn push_error(&self, range: Range<usize>, error: String<A>) {
-        let _access = self.access.exclusive();
+        let Some(_access) = self.exclusive() else {
+            return;
+        };
 
         // SAFETY: We've checked that we have exclusive access just above.
         unsafe {
@@ -286,13 +339,9 @@ where
     fn clear(&self) {
         self.mark.set(0);
         self.cap.set(0);
-        let _access = self.access.exclusive();
-
-        // SAFETY: We have acquired exclusive access just above.
-        unsafe {
-            (*self.errors.get()).clear();
-            (*self.path.get()).clear();
-        }
+        self.depth.set(0);
+        self.stale.set(true);
+        drop(self.exclusive());
     }
 
     #[inline]
@@ -446,7 +495,7 @@ where
         Some(Location {
             // SAFETY: We hold shared access to the path while the location is
             // alive.
-            path: unsafe { (*self.path.get()).as_slice() },
+            path: unsafe { self.current_path() },
             cap: self.cap.get(),
             range: start..end,
             _access: access,
@@ -655,7 +704,7 @@ where
     path: &'a [Step<A>],
     cap: usize,
     errors: slice::Iter<'a, (Range<usize>, String<A>)>,
-    _access: Shared<'a>,
+    access: Shared<'a>,
 }
 
 impl<'a, A> Iterator for Errors<'a, A>
@@ -667,7 +716,14 @@ where
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let (range, error) = self.errors.next()?;
-        Some(Error::new(self.path, self.cap, range.clone(), error))
+
+        Some(Error {
+            path: self.path,
+            cap: self.cap,
+            range: range.clone(),
+            error,
+            _access: self.access.clone(),
+        })
     }
 }
 
@@ -681,12 +737,17 @@ where
             path: self.path,
             cap: self.cap,
             errors: self.errors.clone(),
-            _access: self._access.clone(),
+            access: self.access.clone(),
         }
     }
 }
 
 /// A collected error which has been context decorated.
+///
+/// While this is held, the context it comes from does not collect new errors.
+/// See [`DefaultContext::errors`].
+///
+/// [`DefaultContext::errors`]: super::DefaultContext::errors
 pub struct Error<'a, A>
 where
     A: Allocator,
@@ -695,21 +756,8 @@ where
     cap: usize,
     range: Range<usize>,
     error: &'a str,
-}
-
-impl<'a, A> Error<'a, A>
-where
-    A: Allocator,
-{
-    #[inline]
-    fn new(path: &'a [Step<A>], cap: usize, range: Range<usize>, error: &'a str) -> Self {
-        Self {
-            path,
-            cap,
-            range,
-            error,
-        }
-    }
+    // Keeps the context from modifying what is borrowed above.
+    _access: Shared<'a>,
 }
 
 impl<A> fmt::Display for Error<'_, A>
@@ -776,7 +824,7 @@ where
     _access: Shared<'a>,
 }
 
-impl<'a, A> Location<'a, A>
+impl<A> Location<'_, A>
 where
     A: Allocator,
 {
@@ -796,7 +844,7 @@ where
     ///
     /// [`DefaultContext::with_type`]: super::DefaultContext::with_type
     #[inline]
-    pub fn path(&self) -> impl fmt::Display + 'a {
+    pub fn path(&self) -> impl fmt::Display {
         FormatPath::new(self.path, self.cap)
     }
 
