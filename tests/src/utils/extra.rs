@@ -251,7 +251,7 @@ pub mod epserde {
         T: Serialize,
     {
         // SAFETY: wat?
-        unsafe { value.serialize(buf).map(|size| &buf[..size]) }
+        unsafe { value.serialize_unchecked(buf).map(|size| &buf[..size]) }
     }
 
     pub fn decode<T>(buf: &[u8]) -> Result<DeserType<'_, T>, epserde::deser::Error>
@@ -259,6 +259,6 @@ pub mod epserde {
         T: Deserialize,
     {
         // SAFETY: wat?
-        unsafe { T::deserialize_eps(buf) }
+        unsafe { T::deserialize_eps_unchecked(buf) }
     }
 }
