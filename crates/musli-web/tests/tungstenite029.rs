@@ -2159,19 +2159,8 @@ mod raw {
 
         /// Send a text frame verbatim.
         pub(crate) async fn send_text(&mut self, text: &str) {
-            let message = WsMessage::Text(Utf8Bytes::from(text));
-
-            poll_fn(|cx| Pin::new(&mut self.socket).poll_ready(cx))
-                .await
-                .expect("Socket is not ready");
-
-            Pin::new(&mut self.socket)
-                .start_send(message)
-                .expect("Failed to send");
-
-            poll_fn(|cx| Pin::new(&mut self.socket).poll_flush(cx))
-                .await
-                .expect("Failed to flush");
+            self.send_message(WsMessage::Text(Utf8Bytes::from(text)))
+                .await;
         }
 
         /// Receive the next text frame verbatim, ignoring keepalive traffic.
@@ -2188,8 +2177,17 @@ mod raw {
         }
 
         async fn send_raw(&mut self, data: Vec<u8>) {
-            let message = WsMessage::Binary(Bytes::from(data));
+            self.send_message(WsMessage::Binary(Bytes::from(data)))
+                .await;
+        }
 
+        /// Send a ping carrying `data`.
+        pub(crate) async fn ping(&mut self, data: &'static [u8]) {
+            self.send_message(WsMessage::Ping(Bytes::from_static(data)))
+                .await;
+        }
+
+        async fn send_message(&mut self, message: WsMessage) {
             poll_fn(|cx| Pin::new(&mut self.socket).poll_ready(cx))
                 .await
                 .expect("Socket is not ready");
@@ -2222,6 +2220,20 @@ mod raw {
 
                 let (header, at) = read_envelope(&bytes);
                 return Frame { header, bytes, at };
+            }
+        }
+
+        /// Receive every pong up until the next frame.
+        pub(crate) async fn pongs(&mut self) -> Vec<Bytes> {
+            let mut pongs = Vec::new();
+
+            loop {
+                match timeout!(self.next()).expect("Connection closed unexpectedly") {
+                    WsMessage::Binary(..) => return pongs,
+                    WsMessage::Pong(data) => pongs.push(data),
+                    WsMessage::Ping(..) => continue,
+                    message => panic!("Unexpected message: {message:?}"),
+                }
             }
         }
 
@@ -2652,6 +2664,37 @@ async fn text_frames_are_readable_by_hand() {
     );
 
     assert_eq!(body, r#"{"message":"tick","tick":7,"channel":0}"#);
+
+    server.shutdown().await;
+}
+
+/// A ping is answered with one pong, both before and after the format has been
+/// negotiated.
+#[tokio::test]
+async fn a_ping_is_answered_once() {
+    let server = TestServer::new().await;
+    let mut raw = raw::RawClient::connect(&server.url()).await;
+
+    let frame = raw.frame().await;
+    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+
+    raw.ping(b"a").await;
+    raw.ping(b"b").await;
+    raw.negotiate(1, Format::Wire).await;
+    assert_eq!(raw.pongs().await, ["a", "b"]);
+
+    raw.ping(b"c").await;
+    raw.ping(b"d").await;
+    raw.send(musli_web::api::RequestHeader {
+        version: musli_web::api::VERSION,
+        serial: 2,
+        id: MessageId::CONNECT.get(),
+        format: 0,
+        channel: ChannelId::NONE,
+        app: 0,
+    })
+    .await;
+    assert_eq!(raw.pongs().await, ["c", "d"]);
 
     server.shutdown().await;
 }
