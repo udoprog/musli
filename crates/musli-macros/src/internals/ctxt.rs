@@ -131,7 +131,8 @@ impl Ctxt {
         ident
     }
 
-    /// Build a type identifier with a span.
+    /// Build a type identifier with a span, prefixed so that it does not
+    /// conflict with the name of a type in scope.
     pub(crate) fn type_with_span<N>(&self, name: N, span: Span) -> syn::Ident
     where
         N: fmt::Display,
@@ -139,7 +140,7 @@ impl Ctxt {
         self.type_with_span_inner(name, span, false)
     }
 
-    /// Build a type identifier with a span.
+    /// Build a type identifier with a span, using the exact name.
     pub(crate) fn type_with_span_permanent<N>(&self, name: N, span: Span) -> syn::Ident
     where
         N: fmt::Display,
@@ -164,14 +165,14 @@ impl Ctxt {
             } else {
                 index = inner.types;
                 inner.types += 1;
-                _ = write!(inner.b1, "T{index}");
+                _ = write!(inner.b1, "__T{index}");
             }
         }
 
         #[cfg(feature = "verbose")]
         {
-            _ = permanent;
-            _ = write!(inner.b1, "{name}");
+            let prefix = if permanent { "" } else { "__" };
+            _ = write!(inner.b1, "{prefix}{name}");
         }
 
         let ident = syn::Ident::new(&inner.b1, span);
