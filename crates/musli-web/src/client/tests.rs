@@ -843,3 +843,31 @@ async fn channel_nobody_took_is_closed() {
 
     assert_eq!(channel, ChannelId::from_u16(7));
 }
+
+/// A response using a format the client does not know fails its request with
+/// that, rather than as if the service had gone away.
+#[tokio::test]
+async fn unknown_format_fails_the_request() {
+    let mut service = connect::<MockImpl>("mock://").build();
+    let mut rx = negotiating(&mut service).await;
+    negotiated(&mut service);
+
+    let mut buf = Vec::new();
+
+    let header = api::ResponseHeader {
+        version: api::VERSION,
+        serial: 100,
+        broadcast: 0,
+        error: 0,
+        format: 200,
+        channel: ChannelId::NONE,
+        app: 0,
+    };
+
+    format::encode_envelope(Mode::Binary, &mut buf, &header).unwrap();
+    assert!(service.message(Mode::Binary, Bytes::from(buf)).is_ok());
+
+    let error = rx.try_recv().unwrap().unwrap_err();
+    assert!(error.is_decode(), "{error}");
+    assert!(!error.is_connection_lost(), "{error}");
+}
