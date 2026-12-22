@@ -348,6 +348,7 @@ pub const VERSION: u32 = 3;
 /// * `self` determines whether the format is self-descriptive, so that the data
 ///   can be decoded without the model.
 ///
+/// [negotiation protocol]: crate::api#negotiating-the-format
 /// [`Packed`]: Format::Packed
 /// [`Storage`]: Format::Storage
 /// [`Wire`]: Format::Wire
@@ -649,10 +650,12 @@ impl FromStr for Format {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Mode {
-    /// Messages are binary frames whose envelope is encoded with
-    /// [`musli::packed`].
+    /// Messages are binary frames whose envelope is a block of tagged
+    /// headers, see the [binary envelope].
     ///
     /// This is the compact representation and the default.
+    ///
+    /// [binary envelope]: crate::api#the-binary-envelope
     Binary,
     /// Messages are text frames whose envelope is a block of
     /// `<key>: <value>` lines.
@@ -1160,7 +1163,7 @@ impl ChannelId {
     /// identifiers can be constructed.
     ///
     /// Using `0` is equivalent to [`ChannelId::NONE`]. When implementing a
-    /// custom [`ChannelAllocator`] the allocator must avoid constructor
+    /// custom [`ChannelAllocator`] the allocator must avoid constructing
     /// identifiers with this value since it is equivalent to no channel.
     ///
     /// [`ChannelAllocator`]: crate::ws::ChannelAllocator
@@ -1459,13 +1462,15 @@ impl MessageId {
     /// A clean disconnect of a channel.
     pub const DISCONNECT: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 3) };
 
-    /// The first message the server sends to indicat that a connection is open.
+    /// The first message the server sends to indicate that a connection is open.
     pub const SERVER_HELLO: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 4) };
 
     /// A request from the client to use a particular [`Format`] for the
     /// remainder of the connection.
     ///
     /// See the [negotiation protocol] for how this is used.
+    ///
+    /// [negotiation protocol]: crate::api#negotiating-the-format
     pub const NEGOTIATE: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 5) };
 
     /// The error id of a response whose body is an [`ErrorMessage`] followed by

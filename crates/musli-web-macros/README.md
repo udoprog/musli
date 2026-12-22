@@ -7,6 +7,6 @@
 
 This crate provides the macros used in [Müsli web].
 
-Please refer to <https://docs.rs/musli> for documentation.
+Please refer to <https://docs.rs/musli-web> for documentation.
 
 [Müsli web]: <https://docs.rs/musli-web>
