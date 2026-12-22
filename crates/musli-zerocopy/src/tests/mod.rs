@@ -4,4 +4,5 @@ mod invalid_ref;
 mod malformed_ref;
 mod phf;
 mod primitives;
+mod reference;
 mod swiss;
