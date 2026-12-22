@@ -3286,6 +3286,14 @@ where
                     break 'err true;
                 }
                 _ => {
+                    // NB: Handlers rely on the channel saying who made the
+                    // request, so a client cannot name one it does not hold,
+                    // such as one of another connection it saw in a broadcast.
+                    if header.channel != ChannelId::NONE && !self.channels.is_open(header.channel) {
+                        self.format_error_message("Channel is not open")?;
+                        break 'err true;
+                    }
+
                     let Some(format) = Format::from_u8(header.format) else {
                         self.format_error_message(format_args!(
                             "Unknown format id {}",
@@ -3825,7 +3833,9 @@ impl<'de> Incoming<'de> {
     /// The channel over which the incoming request was received.
     ///
     /// This is [`ChannelId::NONE`] unless the client sent the request over a
-    /// channel, such as one opened with [`Handle::channel`]. Pass it to
+    /// channel, such as one opened with [`Handle::channel`]. It is always a
+    /// channel which the client had open on this connection when the request
+    /// was received, any other is answered with an error. Pass it to
     /// [`Server::broadcast_from`] to credit a broadcast to the channel whose
     /// request caused it.
     ///
@@ -4163,6 +4173,10 @@ where
         if let Some(state) = self.held.get_mut(&id) {
             *state = ChannelState::Open;
         }
+    }
+
+    fn is_open(&self, id: ChannelId) -> bool {
+        matches!(self.held.get(&id), Some(ChannelState::Open))
     }
 
     /// Begin closing a channel, returning `false` if it is not open.
