@@ -60,27 +60,30 @@ where
         }
 
         let first = take(&mut self.first);
+        let mut token = self.parser.lex(self.cx);
 
-        loop {
-            let token = self.parser.lex(self.cx);
-
-            match token {
-                Token::String => {
-                    return Ok(true);
-                }
-                Token::Comma if !first => {
-                    self.parser.skip(self.cx, 1)?;
-                }
-                Token::CloseBrace => {
-                    return Ok(false);
-                }
-                token => {
-                    return Err(self.cx.message(format_args!(
-                        "Expected value, or closing brace `}}` but found {token:?}"
-                    )));
-                }
-            }
+        if matches!(token, Token::CloseBrace) {
+            return Ok(false);
         }
+
+        if !first {
+            if !matches!(token, Token::Comma) {
+                return Err(self.cx.message(format_args!(
+                    "Expected `,` or closing brace `}}`, but found {token}"
+                )));
+            }
+
+            self.parser.skip(self.cx, 1)?;
+            token = self.parser.lex(self.cx);
+        }
+
+        if !matches!(token, Token::String) {
+            return Err(self
+                .cx
+                .message(format_args!("Expected object key, but found {token}")));
+        }
+
+        Ok(true)
     }
 
     /// Parse end of object.

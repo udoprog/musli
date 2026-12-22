@@ -9,7 +9,7 @@ use crate::dec2flt::dec2flt;
 
 use super::error::{Error, ErrorKind, Expected};
 use super::swar;
-use super::syntax::Syntax;
+use super::syntax::{Json, Syntax};
 use super::traits::{Float, Signed, Unsigned};
 
 /// A number decoded without knowing which type it was wanted as.
@@ -124,8 +124,18 @@ where
         return Ok(head.value);
     }
 
-    let tail = tail::<T>(s, head.len)?;
-    combine(head, tail)
+    let end = s.at;
+    let tail = tail(s, head.len)?;
+
+    let digits = s.input.get(end.saturating_sub(head.len)..end);
+    let fraction = s.input.get(tail.at..tail.at.saturating_add(tail.len));
+
+    combine(
+        head,
+        tail,
+        digits.unwrap_or_default(),
+        fraction.unwrap_or_default(),
+    )
 }
 
 /// Parse a number into the closest float, which never fails on account of the
@@ -134,8 +144,8 @@ where
 /// The syntax decides which forms are picked off before the digits are handed
 /// to [`dec2flt`], which is where the correctly rounded conversion lives. That
 /// conversion is itself permissive and accepts a superset of every syntax here,
-/// including `Infinity`, `NaN`, a leading `+` and a leading point, so a syntax
-/// which does not have those relies on its format not routing them here.
+/// including `Infinity`, `NaN`, a leading `+` and a leading point. Where those
+/// have to be refused, use [`parse_float_strict`].
 #[inline]
 pub(crate) fn parse_float<S, F>(input: &[u8]) -> Result<(F, usize), Error>
 where
@@ -171,6 +181,25 @@ where
     }
 }
 
+/// Parse a number spelled as [`Json`] into the closest float, refusing the other
+/// spellings which [`parse_float`] tolerates.
+///
+/// The conversion only accepts more than [`Json`] does in how a number begins,
+/// so looking at its first two characters is enough to tell them apart.
+#[inline]
+pub(crate) fn parse_float_strict<F>(input: &[u8]) -> Result<(F, usize), Error>
+where
+    F: Float,
+{
+    let digits = input.strip_prefix(b"-").unwrap_or(input);
+
+    if !matches!(digits, [b'0'..=b'9', ..]) || matches!(digits, [b'0', b'0'..=b'9', ..]) {
+        return Err(explain::<Json>(input));
+    }
+
+    parse_float::<Json, F>(input)
+}
+
 /// Parse a number without being told which type it is wanted as.
 ///
 /// A number written with a fraction or an exponent is a float, even when it is
@@ -187,7 +216,7 @@ where
     let any = if head.more {
         // Read the fraction and the exponent so that a malformed number is
         // reported as such.
-        tail::<u128>(&mut s, head.len)?;
+        tail(&mut s, head.len)?;
         None
     } else if head.overflow {
         None
@@ -218,7 +247,7 @@ where
     let head = head::<S, u128, true>(&mut s)?;
 
     if head.more {
-        tail::<u128>(&mut s, head.len)?;
+        tail(&mut s, head.len)?;
     }
 
     Ok(s.at)
@@ -367,19 +396,15 @@ where
 }
 
 /// The fraction and the exponent which follow the digits of a number.
-struct Tail<T> {
-    /// The fraction.
-    m: Mantissa<T>,
-    /// Offset of the first digit of the fraction, for diagnostics.
+struct Tail {
+    /// Offset of the first digit of the fraction.
     at: usize,
-    /// How many digits the fraction has, including the trailing zeros.
+    /// How many digits the fraction has.
     len: usize,
     /// The explicit exponent.
     e: i32,
-    /// Set if the fraction does not fit. See [`Head::overflow`].
-    overflow: bool,
-    /// Set if the exponent is out of range, which is likewise only fatal for a
-    /// whole number.
+    /// Set if the exponent is out of range. This is not an error in itself,
+    /// since a float simply saturates and zero stays zero.
     exponent: bool,
 }
 
@@ -388,32 +413,23 @@ struct Tail<T> {
 /// This is deliberately not inlined into [`whole`], since a number written with
 /// a fraction or an exponent is the exception and keeping the machinery for it
 /// out of the way keeps the common path tight.
-fn tail<T>(s: &mut Scan<'_>, base_len: usize) -> Result<Tail<T>, Error>
-where
-    T: Unsigned,
-{
+fn tail(s: &mut Scan<'_>, base_len: usize) -> Result<Tail, Error> {
     let mut out = Tail {
-        m: Mantissa::ZERO,
         at: s.at,
         len: 0,
         e: 0,
-        overflow: false,
         exponent: false,
     };
 
     if s.eat(b'.') {
         out.at = s.at;
-        let (m, len, overflow) = fraction::<T>(s);
+        out.len = fraction(s);
 
         // A lone point is not a number, though one on either end of the digits
         // is tolerated.
-        if len == 0 && base_len == 0 {
+        if out.len == 0 && base_len == 0 {
             return Err(s.expected(Expected::Fraction));
         }
-
-        out.m = m;
-        out.len = len;
-        out.overflow = overflow;
     }
 
     if matches!(s.peek(), Some(b'e' | b'E')) {
@@ -428,87 +444,71 @@ where
 
 /// Combine the digits, the fraction and the exponent into the whole number they
 /// denote, which fails if that number is not whole or does not fit.
-fn combine<T>(head: Head<T>, tail: Tail<T>) -> Result<T, Error>
+///
+/// Only the number itself has to fit in `T`, not the digits it is written with.
+/// So the digits are read again without their trailing zeros, which are made up
+/// for in the power of ten they are scaled by.
+fn combine<T>(head: Head<T>, tail: Tail, digits: &[u8], fraction: &[u8]) -> Result<T, Error>
 where
     T: Unsigned,
 {
+    let fraction = trim_zeros(fraction);
+
+    if fraction.is_empty() && tail.e == 0 && !head.overflow {
+        return Ok(head.value);
+    }
+
+    let (digits, zeros) = if fraction.is_empty() {
+        let trimmed = trim_zeros(digits);
+        (trimmed, digits.len().saturating_sub(trimmed.len()))
+    } else {
+        (digits, 0)
+    };
+
+    if fraction.is_empty() && digits.is_empty() {
+        return Ok(T::ZERO);
+    }
+
     if tail.exponent {
         return Err(Error::new(0, ErrorKind::ExponentOverflow));
     }
 
-    if head.overflow || tail.overflow {
-        return Err(Error::new(0, ErrorKind::Overflow));
+    // Lengths are at most `isize::MAX`, so this is nowhere near overflowing.
+    let scale = i128::from(tail.e)
+        .saturating_add(zeros as i128)
+        .saturating_sub(fraction.len() as i128);
+
+    // The last digit is not a zero, so scaling it down leaves something behind
+    // the point.
+    if scale < 0 {
+        // Point at the fraction when there is one, and at the number as a whole
+        // when it is the exponent which makes it fractional.
+        let at = if tail.len > 0 { tail.at } else { 0 };
+        return Err(Error::new(at, ErrorKind::Fraction));
     }
 
-    let mut base = head.value;
-    let Tail { m, e, .. } = tail;
+    let value = digits
+        .iter()
+        .chain(fraction)
+        .try_fold(T::ZERO, |value, &b| {
+            value.checked_mul_add::<10>(digit::<10>(b)?)
+        })
+        .and_then(|value| value.checked_pow10(u32::try_from(scale).ok()?));
 
-    let overflow = || Error::new(0, ErrorKind::Overflow);
-    // Point at the fraction when there is one, and at the number as a whole when
-    // it is the exponent which makes it fractional.
-    let fraction = || Error::new(if tail.len > 0 { tail.at } else { 0 }, ErrorKind::Fraction);
-
-    if e == 0 {
-        if !m.value.is_zero() {
-            return Err(fraction());
-        }
-
-        return Ok(base);
-    }
-
-    if e > 0 {
-        // Scaling the fraction up by less than it is scaled down by would leave
-        // something behind the point.
-        let Some(exp) = e.checked_sub(m.exp).filter(|n| *n >= 0) else {
-            return Err(fraction());
-        };
-
-        if !base.is_zero() {
-            let Some(value) = base.checked_pow10(e as u32) else {
-                return Err(overflow());
-            };
-
-            base = value;
-        }
-
-        let value = m
-            .value
-            .checked_pow10(exp as u32)
-            .and_then(|m| base.checked_add(m));
-
-        match value {
-            Some(value) => Ok(value),
-            None => Err(overflow()),
-        }
-    } else if !m.value.is_zero() {
-        Err(fraction())
-    } else {
-        match base.checked_neg_pow10(e.unsigned_abs()) {
-            Some(value) => Ok(value),
-            None => Err(fraction()),
-        }
+    match value {
+        Some(value) => Ok(value),
+        None => Err(Error::new(0, ErrorKind::Overflow)),
     }
 }
 
-/// The digits after a point.
-#[derive(Clone, Copy)]
-struct Mantissa<T> {
-    /// The digits as an integer, with any trailing zeros dropped.
-    value: T,
-    /// The power of ten `value` has to be divided by, which is the number of
-    /// digits left once the trailing zeros were dropped.
-    exp: i32,
-}
+/// Drop the zeros at the end of a run of digits.
+#[inline]
+fn trim_zeros(mut digits: &[u8]) -> &[u8] {
+    while let Some(rest) = digits.strip_suffix(b"0") {
+        digits = rest;
+    }
 
-impl<T> Mantissa<T>
-where
-    T: Unsigned,
-{
-    /// The mantissa of a number written without a point.
-    const ZERO: Self = Self {
-        value: T::ZERO,
-        exp: 0,
-    };
+    digits
 }
 
 /// Consume the sign, if there is one, returning whether the number is negative.
@@ -530,53 +530,13 @@ where
     }
 }
 
-/// Decode the digits after the point, which are only significant up to the last
-/// one which is not a zero.
-///
-/// Dropping the trailing zeros is what lets `1.2300` decode as the integer `123`
-/// scaled down by `10^2` rather than by `10^4`, which keeps a number like
-/// `4000.0000` inside the range of the type it is being decoded into.
-///
-/// Along with the mantissa this returns how many digits the fraction has, and
-/// whether they fit.
-fn fraction<T>(s: &mut Scan<'_>) -> (Mantissa<T>, usize, bool)
-where
-    T: Unsigned,
-{
-    let start = s.at;
-    let mut at = start;
-    // The end of the last digit in the run which is not a zero.
-    let mut end = start;
-
-    while let Some(&b) = s.input.get(at) {
-        if !b.is_ascii_digit() {
-            break;
-        }
-
-        at += 1;
-
-        if b != b'0' {
-            end = at;
-        }
-    }
-
-    s.at = at;
-
-    // Only the significant prefix is accumulated, so a long run of zeros costs
-    // nothing beyond having been walked over.
-    let mut significant = Scan {
-        input: &s.input[..end],
-        at: start,
-    };
-
-    let out = digits::<T, 10, false>(&mut significant);
-
-    let m = Mantissa {
-        value: out.value,
-        exp: i32::try_from(out.len).unwrap_or(i32::MAX),
-    };
-
-    (m, at - start, out.overflow)
+/// Consume the digits after the point, returning how many there are.
+#[inline]
+fn fraction(s: &mut Scan<'_>) -> usize {
+    let rest = s.input.get(s.at..).unwrap_or_default();
+    let len = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    s.at = s.at.saturating_add(len);
+    len
 }
 
 /// Decode the exponent which follows an `e` or an `E`.
@@ -630,9 +590,8 @@ struct Digits<T> {
 ///
 /// With `WORDS` set the digits are read a word at a time where there are enough
 /// of them to fill one. That only pays for a run which is long enough to reach
-/// eight digits, so a run which is a fraction or an exponent, and is nearly
-/// always shorter than that, leaves it out and stays small enough to keep being
-/// inlined into its caller.
+/// eight digits, so an exponent, which is nearly always shorter than that,
+/// leaves it out and stays small enough to keep being inlined into its caller.
 #[inline]
 fn digits<T, const RADIX: u32, const WORDS: bool>(s: &mut Scan<'_>) -> Digits<T>
 where

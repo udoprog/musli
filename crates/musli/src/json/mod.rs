@@ -39,6 +39,30 @@
 //!
 //! <br>
 //!
+//! ## Conformance
+//!
+//! Documents have to follow [RFC 8259]. The one exception is that a number may
+//! end with a point, as in `1.`.
+//!
+//! JSON has no representation for NaN and the infinities, so encoding them is an
+//! error. Use an [`Option`] for floats which might be missing.
+//!
+//! ```
+//! use musli::json;
+//!
+//! assert_eq!(json::to_string(&[1.0, 2.5])?, "[1.0,2.5]");
+//! assert!(json::to_string(&[1.0, f64::NAN]).is_err());
+//! assert!(json::to_string(&f64::INFINITY).is_err());
+//! # Ok::<_, musli::json::Error>(())
+//! ```
+//!
+//! The keys of an object are always strings, so maps can be keyed by strings,
+//! integers, characters and unit enum variants.
+//!
+//! [RFC 8259]: https://datatracker.ietf.org/doc/html/rfc8259
+//!
+//! <br>
+//!
 //! ## Pretty printing
 //!
 //! Encoding signals the structure of the document it is writing to the

@@ -3,8 +3,8 @@ use rust_alloc::string::ToString;
 
 use super::parse::digit;
 use super::{
-    Any, Json, Json5, parse_any, parse_float, parse_signed, parse_signed_base, parse_unsigned,
-    parse_unsigned_base,
+    Any, Json, Json5, parse_any, parse_float, parse_float_strict, parse_signed, parse_signed_base,
+    parse_unsigned, parse_unsigned_base,
 };
 
 /// A number written with an exponent still denotes a whole number as long as
@@ -39,6 +39,44 @@ fn decode_exponent() {
     test!("0.321e3", 321);
     test!("4000e-3", 4);
     test!("40000e-3", 40);
+}
+
+/// Only the number itself has to fit, not the digits or the exponent it is
+/// written with. Zero is zero whichever exponent it has.
+#[test]
+fn decode_exponent_only_value_has_to_fit() {
+    for zero in [
+        "0e50",
+        "0.0e400",
+        "0e-50",
+        "0.000e-50",
+        "0e99999999999",
+        "0e-99999999999",
+    ] {
+        let expected = zero.len();
+        let bytes = zero.as_bytes();
+        assert_eq!(parse_unsigned::<Json, u8>(bytes).unwrap(), (0, expected));
+        assert_eq!(parse_unsigned::<Json, u128>(bytes).unwrap(), (0, expected));
+        assert_eq!(parse_signed::<Json, i32>(bytes).unwrap(), (0, expected));
+        let negative = format!("-{zero}");
+        assert_eq!(
+            parse_signed::<Json, i32>(negative.as_bytes()).unwrap(),
+            (0, negative.len())
+        );
+    }
+
+    assert_eq!(parse_unsigned::<Json, u8>(b"1000e-2").unwrap(), (10, 7));
+    assert_eq!(parse_unsigned::<Json, u8>(b"2550.0e-1").unwrap(), (255, 9));
+    assert_eq!(parse_signed::<Json, i8>(b"-12800e-2").unwrap(), (-128, 9));
+    assert_eq!(parse_unsigned::<Json, u8>(b"0.0255e4").unwrap(), (255, 8));
+    assert_eq!(parse_unsigned::<Json5, u8>(b".5e1").unwrap(), (5, 4));
+
+    assert!(parse_unsigned::<Json, u8>(b"2560e-1").is_err());
+    assert!(parse_unsigned::<Json, u8>(b"1001e-2").is_err());
+    assert!(parse_unsigned::<Json, u8>(b"1e3").is_err());
+    assert!(parse_unsigned::<Json, u8>(b"1e300").is_err());
+    assert!(parse_unsigned::<Json, u8>(b"1e-300").is_err());
+    assert!(parse_unsigned::<Json, u8>(b"0.01e1").is_err());
 }
 
 #[test]
@@ -212,12 +250,58 @@ fn decode_json5() {
     assert!(parse_unsigned::<Json, u32>(b"007").is_err());
     // Floats go through the decimal to float conversion, which accepts a
     // superset of every syntax here, so `Json` tolerates the JSON5 spellings
-    // too. Nothing routes them to it, since a JSON document is tokenized before
-    // a number is read out of it.
+    // too unless the strict variant is used.
     assert_eq!(
         parse_float::<Json, f64>(b"Infinity").unwrap(),
         (f64::INFINITY, 8)
     );
+}
+
+/// The strict variant accepts what the scanner does, which is what integers and
+/// numbers without a known type are held to.
+#[test]
+fn decode_float_strict() {
+    for (string, expected) in [
+        ("0", 0.0),
+        ("-0", -0.0),
+        ("1.", 1.0),
+        ("0.5", 0.5),
+        ("-0.5e1", -5.0),
+        ("10e-1", 1.0),
+        ("1e999", f64::INFINITY),
+    ] {
+        let (value, len) = parse_float_strict::<f64>(string.as_bytes()).unwrap();
+        assert_eq!(value.to_bits(), expected.to_bits(), "{string}");
+        assert_eq!(len, string.len(), "{string}");
+    }
+
+    for string in [
+        "",
+        "-",
+        "+",
+        "+1",
+        "007",
+        "-007",
+        "00",
+        "00.5",
+        ".5",
+        "-.5",
+        ".",
+        "-+1",
+        "--1",
+        "1e",
+        "1e+",
+        "Infinity",
+        "-Infinity",
+        "NaN",
+        "-NaN",
+        "inf",
+        "nan",
+    ] {
+        let bytes = string.as_bytes();
+        assert!(parse_float_strict::<f64>(bytes).is_err(), "{string}");
+        assert!(parse_any::<Json>(bytes).is_err(), "{string}");
+    }
 }
 
 /// A hexadecimal integer is bounded by what it is being decoded into, the same

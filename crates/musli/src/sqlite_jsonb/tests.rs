@@ -93,6 +93,10 @@ fn floats() {
     assert_eq!(from_slice::<f32>(b"\x559e999").unwrap(), f32::INFINITY);
     // The JSON5 spellings which SQLite accepts on input are understood too.
     assert_eq!(from_slice::<f64>(b"\x86Infinity").unwrap(), f64::INFINITY);
+
+    // The element type is not held against a spelling it should not contain.
+    assert_eq!(from_slice::<f64>(b"\x25.5").unwrap(), 0.5);
+    assert_eq!(from_slice::<f64>(b"\x35007").unwrap(), 7.0);
     assert_eq!(
         from_slice::<f32>(&to_vec(&1.5e10f32).unwrap()).unwrap(),
         1.5e10

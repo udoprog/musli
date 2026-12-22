@@ -7,12 +7,6 @@ use self::object_pair_decoder::JsonObjectPairDecoder;
 mod key_decoder;
 use self::key_decoder::JsonKeyDecoder;
 
-mod key_unsigned_visitor;
-use self::key_unsigned_visitor::KeyUnsignedVisitor;
-
-mod key_signed_visitor;
-use self::key_signed_visitor::KeySignedVisitor;
-
 mod sequence_decoder;
 use self::sequence_decoder::JsonSequenceDecoder;
 
@@ -75,8 +69,8 @@ where
     pub(crate) fn skip_any(mut self) -> Result<(), C::Error> {
         let cx = self.cx;
         let mut nesting = Nesting::new(cx.alloc());
-        // Whether we are at the first entry of the innermost container, where
-        // a leading comma is not permitted.
+        // Whether we are at the first entry of the innermost container, which is
+        // the only one not preceded by a comma.
         let mut first;
 
         'value: loop {
@@ -128,59 +122,51 @@ where
             while let Some(is_object) = nesting.last() {
                 let token = self.parser.lex(cx);
 
-                if is_object {
-                    match token {
-                        Token::String => {
-                            // Skip over the key and its opening quote.
-                            self.parser.skip(cx, 1)?;
-                            self.parser.skip_string_inner(cx)?;
-
-                            let actual = self.parser.lex(cx);
-
-                            if !matches!(actual, Token::Colon) {
-                                return Err(
-                                    cx.message(format_args!("Expected colon `:`, was {actual}"))
-                                );
-                            }
-
-                            self.parser.skip(cx, 1)?;
-                            continue 'value;
-                        }
-                        Token::Comma if !first => {
-                            self.parser.skip(cx, 1)?;
-                        }
-                        Token::CloseBrace => {
-                            self.parser.skip(cx, 1)?;
-                            nesting.pop();
-                            first = false;
-                        }
-                        token => {
-                            return Err(cx.message(format_args!(
-                                "Expected value, or closing brace `}}` but found {token:?}"
-                            )));
-                        }
-                    }
-                } else {
-                    if token.is_value() {
-                        continue 'value;
-                    }
-
-                    match token {
-                        Token::Comma if !first => {
-                            self.parser.skip(cx, 1)?;
-                        }
-                        Token::CloseBracket => {
-                            self.parser.skip(cx, 1)?;
-                            nesting.pop();
-                            first = false;
-                        }
-                        token => {
-                            return Err(cx.message(format_args!(
-                                "Expected value or closing bracket `]`, but found {token}"
-                            )));
-                        }
-                    }
+                if matches!(
+                    (is_object, token),
+                    (true, Token::CloseBrace) | (false, Token::CloseBracket)
+                ) {
+                    self.parser.skip(cx, 1)?;
+                    nesting.pop();
+                    first = false;
+                    continue;
                 }
+
+                if !first {
+                    if !matches!(token, Token::Comma) {
+                        let end = if is_object { '}' } else { ']' };
+
+                        return Err(cx.message(format_args!(
+                            "Expected `,` or closing `{end}`, but found {token}"
+                        )));
+                    }
+
+                    self.parser.skip(cx, 1)?;
+                }
+
+                if is_object {
+                    let token = self.parser.lex(cx);
+
+                    if !matches!(token, Token::String) {
+                        return Err(
+                            cx.message(format_args!("Expected object key, but found {token}"))
+                        );
+                    }
+
+                    // Skip over the key and its opening quote.
+                    self.parser.skip(cx, 1)?;
+                    self.parser.skip_string_inner(cx)?;
+
+                    let actual = self.parser.lex(cx);
+
+                    if !matches!(actual, Token::Colon) {
+                        return Err(cx.message(format_args!("Expected colon `:`, was {actual}")));
+                    }
+
+                    self.parser.skip(cx, 1)?;
+                }
+
+                continue 'value;
             }
 
             return Ok(());
@@ -259,8 +245,11 @@ where
     }
 
     #[inline]
-    fn decode_empty(self) -> Result<(), Self::Error> {
-        self.skip()
+    fn decode_empty(mut self) -> Result<(), Self::Error> {
+        match self.parser.lex(self.cx) {
+            Token::Null => self.parse_null(),
+            actual => Err(self.cx.message(format_args!("Expected null, was {actual}"))),
+        }
     }
 
     #[inline]

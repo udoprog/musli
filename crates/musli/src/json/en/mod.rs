@@ -40,6 +40,21 @@ impl<W, C, M> JsonEncoder<W, C, M> {
     }
 }
 
+macro_rules! encode_float {
+    ($slf:ident, $value:ident) => {{
+        if !$value.is_finite() {
+            return Err($slf.cx.message(format_args!(
+                "Cannot encode the float `{}` since JSON has no representation for it",
+                $value
+            )));
+        }
+
+        let mut buffer = ryu::Buffer::new();
+        $slf.writer
+            .write_bytes($slf.cx, buffer.format_finite($value).as_bytes())
+    }};
+}
+
 #[crate::trait_defaults(crate)]
 impl<W, C, M> Encoder for JsonEncoder<W, C, M>
 where
@@ -183,16 +198,12 @@ where
 
     #[inline]
     fn encode_f32(mut self, value: f32) -> Result<(), Self::Error> {
-        let mut buffer = ryu::Buffer::new();
-        self.writer
-            .write_bytes(self.cx, buffer.format(value).as_bytes())
+        encode_float!(self, value)
     }
 
     #[inline]
     fn encode_f64(mut self, value: f64) -> Result<(), Self::Error> {
-        let mut buffer = ryu::Buffer::new();
-        self.writer
-            .write_bytes(self.cx, buffer.format(value).as_bytes())
+        encode_float!(self, value)
     }
 
     #[inline]
@@ -397,27 +408,18 @@ where
     W: Writer,
     C: Context,
 {
-    let s = match escape {
-        BB => b"\\b",
-        TT => b"\\t",
-        NN => b"\\n",
-        FF => b"\\f",
-        RR => b"\\r",
-        QU => b"\\\"",
-        BS => b"\\\\",
-        UU => {
-            let bytes = &[
-                b'\\',
-                b'u',
-                b'0',
-                b'0',
-                HEX_DIGITS[(byte >> 4) as usize],
-                HEX_DIGITS[(byte & 0xF) as usize],
-            ];
-            return writer.write_bytes(cx, bytes);
-        }
-        _ => unreachable!(),
-    };
+    if escape != UU {
+        return writer.write_bytes(cx, &[b'\\', escape]);
+    }
 
-    writer.write_bytes(cx, s)
+    let bytes = &[
+        b'\\',
+        b'u',
+        b'0',
+        b'0',
+        HEX_DIGITS[(byte >> 4) as usize],
+        HEX_DIGITS[(byte & 0xF) as usize],
+    ];
+
+    writer.write_bytes(cx, bytes)
 }

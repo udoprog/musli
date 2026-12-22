@@ -122,6 +122,11 @@ where
     }
 
     #[inline]
+    fn encode_char(self, value: char) -> Result<(), Self::Error> {
+        self.encode_string(value.encode_utf8(&mut [0, 0, 0, 0]))
+    }
+
+    #[inline]
     fn encode_string(self, string: &str) -> Result<(), Self::Error> {
         super::encode_string(self.cx, self.writer, string.as_bytes())
     }
