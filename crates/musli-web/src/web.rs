@@ -1973,39 +1973,47 @@ where
         self.defer_broadcasts.borrow_mut().pop_front()
     }
 
+    /// Dispose of the socket and schedule a retry.
+    ///
+    /// This is called for every event which means that the socket is of no more
+    /// use. A failed attempt to connect causes both an `error` and a `close`
+    /// event, but only the first one finds the socket here, so that each
+    /// attempt is retried once.
     pub(crate) fn close_and_reconnect(self: &Rc<Self>) -> Result<(), Error> {
+        if self.socket.borrow().is_none() {
+            return Ok(());
+        }
+
         tracing::debug!("Closing and reconnecting");
 
-        // We need a weak reference back to shared state to handle the timeout.
-        let shared = Rc::downgrade(self);
-
-        if *self.state.borrow() == State::Closed {
+        let timeout = if *self.state.borrow() == State::Closed {
             let current_timeout = self.current_timeout.get();
 
             if current_timeout < MAX_TIMEOUT {
-                let fuzz = H::random(50);
-
-                self.current_timeout.set(
-                    current_timeout
-                        .saturating_mul(2)
-                        .saturating_add(fuzz)
-                        .min(MAX_TIMEOUT),
-                );
+                current_timeout
+                    .saturating_mul(2)
+                    .saturating_add(H::random(50))
+                    .min(MAX_TIMEOUT)
+            } else {
+                current_timeout
             }
         } else {
-            self.current_timeout.set(INITIAL_TIMEOUT);
-            self.close_once();
+            INITIAL_TIMEOUT
+        };
 
-            // NB: A state listener has opened the service again, or closed it
-            // for good, so there is nothing left to retry.
-            if self.connecting.get() || !self.should_be_open.get() {
-                return Ok(());
-            }
+        self.current_timeout.set(timeout);
+        self.close_once();
+
+        // NB: A callback has opened the service again, or closed it for good,
+        // so there is nothing left to retry.
+        if self.connecting.get() || !self.should_be_open.get() {
+            return Ok(());
         }
 
-        let timeout = self.current_timeout.get();
-
         tracing::debug!(?timeout, "Setting");
+
+        // We need a weak reference back to shared state to handle the timeout.
+        let shared = Rc::downgrade(self);
 
         let timeout = self.window.set_timeout(timeout, move || {
             if let Some(shared) = shared.upgrade() {
@@ -2014,7 +2022,6 @@ where
         })?;
 
         drop(self.reconnect_timeout.borrow_mut().replace(timeout));
-        self.connecting.set(false);
         Ok(())
     }
 
