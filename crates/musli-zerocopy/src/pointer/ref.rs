@@ -737,18 +737,30 @@ where
     E: ByteOrder,
     O: Size,
 {
-    /// The number of elements in the slice.
+    /// Get the metadata of the reference in native byte order.
+    ///
+    /// For slices and strings this is their length, for sized types it's empty.
     ///
     /// # Examples
     ///
     /// ```
-    /// use musli_zerocopy::pointer::Ref;
+    /// use musli_zerocopy::Ref;
+    /// use musli_zerocopy::endian::{Big, Little};
     ///
-    /// let slice = Ref::<str>::with_metadata(0u32, 10);
-    /// assert_eq!(slice.metadata(), 10);
+    /// let string = Ref::<str, Little>::with_metadata(0u32, 10);
+    /// assert_eq!(string.metadata(), 10);
+    ///
+    /// let string = Ref::<str, Big>::with_metadata(0u32, 10);
+    /// assert_eq!(string.metadata(), 10);
     /// ```
     #[inline]
     pub fn metadata(self) -> T::Stored<O> {
+        self.metadata.swap_bytes::<E>()
+    }
+
+    /// Get the metadata as it is stored, in the byte order `E`.
+    #[inline]
+    pub(crate) fn stored_metadata(self) -> T::Stored<O> {
         self.metadata
     }
 }

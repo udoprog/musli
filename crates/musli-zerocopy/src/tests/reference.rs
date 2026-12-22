@@ -90,6 +90,36 @@ fn iter_unvalidated() {
     assert_eq!(slice.iter().rev().count(), 10000);
 }
 
+fn metadata_in<E>() -> Result<(), Error>
+where
+    E: ByteOrder,
+{
+    let mut buf = OwnedBuf::new().with_byte_order::<E>();
+    let string = buf.store_unsized("hello")?;
+    let slice = buf.store_slice(&[1u32, 2, 3])?;
+    let () = buf.store(&1u32)?.metadata();
+
+    assert_eq!(string.metadata(), 5);
+    assert_eq!(slice.metadata(), 3);
+
+    buf.align_in_place()?;
+    assert_eq!(buf.load(string)?, "hello");
+    assert_eq!(buf.load(slice)?, &[1, 2, 3]);
+
+    // SAFETY: Only initialized integers are written.
+    let buf = unsafe { buf.as_mut_buf() };
+    buf.load_mut(slice)?[2] = 4;
+    assert_eq!(buf.load(slice)?, &[1, 2, 4]);
+    Ok(())
+}
+
+#[test]
+fn metadata() -> Result<(), Error> {
+    metadata_in::<Native>()?;
+    metadata_in::<Little>()?;
+    metadata_in::<Big>()
+}
+
 fn ordering_in<E>()
 where
     E: ByteOrder,

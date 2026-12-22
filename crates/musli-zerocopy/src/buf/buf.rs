@@ -764,7 +764,7 @@ impl Buf {
         E: ByteOrder,
     {
         let start = unsize.offset();
-        let metadata = unsize.metadata();
+        let metadata = unsize.stored_metadata();
         let (buf, remaining) = self.get_range_from(start, T::ALIGN)?;
 
         // SAFETY: Alignment and size is checked just above when getting the
@@ -787,7 +787,7 @@ impl Buf {
         E: ByteOrder,
     {
         let start = unsize.offset();
-        let metadata = unsize.metadata();
+        let metadata = unsize.stored_metadata();
 
         // SAFETY: Alignment and size is checked just above when getting the
         // buffer slice.
