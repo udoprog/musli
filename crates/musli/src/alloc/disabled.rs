@@ -1,4 +1,5 @@
 use core::marker::PhantomData;
+use core::mem::{forget, size_of};
 use core::ptr::NonNull;
 
 use super::{Alloc, AllocError, Allocator, FromAllocator, Vec};
@@ -25,7 +26,11 @@ impl<T> Alloc<T> for EmptyBuf<T> {
     }
 
     #[inline]
-    fn resize(&mut self, _: usize, _: usize) -> Result<(), AllocError> {
+    fn resize(&mut self, len: usize, additional: usize) -> Result<(), AllocError> {
+        if size_of::<T>() == 0 || (len == 0 && additional == 0) {
+            return Ok(());
+        }
+
         Err(AllocError)
     }
 
@@ -40,7 +45,8 @@ impl<T> Alloc<T> for EmptyBuf<T> {
 
 /// An allocator which cannot allocate anything.
 ///
-/// If any operation requires allocations this will error.
+/// Any operation which requires memory will error. Those which do not, such as
+/// boxing a zero-sized value, succeed.
 #[non_exhaustive]
 #[derive(Clone, Copy)]
 pub struct Disabled;
@@ -83,8 +89,14 @@ unsafe impl Allocator for Disabled {
     type Alloc<T> = EmptyBuf<T>;
 
     #[inline]
-    fn alloc<T>(self, _: T) -> Result<Self::Alloc<T>, AllocError> {
-        Err(AllocError)
+    fn alloc<T>(self, value: T) -> Result<Self::Alloc<T>, AllocError> {
+        if size_of::<T>() != 0 {
+            return Err(AllocError);
+        }
+
+        // The allocation owns the value from here on.
+        forget(value);
+        Ok(self.alloc_empty())
     }
 
     #[inline]

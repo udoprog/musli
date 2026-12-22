@@ -1,3 +1,5 @@
+use core::cell::Cell;
+
 use crate::alloc::Disabled;
 
 use super::{Allocator, ArrayBuffer, Box, Global, Slice, String, Vec};
@@ -150,4 +152,88 @@ fn capacity_is_in_elements() {
     let mut buf = ArrayBuffer::<64>::with_size();
     let alloc = Slice::new(&mut buf);
     test(&alloc);
+}
+
+/// A zero-sized value is owned by what it is stored in, so it must be dropped
+/// exactly once.
+#[test]
+fn zst_is_dropped_once() {
+    std::thread_local! {
+        static DROPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct Zst;
+
+    impl Drop for Zst {
+        fn drop(&mut self) {
+            DROPS.set(DROPS.get() + 1);
+        }
+    }
+
+    fn test<A>(alloc: A)
+    where
+        A: Copy + Allocator,
+    {
+        DROPS.set(0);
+
+        let mut a = Vec::new_in(alloc);
+        a.push(Zst).unwrap();
+        a.push(Zst).unwrap();
+        a.push(Zst).unwrap();
+        assert_eq!(DROPS.get(), 0);
+        drop(a.pop());
+        assert_eq!(DROPS.get(), 1);
+        a.clear();
+        assert_eq!(DROPS.get(), 3);
+        a.push(Zst).unwrap();
+        drop(a);
+        assert_eq!(DROPS.get(), 4);
+
+        let a = Box::new_in(Zst, alloc).unwrap();
+        assert_eq!(DROPS.get(), 4);
+        drop(a);
+        assert_eq!(DROPS.get(), 5);
+    }
+
+    test(Global::new());
+    test(Disabled::new());
+
+    let mut buf = ArrayBuffer::<64>::with_size();
+    let alloc = Slice::new(&mut buf);
+    test(&alloc);
+
+    crate::alloc::default(|alloc| test(alloc));
+}
+
+/// The length of a vector of zero-sized values is not bounded by memory, so it
+/// can overflow.
+#[test]
+fn zst_length_overflow() {
+    let mut a = Vec::new_in(Global::new());
+    // SAFETY: Values of `()` do not need to be initialized.
+    unsafe { a.set_len(usize::MAX) };
+
+    assert!(a.push(()).is_err());
+    assert!(a.extend_from_slice(&[()]).is_err());
+
+    let mut b = Vec::new_in(Global::new());
+    b.push(()).unwrap();
+    assert!(a.extend(b).is_err());
+    assert_eq!(a.len(), usize::MAX);
+}
+
+/// An allocator without memory can still do what requires none.
+#[test]
+fn disabled_without_memory() {
+    let mut a = Vec::<u8, _>::with_capacity_in(0, Disabled::new()).unwrap();
+    assert!(a.extend_from_slice(&[]).is_ok());
+    assert!(a.reserve(0).is_ok());
+    assert!(a.extend(Vec::new_in(Disabled::new())).is_ok());
+    assert!(a.is_empty());
+
+    assert!(a.push(1).is_err());
+    assert!(a.reserve(1).is_err());
+    assert!(a.extend_from_slice(&[1]).is_err());
+    assert!(Vec::<u8, _>::with_capacity_in(1, Disabled::new()).is_err());
+    assert!(Box::new_in(1u8, Disabled::new()).is_err());
 }

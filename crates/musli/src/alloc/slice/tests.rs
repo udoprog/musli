@@ -1,9 +1,10 @@
+use core::mem::MaybeUninit;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::{self, Write};
 use std::string::String;
 use std::vec::Vec as StdVec;
 
-use crate::alloc::{Allocator, ArrayBuffer, Vec};
+use crate::alloc::{Alloc, Allocator, ArrayBuffer, Box, Vec};
 
 use super::{Header, HeaderId, Range, Slice};
 
@@ -11,6 +12,16 @@ const A: HeaderId = unsafe { HeaderId::new_unchecked(1) };
 const B: HeaderId = unsafe { HeaderId::new_unchecked(2) };
 const C: HeaderId = unsafe { HeaderId::new_unchecked(3) };
 const D: HeaderId = unsafe { HeaderId::new_unchecked(4) };
+
+#[repr(align(16))]
+struct Aligned([u8; 16]);
+
+/// Get `len` bytes of the buffer which start `offset` bytes past a 16 byte
+/// boundary.
+fn misalign(buf: &mut [MaybeUninit<u8>], offset: usize, len: usize) -> &mut [MaybeUninit<u8>] {
+    let start = buf.as_ptr().align_offset(16) + offset;
+    &mut buf[start..start + len]
+}
 
 fn to_ident(id: HeaderId) -> &'static Ident {
     Ident::new(match id {
@@ -601,8 +612,6 @@ fn limits() {
 /// the header ends up written inside of the region it describes.
 #[test]
 fn sized_allocation_leaves_room_for_header() {
-    use crate::alloc::Box;
-
     // The largest allocation which can fit alongside its own header.
     const LIMIT: usize = 128 - size_of::<Header>();
 
@@ -665,15 +674,28 @@ fn stress() {
         }
     }
 
-    fn run(seed: u64, buf: &mut [core::mem::MaybeUninit<u8>]) {
+    fn run(seed: u64, buf: &mut [MaybeUninit<u8>], gap: bool) {
         let buf_size = buf.len();
         let alloc = Slice::new(buf);
         let mut rng = Rng(seed);
 
+        // An aligned first allocation leaves a gap in front of it.
+        let mut first = gap
+            .then(|| Box::new_in(Aligned([0xAA; 16]), &alloc).ok())
+            .flatten();
+
         // Each allocation is paired with what it is expected to contain.
         let mut vecs: StdVec<(Vec<u8, &Slice<'_>>, StdVec<u8>)> = StdVec::new();
 
-        for _ in 0..300 {
+        for round in 0..300 {
+            if let Some(first) = &first {
+                assert_eq!(first.0, [0xAA; 16], "buf={buf_size} seed={seed}");
+            }
+
+            if round == 100 {
+                first = None;
+            }
+
             match rng.below(5) {
                 0 if vecs.len() < 6 => {
                     vecs.push((Vec::new_in(&alloc), StdVec::new()));
@@ -728,8 +750,12 @@ fn stress() {
 
     for buf_size in [64usize, 96, 128, 192, 256, 1024] {
         for seed in 1..seeds {
-            let mut buf = std::vec![core::mem::MaybeUninit::<u8>::uninit(); buf_size];
-            run(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), &mut buf);
+            let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut buf = std::vec![MaybeUninit::<u8>::uninit(); buf_size];
+            run(seed, &mut buf, false);
+
+            let mut buf = std::vec![MaybeUninit::<u8>::uninit(); buf_size + 32];
+            run(seed, misalign(&mut buf, 1, buf_size), true);
         }
     }
 }
@@ -775,4 +801,114 @@ fn reserve_overflow_fails() {
     assert!(a.reserve(usize::MAX - 1).is_err());
     assert_eq!(a.capacity(), capacity);
     assert_eq!(a.as_slice(), &[1, 2, 3, 4]);
+}
+
+/// The lengths given to an allocation come from safe code, so they must not be
+/// trusted to be inside of its capacity.
+#[test]
+fn lengths_beyond_capacity_fail() {
+    let mut buf = ArrayBuffer::<256>::with_size();
+    let alloc = Slice::new(&mut buf);
+
+    let mut a = Vec::<u16, _>::new_in(&alloc);
+    a.extend_from_slice(&[1, 2, 3, 4]).unwrap();
+    let mut b = Vec::<u16, _>::new_in(&alloc);
+    b.extend_from_slice(&[5, 6]).unwrap();
+
+    let (mut a, a_len) = a.into_raw_parts();
+    let (mut b, b_len) = b.into_raw_parts();
+
+    // The last allocation is grown in place, while others are moved.
+    for len in [5, 4096, usize::MAX / 2 + 2, usize::MAX] {
+        assert!(a.resize(len, 0).is_err(), "{len}");
+        assert!(a.resize(len, 1).is_err(), "{len}");
+        assert!(b.resize(len, 0).is_err(), "{len}");
+        assert!(b.resize(len, 1).is_err(), "{len}");
+    }
+
+    for (this_len, other_len) in [
+        (1, 4096),
+        (1, b.capacity() + 1),
+        (a.capacity() + 1, b_len),
+        (1, usize::MAX / 2 + 2),
+        (usize::MAX / 2 + 2, b_len),
+        (usize::MAX, usize::MAX),
+    ] {
+        b = match a.try_merge(this_len, b, other_len) {
+            Ok(()) => panic!("merged {this_len} and {other_len}"),
+            Err(b) => b,
+        };
+    }
+
+    assert!(a.try_merge(a_len, b, b_len).is_ok());
+    // SAFETY: Both allocations were initialized up to their lengths.
+    let a = unsafe { Vec::<u16, &Slice<'_>>::from_raw_parts(a, a_len + b_len) };
+    assert_eq!(a.as_slice(), &[1, 2, 3, 4, 5, 6]);
+}
+
+/// The gap in front of a first allocation which is more aligned than the start
+/// of the buffer must not take over the memory of what follows it.
+#[test]
+fn alignment_gap_is_reclaimed() {
+    let rounds = if cfg!(miri) { 50 } else { 1000 };
+
+    for offset in 0..16 {
+        let mut buf = [MaybeUninit::<u8>::uninit(); 512 + 32];
+        let alloc = Slice::new(misalign(&mut buf, offset, 512));
+
+        for round in 0..rounds {
+            let a = Box::new_in(Aligned([1; 16]), &alloc);
+            let b = Box::new_in(2u8, &alloc);
+
+            let (Ok(a), Ok(b)) = (a, b) else {
+                panic!("out of memory in round {round} at offset {offset}");
+            };
+
+            assert_eq!(a.0, [1; 16]);
+            assert_eq!(*b, 2);
+
+            if round % 2 == 0 {
+                drop(a);
+                drop(b);
+            } else {
+                drop(b);
+                drop(a);
+            }
+
+            assert_eq!(unsafe { (*alloc.internal.get()).bytes() }, 0);
+        }
+    }
+}
+
+/// The gap can be used by an allocation which fits in it.
+#[test]
+fn alignment_gap_is_used() {
+    let mut buf = [MaybeUninit::<u8>::uninit(); 256 + 32];
+    let alloc = Slice::new(misalign(&mut buf, 8, 256));
+
+    let a = Box::new_in(Aligned([1; 16]), &alloc).unwrap();
+
+    assert_structure! {
+        alloc, occupied[A], free[], list[A, B],
+        A => { 0, 0, 8 },
+        B => { 8, 16, 16 },
+    };
+
+    let b = Box::new_in(2u64, &alloc).unwrap();
+
+    assert_structure! {
+        alloc, occupied[], free[], list[A, B],
+        A => { 0, 8, 8 },
+        B => { 8, 16, 16 },
+    };
+
+    assert_eq!(a.0, [1; 16]);
+    assert_eq!(*b, 2);
+
+    drop(a);
+    drop(b);
+
+    assert_structure! {
+        alloc, occupied[], free[A, B], list[]
+    };
 }
