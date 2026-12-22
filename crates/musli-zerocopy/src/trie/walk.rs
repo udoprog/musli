@@ -6,7 +6,7 @@ use crate::slice::{BinarySearch, Slice, binary_search_by, load_element};
 use crate::stack::Stack;
 use crate::{Buf, Error, Ref, ZeroCopy};
 
-use super::{Flavor, LinksRef, StackEntry, prefix};
+use super::{Flavor, LinksRef, StackEntry, find_parent};
 
 pub(super) struct Walk<'a, 'buf, T, E, F, S>
 where
@@ -41,8 +41,12 @@ where
 
     pub(super) fn poll(&mut self) -> Result<Option<(&'buf [u8], &'buf T)>, Error> {
         'outer: loop {
+            // NB: If nothing is found or there is an error while finding it, the
+            // state is left with an empty stack. This causes the iterator to
+            // continuously return `None`.
             match self.state {
                 WalkState::Find(this, &[]) => {
+                    self.state = WalkState::Stack;
                     let iter = self.buf.load(this.values)?.iter();
 
                     if !self.stack.try_push((this, 0, &[])) {
@@ -55,60 +59,45 @@ where
                     continue;
                 }
                 WalkState::Find(this, string) => {
+                    self.state = WalkState::Stack;
+
                     let mut this = this;
                     let mut string = string;
-                    let mut len = 0;
+                    let mut len = 0usize;
 
-                    let node = 'node: loop {
+                    let node = loop {
                         let search = binary_search_by(self.buf, this.children, |c| {
                             Ok(self.buf.load(c.string)?.cmp(string))
                         })?;
 
-                        match search {
+                        let n = match search {
                             BinarySearch::Found(n) => {
-                                break 'node load_element(self.buf, this.children, n)?;
+                                break load_element(self.buf, this.children, n)?;
                             }
-                            BinarySearch::Missing(n) => {
-                                // For missing nodes, we need to find any
-                                // neighbor for which the current string is a
-                                // prefix. So unless `n` is out of bounds we
-                                // look at the prior or current index `n`.
-                                //
-                                // Note that thanks to structural invariants,
-                                // only one node may be a matching prefix.
-                                let iter = n
-                                    .checked_sub(1)
-                                    .into_iter()
-                                    .chain((n < this.children.len()).then_some(n));
-
-                                for n in iter {
-                                    let child = load_element(self.buf, this.children, n)?;
-
-                                    // Find common prefix and split nodes if necessary.
-                                    let prefix = prefix(self.buf.load(child.string)?, string);
-
-                                    if prefix == 0 {
-                                        continue;
-                                    }
-
-                                    if prefix != string.len() {
-                                        len += prefix;
-                                        string = &string[prefix..];
-                                        this = child.links;
-                                        continue 'node;
-                                    }
-
-                                    break 'node child;
-                                }
-
-                                // Falling through here indicates that we have
-                                // not found anything. Assigning the stack state
-                                // with an empty stack will cause the iterator
-                                // to continuously return `None`.
-                                self.state = WalkState::Stack;
-                                continue 'outer;
-                            }
+                            BinarySearch::Missing(n) => n,
                         };
+
+                        if let Some((child, rest)) = find_parent(self.buf, this, n, string)? {
+                            len = len.saturating_add(child.string.len());
+                            string = rest;
+                            this = child.links;
+                            continue;
+                        }
+
+                        // The string might end inside of the string of a child,
+                        // which comes after it. Since siblings do not share a
+                        // prefix there is only one.
+                        if n >= this.children.len() {
+                            continue 'outer;
+                        }
+
+                        let child = load_element(self.buf, this.children, n)?;
+
+                        if !self.buf.load(child.string)?.starts_with(string) {
+                            continue 'outer;
+                        }
+
+                        break child;
                     };
 
                     let prefix = prefix_string(node.string, len)?;

@@ -1,10 +1,12 @@
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use anyhow::Result;
 
-use crate::{Error, OwnedBuf};
+use crate::slice::Packed;
+use crate::{ByteOrder, Error, OwnedBuf, ZeroCopy};
 
-use super::{Builder, store};
+use super::{Builder, DefaultFlavor, Flavor, store};
 
 #[test]
 fn regular_trie() -> Result<(), Error> {
@@ -172,5 +174,184 @@ fn entries() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
 
     assert_eq!(values, [("running", 8),]);
+    Ok(())
+}
+
+/// Every string of `a` and `b` which is at most `max` long.
+fn strings(max: u32) -> Vec<Vec<u8>> {
+    let mut strings = Vec::new();
+
+    for len in 0..=max {
+        for bits in 0..1u32 << len {
+            strings.push(
+                (0..len)
+                    .map(|n| b"ab"[(bits >> n & 1) as usize])
+                    .collect::<Vec<u8>>(),
+            );
+        }
+    }
+
+    strings
+}
+
+/// Build a trie by inserting `keys` in order, and test that every way of reading
+/// it agrees with a model where the value of each key is its index.
+fn assert_model<F>(keys: &[&[u8]], queries: &[Vec<u8>]) -> Result<(), Error>
+where
+    F: Flavor,
+{
+    let mut buf = OwnedBuf::new();
+    let mut builder = Builder::<u32, F>::with_flavor();
+    let mut model = BTreeMap::<&[u8], Vec<u32>>::new();
+
+    for (value, &key) in (0u32..).zip(keys) {
+        let string = buf.store_slice(key)?;
+        builder.insert(&buf, string, value)?;
+        model.entry(key).or_default().push(value);
+    }
+
+    let trie = builder.build(&mut buf)?;
+
+    for query in queries {
+        let query = &query[..];
+
+        assert_eq!(
+            trie.get(&buf, query)?,
+            model.get(query).map(Vec::as_slice),
+            "get {query:?} from {keys:?}"
+        );
+
+        let expected = model
+            .iter()
+            .filter(|(key, _)| key.starts_with(query))
+            .flat_map(|(key, values)| values.iter().map(move |value| (*key, value)))
+            .collect::<Vec<_>>();
+
+        let expected_values = expected.iter().map(|(_, value)| *value).collect::<Vec<_>>();
+
+        macro_rules! assert_entries {
+            ($expected:expr, $iter:expr) => {{
+                let actual = $iter.collect::<Result<Vec<_>, _>>()?;
+                assert_eq!(actual, $expected, "{query:?} from {keys:?}");
+            }};
+        }
+
+        assert_entries!(expected, trie.iter_in(&buf, query));
+        assert_entries!(expected, trie.iter_in_fixed::<8, _>(&buf, query));
+        assert_entries!(expected_values, trie.values_in(&buf, query));
+        assert_entries!(expected_values, trie.values_in_fixed::<8, _>(&buf, query));
+
+        if query.is_empty() {
+            assert_entries!(expected, trie.iter(&buf));
+            assert_entries!(expected, trie.iter_fixed::<8>(&buf));
+            assert_entries!(expected_values, trie.values(&buf));
+            assert_entries!(expected_values, trie.values_fixed::<8>(&buf));
+        }
+    }
+
+    Ok(())
+}
+
+struct PackedFlavor;
+
+impl Flavor for PackedFlavor {
+    type String<E>
+        = Packed<[u8], E, u32, u8>
+    where
+        E: ByteOrder;
+
+    type Values<T, E>
+        = Packed<[T], E, u32, u16>
+    where
+        T: ZeroCopy,
+        E: ByteOrder;
+
+    type Children<T, E>
+        = Packed<[T], E, u32, u8>
+    where
+        T: ZeroCopy,
+        E: ByteOrder;
+}
+
+#[test]
+fn every_insertion_order() -> Result<(), Error> {
+    let keys = strings(3);
+    let queries = strings(4);
+
+    // Only sample a few of the tries under Miri, since it's slow.
+    let step = if cfg!(miri) { 311 } else { 1 };
+    let mut n = 0;
+
+    for a in &keys {
+        for b in &keys {
+            for c in &keys {
+                if a == b || b == c || a == c {
+                    continue;
+                }
+
+                n += 1;
+
+                if n % step != 0 {
+                    continue;
+                }
+
+                // Insert the first key again to have a key with many values.
+                let keys = [&a[..], &b[..], &c[..], &a[..]];
+                assert_model::<DefaultFlavor>(&keys, &queries)?;
+                assert_model::<PackedFlavor>(&keys, &queries)?;
+            }
+        }
+    }
+
+    assert_eq!(n, 2730);
+    Ok(())
+}
+
+#[test]
+fn all_strings() -> Result<(), Error> {
+    let keys = strings(if cfg!(miri) { 2 } else { 5 });
+    let queries = strings(if cfg!(miri) { 3 } else { 6 });
+
+    let mut order = keys.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    assert_model::<DefaultFlavor>(&order, &queries)?;
+    order.reverse();
+    assert_model::<DefaultFlavor>(&order, &queries)?;
+    order.sort();
+    assert_model::<DefaultFlavor>(&order, &queries)?;
+    order.reverse();
+    assert_model::<DefaultFlavor>(&order, &queries)?;
+    Ok(())
+}
+
+#[test]
+fn partly_matched_node() -> Result<(), Error> {
+    let mut buf = OwnedBuf::new();
+    let a = buf.store_unsized("working")?;
+    let b = buf.store_unsized("workingx")?;
+    let trie = store(&mut buf, [(a, 1), (b, 2)])?;
+
+    assert_eq!(trie.get(&buf, "workx")?, None);
+    assert_eq!(trie.get(&buf, "work")?, None);
+    assert_eq!(trie.get(&buf, "workingx")?, Some(&[2][..]));
+    assert!(trie.iter_in(&buf, "workx").next().is_none());
+    Ok(())
+}
+
+#[test]
+fn insert_prefix_of_existing() -> Result<(), Error> {
+    let mut buf = OwnedBuf::new();
+    let a = buf.store_unsized("working")?;
+    let b = buf.store_unsized("work")?;
+    let c = buf.store_unsized("workz")?;
+    let trie = store(&mut buf, [(a, 1), (b, 2), (c, 3)])?;
+
+    assert_eq!(trie.get(&buf, "work")?, Some(&[2][..]));
+    assert_eq!(trie.get(&buf, "working")?, Some(&[1][..]));
+    assert_eq!(trie.get(&buf, "workz")?, Some(&[3][..]));
+
+    let values = trie
+        .values_in(&buf, "work")
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(values, [&2, &1, &3]);
     Ok(())
 }
