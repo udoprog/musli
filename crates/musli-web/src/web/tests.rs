@@ -33,6 +33,8 @@ thread_local! {
     static PROTOCOL: RefCell<Option<&'static str>> = const { RefCell::new(Some("http:")) };
     /// Whether opening a socket fails.
     static FAIL_SOCKET: Cell<bool> = const { Cell::new(false) };
+    /// Whether there is no window, as in a worker.
+    static NO_WINDOW: Cell<bool> = const { Cell::new(false) };
     /// Called instead of sending a frame, if set.
     static SEND: RefCell<Option<Rc<dyn Fn() -> Result<(), Error>>>> = const { RefCell::new(None) };
 }
@@ -191,6 +193,10 @@ impl WindowImpl for MockWindow {
     type Probe = MockProbe;
 
     fn new() -> Result<Self, Error> {
+        if NO_WINDOW.with(Cell::get) {
+            return Err(Error::message("No window"));
+        }
+
         Ok(MockWindow)
     }
 
@@ -481,6 +487,39 @@ fn open_after_close_reconnects() {
 
     service.open();
     assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
+}
+
+/// Without a window the service starts closed and says why, as it does for
+/// every attempt to open it.
+#[test]
+fn missing_window_is_reported() {
+    NO_WINDOW.with(|w| w.set(true));
+
+    for connect in [Connect::url(String::from(URL)), Connect::location("ws")] {
+        let (builder, errors) = builder(connect);
+
+        let service = builder
+            .close_before_unload()
+            .probe(Probe::location("health"))
+            .build();
+
+        assert_eq!(*errors.borrow(), vec![String::from("No window")]);
+        assert_eq!(state(&service), State::Closed);
+
+        service.open();
+        assert_eq!(errors.borrow().len(), 2, "{:?}", errors.borrow());
+
+        let (outcomes, _request) = send_hello(&service);
+        assert_eq!(
+            *outcomes.borrow(),
+            vec![Some(String::from("WebSocket is not connected"))]
+        );
+
+        service.close();
+        assert_eq!(state(&service), State::Closed);
+        assert!(take_ops().is_empty());
+        assert_eq!(pending_timers(), 0);
+    }
 }
 
 /// `close_before_unload` closes the socket when the page unloads.
@@ -3278,6 +3317,43 @@ fn probe_interval_is_jittered() {
 
     let (_service, _) = probed();
     assert_eq!(take_delays(), vec![8000]);
+}
+
+/// The delay before the first probe with the given interval.
+fn probe_delay(interval: Duration) -> u32 {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+
+    let service = builder
+        .probe(Probe::location("health").interval(interval))
+        .build();
+
+    open_session(&service);
+
+    let delays = take_delays();
+    assert_eq!(delays.len(), 1, "{delays:?}");
+    delays[0]
+}
+
+/// A browser takes the time to wait as a signed number, so anything longer
+/// than what fits used to probe without waiting at all, as did an interval of
+/// zero.
+#[test]
+fn probe_interval_is_limited() {
+    let limit = i32::MAX as u32;
+    let longest = Duration::from_millis(u64::from(limit));
+    let too_long = longest + Duration::from_millis(1);
+
+    assert_eq!(probe_delay(Duration::ZERO), 800);
+    assert_eq!(probe_delay(Duration::from_secs(1)), 800);
+    assert_eq!(probe_delay(longest), limit - limit / 5);
+    assert_eq!(probe_delay(too_long), limit - limit / 5);
+    assert_eq!(probe_delay(Duration::MAX), limit - limit / 5);
+
+    RANDOM_MAX.with(|r| r.set(true));
+    assert_eq!(probe_delay(Duration::ZERO), 1200);
+    assert_eq!(probe_delay(longest), limit);
+    assert_eq!(probe_delay(Duration::MAX), limit);
+    RANDOM_MAX.with(|r| r.set(false));
 }
 
 /// A probe which is turned away reports the server as unreachable, closes
