@@ -16,7 +16,7 @@ use crate::traits::{ZeroCopy, ZeroSized};
 ///
 /// [`Buf`]: crate::buf::Buf
 /// [`Buf::validate_struct`]: crate::buf::Buf::validate_struct
-#[must_use = "Must call `Validator::end` when validation is completed"]
+#[must_use = "A validator does nothing unless its fields are validated"]
 // NB: `repr(C)` ensures that `Validator<T>` and `Validator<U>` have the same
 // layout, which `transparent` relies on.
 #[repr(C)]

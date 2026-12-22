@@ -1,8 +1,8 @@
 //! A set which implements a hash-set like interface, where values can be looked
 //! up by keys.
 //!
-//! This set are implemented using a perfect hash functions, and are inserted
-//! into a buffering using [`phf::store_set`].
+//! This set is implemented using a perfect hash function, and is inserted into
+//! a buffer using [`phf::store_set`].
 //!
 //! There's two types provided by this module:
 //! * [`Set<T>`] which is a *bound* reference to a set, providing a convenient

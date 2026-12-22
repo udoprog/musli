@@ -1,8 +1,8 @@
 //! A map which implements a hash-map like interface, where values can be looked
 //! up by keys.
 //!
-//! This map are implemented using a perfect hash functions, and are inserted
-//! into a buffering using [`swiss::store_map`].
+//! This map is implemented as a [SwissTable], and is inserted into a buffer
+//! using [`swiss::store_map`].
 //!
 //! There's two types provided by this module:
 //! * [`Map<K, V>`] which is a *bound* reference to a map, providing a
@@ -10,6 +10,7 @@
 //! * [`MapRef<K, V>`] which is the *pointer* of the map. This is what you store
 //!   in [`ZeroCopy`] types and is what is returned by [`swiss::store_map`].
 //!
+//! [SwissTable]: https://abseil.io/about/design/swisstables
 //! [`swiss::store_map`]: crate::swiss::store_map
 
 use core::borrow::Borrow;

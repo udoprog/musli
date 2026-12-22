@@ -1,4 +1,4 @@
-//! A ZeroCopy [`Map`] and [`Set`] based on a perfect hash functions.
+//! A ZeroCopy [`Map`] and [`Set`] based on perfect hash functions.
 //!
 //! While these maps can be incredibly performant, they can be incredibly
 //! expensive to build. So avoid these if you're storing many elements.

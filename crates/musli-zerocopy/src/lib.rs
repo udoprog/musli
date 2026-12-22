@@ -131,7 +131,7 @@
 //! 0016: size -> 12
 //! ```
 //!
-//! What we see at offset `0016` is an 8 byte [`Ref<str>`]. The first field
+//! What we see at offset `0012` is an 8 byte [`Ref<str>`]. The first field
 //! stores the offset where to fetch the string, and the second field the length
 //! of the string.
 //!
@@ -213,16 +213,17 @@
 //! * The *alignment* of the buffer. Which you can read through [`requested()`].
 //!   On the receiving end we need to ensure that the buffer follow this
 //!   alignment. Dynamically this can be achieved by loading the buffer using
-//!   [`aligned_buf(bytes, align)`]. Networked applications might simply agree
-//!   to use a particular alignment up front which equals the largest possible
-//!   alignment of data that are exchanged. This alignment has to be compatible
-//!   with the types being coerced. Note that alignment requirements might
-//!   differ from one architecture to another[^alignment], so simply picking a
-//!   value like 16 (which is a typical max value for [`max_align_t`]) might be
-//!   appropriate.
-//! * The *endianness* of the machine which produced the buffer. Any numerical
-//!   elements will in native endian ordering, so they would have to be adjusted
-//!   on the receiver if they differ.
+//!   [`aligned_buf_with(bytes, align)`]. Networked applications might simply
+//!   agree to use a particular alignment up front which equals the largest
+//!   possible alignment of data that are exchanged. This alignment has to be
+//!   compatible with the types being coerced. Note that alignment requirements
+//!   might differ from one architecture to another[^alignment], so simply
+//!   picking a value like 16 (which is a typical max value for
+//!   [`max_align_t`]) might be appropriate.
+//! * The *endianness* of the data. References are stored in the byte order of
+//!   the buffer, which is little endian by default. Plain numerical fields are
+//!   in the native byte order of the machine which produced the buffer, unless
+//!   they are wrapped in [`Endian<T, E>`].
 //! * The type definition which is being read which implements [`ZeroCopy`].
 //!   This is `Custom` above. The [`ZeroCopy`] derive ensures that we can safely
 //!   coerce a buffer into a reference of the type. The data might at worst be
@@ -320,16 +321,16 @@
 //!
 //! ## Portability
 //!
-//! By default archives will use the native [`ByteOrder`]. In order to construct
-//! and load a portable archive, the byte order in use has to be explicitly
-//! specified.
+//! By default references use the little endian [`ByteOrder`], while plain
+//! numerical fields such as `u32` use the native one. In order to construct and
+//! load a portable archive, the byte order of every field has to be specified.
 //!
-//! This is done by specifying the byte order in use during buffer construction
-//! and expliclty setting the `E` parameter in types which received it such as
-//! [`Ref<T, E, O>`].
+//! This is done by specifying the byte order in use during buffer construction,
+//! explicitly setting the `E` parameter in types which receive it such as
+//! [`Ref<T, E, O>`], and wrapping numerical fields in [`Endian<T, E>`].
 //!
-//! We can start of by defining a fully `Portable` archive structure, which
-//! received both size and [`ByteOrder`]. Note that it could also just
+//! We can start off by defining a fully `Portable` archive structure, which
+//! receives both size and [`ByteOrder`]. Note that it could also just
 //! explicitly specify a desired byte order but doing it like this makes it
 //! maximally flexible as an example:
 //!
@@ -419,9 +420,9 @@
 //! 32-bits wide. This is done to save space by default.
 //!
 //! The pointer width on the system is checked at compile time, while trying to
-//! use an offset or a size larger than `2^32` will result in a panic.
+//! use an offset or a size of `2^32` or larger will result in a panic.
 //!
-//! Example of using an address larger than `2^32` causing a panic:
+//! Example of using an address of `2^32` causing a panic:
 //!
 //! ```should_panic
 //! # use musli_zerocopy::{ZeroCopy, Ref};
@@ -431,7 +432,7 @@
 //! Ref::<Custom>::new(1usize << 32);
 //! ```
 //!
-//! Example panic using a [`Ref<\[T\]>`] with a length larger than `2^32`:
+//! Example panic using a [`Ref<\[T\]>`] with a length of `2^32`:
 //!
 //! ```should_panic
 //! # use musli_zerocopy::{Ref, ZeroCopy};
@@ -441,7 +442,7 @@
 //! Ref::<[Custom]>::with_metadata(0u32, 1usize << 32);
 //! ```
 //!
-//! Example panic using an [`Ref<str>`] value with a size larger than `2^32`:
+//! Example panic using an [`Ref<str>`] value with a size of `2^32`:
 //!
 //! ```should_panic
 //! # use musli_zerocopy::Ref;
@@ -455,7 +456,9 @@
 //! default `O` parameter on the various [`Size`]-dependent types:
 //!
 //! The available [`Size`] implementations are:
+//! * `u8` and `u16` for smaller pointers.
 //! * `u32` for 32-bit sized pointers (the default).
+//! * `u64` for 64-bit sized pointers, on 64-bit platforms.
 //! * `usize` for target-dependently sized pointers.
 //!
 //! ```
@@ -510,9 +513,10 @@
 //!
 //! <br>
 //!
-//! [`aligned_buf(bytes, align)`]: crate::pointer::Size
+//! [`aligned_buf_with(bytes, align)`]: crate::buf::aligned_buf_with
 //! [`benchmarks`]: https://udoprog.github.io/musli/benchmarks/
 //! [`ByteOrder`]: crate::endian::ByteOrder
+//! [`Endian<T, E>`]: crate::endian::Endian
 //! [`hashbrown` crate]: https://docs.rs/hashbrown
 //! [`max_align_t`]: https://en.cppreference.com/w/cpp/types/max_align_t.html
 //! [`phf` crate]: https://docs.rs/phf
@@ -595,7 +599,8 @@ pub use musli_zerocopy_macros::Visit;
 /// # Using with structs
 ///
 /// The following are the requirements for deriving structs:
-/// * The struct must either be `#[repr(C)]` or `[repr(transparent)]`.
+/// * The struct must either be `#[repr(C)]` or
+///   `#[repr(transparent)]`.
 /// * All fields in the struct must either implement [`ZeroCopy`] or be
 ///   [`ZeroSized`] and marked as `#[zero_copy(ignore)]`.
 ///
@@ -661,7 +666,7 @@ pub use musli_zerocopy_macros::Visit;
 /// #[repr(u8)]
 /// enum Flags {
 ///     First = 1,
-///     Second(u32), // will automatically assigned 2
+///     Second(u32), // will automatically be assigned 2
 ///     Third {
 ///         first: u32,
 ///         second: u64,
@@ -707,9 +712,6 @@ pub use musli_zerocopy_macros::Visit;
 /// padding or not. This derive currently uses a fairly conservative algorithm:
 ///
 /// The constant [`ZeroCopy::PADDED`] will be set to `true` if:
-/// * The size of the type is 0, and the alignment is larger than 1. This
-///   indicates a zero-sized type with an explicit `#[repr(align(N))]` that is
-///   not set to 1.
 /// * The sum of the size of all the fields is not the same as the size of the
 ///   type.
 /// * Any of the fields has its [`ZeroCopy::PADDED`] set to `true`.
@@ -718,7 +720,7 @@ pub use musli_zerocopy_macros::Visit;
 ///   treated like [a leading hidden field].
 ///
 /// [`ZeroCopy::PADDED`]: ZeroCopy::PADDED
-/// [a first hidden field]: https://doc.rust-lang.org/beta/reference/type-layout.html#primitive-representation-of-enums-with-fields
+/// [a leading hidden field]: https://doc.rust-lang.org/beta/reference/type-layout.html#primitive-representation-of-enums-with-fields
 ///
 /// ```
 /// use musli_zerocopy::ZeroCopy;
@@ -788,7 +790,7 @@ pub use musli_zerocopy_macros::Visit;
 /// ## Type attributes
 ///
 /// The following `repr` attributes are supported:
-/// * `#[repr(C)]` - Ensures that the type has the mandatory represention.
+/// * `#[repr(C)]` - Ensures that the type has the mandatory representation.
 /// * `#[repr(transparent)]` - If there is a single field inside of the marked
 ///   struct which implements `ZeroCopy`.
 /// * `#[repr(align(N))]` - Allows for control over the type's alignment.
@@ -839,12 +841,12 @@ pub use musli_zerocopy_macros::Visit;
 ///
 /// Allows enums to be byte-ordered swap with some extra work.
 ///
-/// This requires that an even number of fields is specified, and that each
-/// field has a discriminant which is the byte-swapped variant of the other. If
-/// a variant contains a `_` suffix, it will automatically be considered as the
-/// byte-swapped variant for the variant without the suffix. The
-/// `#[zero_copy(swap = <variant>)]` field attribute can be used to explicitly
-/// specify which variant is the byte-swapped equivalent of this one.
+/// This requires that an even number of variants is specified, and that each
+/// variant has a discriminant which is the byte-swapped discriminant of
+/// another. If a variant contains a `_` suffix, it will automatically be
+/// considered as the byte-swapped variant for the variant without the suffix.
+/// The `#[zero_copy(swap = <variant>)]` variant attribute can be used to
+/// explicitly specify which variant is the byte-swapped equivalent of this one.
 ///
 /// ```
 /// # use musli_zerocopy as zerocopy;
@@ -871,9 +873,8 @@ pub use musli_zerocopy_macros::Visit;
 /// assert_eq!(a_, Enum::A_ { field: u32::swap_bytes(42) });
 /// ```
 ///
-/// If the discriminant value does not involved a method called `swap_bytes`,
-/// the field being swapped with can be specified with the `#[zero_copy(swap =
-/// <field>)]` attribute.
+/// If the variants are not named using a `_` suffix, the variant being swapped
+/// with can be specified with the `#[zero_copy(swap = <variant>)]` attribute.
 ///
 /// ```
 /// # use musli_zerocopy as zerocopy;

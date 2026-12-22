@@ -471,7 +471,40 @@ where
         }
     }
 
-    /// Convert a mutable reference to a `ZeroCopy` type into bytes.
+    /// Convert a reference to a `ZeroCopy` type into bytes requiring
+    /// `!Self::PADDED`.
+    ///
+    /// See the [type level documentation] for examples.
+    ///
+    /// [type level documentation]: Self
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_zerocopy::ZeroCopy;
+    ///
+    /// let value = 42u32;
+    /// assert_eq!(value.to_bytes(), 42u32.to_ne_bytes());
+    /// ```
+    #[track_caller]
+    #[inline]
+    fn to_bytes(&self) -> &[u8] {
+        const {
+            assert!(
+                !Self::PADDED,
+                "ZeroCopy::to_bytes_unpadded can only be used on unpadded types"
+            );
+        }
+
+        unsafe { self.to_bytes_unchecked() }
+    }
+
+    /// Convert a mutable reference to a `ZeroCopy` type into bytes assuming it
+    /// might be [`Self::PADDED`].
+    ///
+    /// This requires mutable access to `self`, since it must call
+    /// [`initialize_padding()`] to ensure that the returned buffer is fully
+    /// initialized.
     ///
     /// See the [type level documentation] for examples.
     ///
@@ -499,40 +532,6 @@ where
     /// assert_eq!(&bytes[0..1], [1]);
     /// assert_eq!(&bytes[4..8], 42u32.to_ne_bytes());
     /// ```
-    #[track_caller]
-    #[inline]
-    fn to_bytes(&self) -> &[u8] {
-        const {
-            assert!(
-                !Self::PADDED,
-                "ZeroCopy::to_bytes_unpadded can only be used on unpadded types"
-            );
-        }
-
-        unsafe { self.to_bytes_unchecked() }
-    }
-
-    /// Convert a reference to a `ZeroCopy` type into bytes assuming it might be
-    /// [`Self::PADDED`].
-    ///
-    /// This requires mutable access to `self`, since it must call
-    /// [`initialize_padding()`] to ensure that the returned buffer is fully
-    /// initialized.
-    ///
-    /// See the [type level documentation] for examples.
-    ///
-    /// [`initialize_padding()`]: Self::initialize_padding
-    /// [type level documentation]: Self
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_zerocopy::ZeroCopy;
-    ///
-    /// let mut value = 42u32;
-    /// assert_eq!(value.to_bytes(), 42u32.to_ne_bytes());
-    /// # Ok::<_, musli_zerocopy::Error>(())
-    /// ```
     #[inline]
     fn to_bytes_padded(&mut self) -> &[u8] {
         self.initialize_padding();
@@ -559,7 +558,7 @@ where
     }
 
     /// Convert a mutable reference to a `ZeroCopy` type into mutable bytes
-    /// requring `!Self::PADDED`.
+    /// requiring `!Self::PADDED`.
     ///
     /// See the [type level documentation] for examples.
     ///

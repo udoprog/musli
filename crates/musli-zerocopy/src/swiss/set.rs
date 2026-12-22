@@ -1,8 +1,8 @@
 //! A set which implements a hash-set like interface, where values can be looked
 //! up by keys.
 //!
-//! This set are implemented using a perfect hash functions, and are inserted
-//! into a buffering using [`swiss::store_set`].
+//! This set is implemented as a [SwissTable], and is inserted into a buffer
+//! using [`swiss::store_set`].
 //!
 //! There's two types provided by this module:
 //! * [`Set<T>`] which is a *bound* reference to a set, providing a convenient
@@ -10,6 +10,7 @@
 //! * [`SetRef<T>`] which is the *pointer* of the set. This is what you store in
 //!   [`ZeroCopy`] types and is what is returned by [`swiss::store_set`].
 //!
+//! [SwissTable]: https://abseil.io/about/design/swisstables
 //! [`swiss::store_set`]: crate::swiss::store_set
 
 use core::borrow::Borrow;

@@ -1,8 +1,8 @@
 //! A map which implements a hash-map like interface, where values can be looked
 //! up by keys.
 //!
-//! This map are implemented using a perfect hash functions, and are inserted
-//! into a buffering using [`phf::store_map`].
+//! This map is implemented using a perfect hash function, and is inserted into
+//! a buffer using [`phf::store_map`].
 //!
 //! There's two types provided by this module:
 //! * [`Map<K, V>`] which is a *bound* reference to a map, providing a

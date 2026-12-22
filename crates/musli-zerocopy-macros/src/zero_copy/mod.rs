@@ -226,9 +226,8 @@ fn expand(cx: &Ctxt, input: syn::DeriveInput) -> Result<TokenStream, ()> {
                 field_byte_ordered.push(quote!(<#ty as #zero_copy>::CAN_SWAP_BYTES));
             }
 
-            // ZSTs are padded if their alignment is not 1, any other type is
-            // padded if the sum of all their field sizes does not match the
-            // size of the type itself.
+            // A type is padded if the sum of all its field sizes does not
+            // match the size of the type itself.
             padded = quote!(#mem::size_of::<Self>() > (0 #(+ #field_sizes)*) #(|| #field_padded)*);
             can_swap_bytes = quote!(true #(&& #field_byte_ordered)*);
 

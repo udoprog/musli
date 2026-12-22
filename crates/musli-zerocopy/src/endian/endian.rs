@@ -8,17 +8,16 @@ use crate::endian::{Big, ByteOrder, Little, Native};
 /// Wrapper capable of enforcing a custom [`ByteOrder`].
 ///
 /// This can be used to store values in a zero-copy container in a portable
-/// manner, which is especially important to transfer types such as `char` which
-/// have a limited supported bit-pattern.
+/// manner.
 ///
 /// # Wrapping fields
 ///
 /// Any type which implements [`ZeroCopy`] and has [`ZeroCopy::CAN_SWAP_BYTES`]
 /// set to `true` can be portably wrapped with this type.
 ///
-/// [`ZeroCopy::CAN_SWAP_BYTES`] is not `true` it indicates that the type
-/// contains data which cannot be safely byte-swapped, such as [`char`]. Byte
-/// swapping such a type is a no-op and will return the original type.
+/// If [`ZeroCopy::CAN_SWAP_BYTES`] is not `true` it indicates that the type
+/// contains data which cannot be safely byte-swapped, such as [`char`]. Wrapping
+/// such a type is a compile error.
 ///
 /// ```
 /// use musli_zerocopy::{endian, Endian, OwnedBuf, Ref, ZeroCopy};
@@ -107,10 +106,8 @@ where
 {
     /// Construct new value wrapper with the specified [`ByteOrder`].
     ///
-    /// # Panics
-    ///
-    /// Panics if we try to use this with a `ZeroCopy` type that cannot be
-    /// byte-ordered.
+    /// Using this with a `ZeroCopy` type that cannot be byte-ordered is a
+    /// compile error:
     ///
     /// ```compile_fail
     /// use musli_zerocopy::{endian, Endian};

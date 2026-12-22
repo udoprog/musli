@@ -7,7 +7,7 @@ rust-version = "1.85"
 description = """
 Refreshingly simple zero copy primitives by Müsli.
 """
-documentation = "https://docs.rs/musli"
+documentation = "https://docs.rs/musli-zerocopy"
 readme = "README.md"
 repository = "https://github.com/udoprog/musli"
 license = "MIT OR Apache-2.0"
