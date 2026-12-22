@@ -431,7 +431,8 @@ impl Error {
     /// connection to send it over.
     ///
     /// This is the error which is produced if a request is performed while the
-    /// service is not connected or after it has been dropped. Since the server
+    /// service is not connected, after it has been dropped, or over a
+    /// [`Channel`] from before the service reconnected. Since the server
     /// never saw the request, it is safe to send it again once the connection
     /// is open. See [`Handle::wait_until_open`] for how to wait until the
     /// connection is available.
@@ -817,12 +818,15 @@ enum Command {
     /// Send an already encoded message and register a pending response.
     Send {
         serial: u32,
+        /// The connection the message was encoded for.
+        generation: u32,
         mode: Mode,
         data: Vec<u8>,
         pending: Pending,
     },
-    /// Cleanly disconnect a channel.
-    Disconnect { channel: ChannelId },
+    /// Cleanly disconnect a channel which was opened over the connection
+    /// `generation`.
+    Disconnect { channel: ChannelId, generation: u32 },
     /// Close the service, causing [`Service::run`] to return.
     Close,
 }
@@ -838,7 +842,7 @@ enum Pending {
     },
     /// A channel being opened.
     Channel {
-        reply: oneshot::Sender<Result<ChannelId>>,
+        reply: oneshot::Sender<Result<(ChannelId, u32)>>,
     },
 }
 
@@ -863,6 +867,12 @@ impl Pending {
 struct Shared {
     tx: mpsc::UnboundedSender<Command>,
     serial: AtomicU32,
+    /// Identifies the current connection, changed every time a socket is
+    /// established.
+    ///
+    /// What belongs to one connection means nothing to the next, since the
+    /// server hands out the same channel ids again.
+    generation: AtomicU32,
     state: watch::Sender<State>,
     broadcasts: Mutex<Broadcasts>,
     /// Set once the service driving this state is gone, at which point no
@@ -883,6 +893,11 @@ impl Shared {
     #[inline]
     fn next_serial(&self) -> u32 {
         self.serial.fetch_add(1, Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn generation(&self) -> u32 {
+        self.generation.load(Ordering::Acquire)
     }
 
     #[inline]
@@ -1239,6 +1254,7 @@ where
         let shared = Arc::new(Shared {
             tx,
             serial: AtomicU32::new(0),
+            generation: AtomicU32::new(0),
             state,
             broadcasts: Mutex::new(Broadcasts::new()),
             gone: AtomicBool::new(false),
@@ -1596,6 +1612,7 @@ where
     /// Install a newly established socket.
     fn established(&mut self, socket: T::Socket) {
         tracing::debug!("Connection established");
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
         self.socket = Some(socket);
         self.negotiating = false;
         self.next_attempt = None;
@@ -1684,11 +1701,14 @@ where
         match command {
             Command::Send {
                 serial,
+                generation,
                 mode,
                 data,
                 pending,
             } => {
-                let Some(socket) = self.socket.as_mut() else {
+                let current = generation == self.shared.generation();
+
+                let Some(socket) = self.socket.as_mut().filter(|_| current) else {
                     pending.error(Error::not_connected());
                     return;
                 };
@@ -1703,7 +1723,17 @@ where
                     existing.error(Error::new(ErrorKind::Cancelled));
                 }
             }
-            Command::Disconnect { channel } => {
+            Command::Disconnect {
+                channel,
+                generation,
+            } => {
+                // NB: The server closed the channel along with the connection
+                // it was opened over, and its id may since have been handed to
+                // another channel over the current one.
+                if generation != self.shared.generation() {
+                    return;
+                }
+
                 if let Err(error) = self.send_disconnect(channel).await {
                     self.on_error.call(error);
                 }
@@ -1929,7 +1959,7 @@ where
                 self.emit_state(State::Open);
             }
             Pending::Channel { reply } => {
-                _ = reply.send(Ok(header.channel));
+                _ = reply.send(Ok((header.channel, self.shared.generation())));
             }
             Pending::Request { id, reply } => {
                 let format = Self::body_format(&header)?;
@@ -2164,8 +2194,14 @@ impl Handle {
     ///
     /// Note that a channel is scoped to the connection it was opened over. If
     /// the connection is lost and re-established, any channel opened over the
-    /// old connection is stale and has to be opened again.
+    /// old connection is stale and has to be opened again. Requests over a stale
+    /// channel fail with an error for which [`Error::is_not_connected`] holds,
+    /// and dropping one does nothing.
     pub async fn channel(&self) -> Result<Channel> {
+        // NB: Read before the state, so that a connection which is replaced in
+        // between is noticed by the service.
+        let generation = self.shared.generation();
+
         if !self.shared.is_open() {
             return Err(Error::not_connected());
         }
@@ -2190,6 +2226,7 @@ impl Handle {
 
         self.shared.send(Command::Send {
             serial,
+            generation,
             mode,
             data,
             pending: Pending::Channel { reply },
@@ -2201,9 +2238,12 @@ impl Handle {
             )));
         };
 
+        let (id, generation) = result?;
+
         Ok(Channel {
             shared: self.shared.clone(),
-            id: result?,
+            id,
+            generation,
         })
     }
 
@@ -2215,6 +2255,7 @@ impl Handle {
         RequestBuilder {
             shared: &self.shared,
             channel: ChannelId::NONE,
+            generation: None,
             body: EmptyBody,
         }
     }
@@ -2389,6 +2430,8 @@ impl fmt::Debug for Handle {
 pub struct Channel {
     shared: Arc<Shared>,
     id: ChannelId,
+    /// The connection the channel was opened over.
+    generation: u32,
 }
 
 impl Channel {
@@ -2417,6 +2460,7 @@ impl Channel {
         RequestBuilder {
             shared: &self.shared,
             channel: self.id,
+            generation: Some(self.generation),
             body: EmptyBody,
         }
     }
@@ -2445,7 +2489,10 @@ impl Channel {
 impl Drop for Channel {
     #[inline]
     fn drop(&mut self) {
-        _ = self.shared.send(Command::Disconnect { channel: self.id });
+        _ = self.shared.send(Command::Disconnect {
+            channel: self.id,
+            generation: self.generation,
+        });
     }
 }
 
@@ -2466,6 +2513,8 @@ impl fmt::Debug for Channel {
 pub struct RequestBuilder<'a, B> {
     shared: &'a Arc<Shared>,
     channel: ChannelId,
+    /// The connection `channel` was opened over, if any.
+    generation: Option<u32>,
     body: B,
 }
 
@@ -2479,6 +2528,7 @@ impl<'a, B> RequestBuilder<'a, B> {
         RequestBuilder {
             shared: self.shared,
             channel: self.channel,
+            generation: self.generation,
             body,
         }
     }
@@ -2497,8 +2547,18 @@ where
     pub async fn send_raw(self) -> Result<RawPacket> {
         let id = <B::Endpoint as api::Endpoint>::ID;
 
+        // NB: Read before the state, so that a connection which is replaced in
+        // between is noticed by the service.
+        let generation = self.shared.generation();
+
         if !self.shared.is_open() {
             return Err(Error::not_connected());
+        }
+
+        if self.generation.is_some_and(|g| g != generation) {
+            return Err(Error::new(ErrorKind::NotConnected(
+                "Channel belongs to an earlier connection",
+            )));
         }
 
         let serial = self.shared.next_serial();
@@ -2533,6 +2593,7 @@ where
 
         self.shared.send(Command::Send {
             serial,
+            generation,
             mode,
             data,
             pending: Pending::Request { id, reply },

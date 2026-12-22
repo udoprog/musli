@@ -2345,7 +2345,19 @@ mod raw_server {
         /// Accept one connection and send the hello, stating application
         /// version `app`, but leave the negotiation to the caller.
         pub(crate) async fn accept_hello(&self, app: u32) -> RawPeer {
+            let stream = self.accept_stream().await;
+            Self::handshake(stream, app).await
+        }
+
+        /// Accept one connection, but leave the websocket handshake to the
+        /// caller, so that the client keeps waiting for it.
+        pub(crate) async fn accept_stream(&self) -> TcpStream {
             let (stream, _) = timeout!(self.listener.accept()).expect("Failed to accept");
+            stream
+        }
+
+        /// Perform the websocket handshake over `stream` and send the hello.
+        pub(crate) async fn handshake(stream: TcpStream, app: u32) -> RawPeer {
             let socket =
                 timeout!(tokio_tungstenite029::accept_async(stream)).expect("Failed handshake");
             let mut peer = RawPeer { socket };
@@ -2379,12 +2391,25 @@ mod raw_server {
 
         /// Accept the negotiation `serial` asked for `format` with.
         pub(crate) async fn ack(&mut self, serial: u32, format: u32) {
-            let mut ack = Vec::new();
-            write_header(&mut ack, ids::VERSION, VERSION);
-            write_header(&mut ack, ids::RESPONSE_SERIAL, serial);
-            write_header(&mut ack, ids::RESPONSE_FORMAT, format);
-            ack.push(END_OF_HEADERS);
-            self.send(ack).await;
+            self.respond(serial, format, 0).await;
+        }
+
+        /// Answer `serial` with an empty body in `format`, over `channel`.
+        pub(crate) async fn respond(&mut self, serial: u32, format: u32, channel: u32) {
+            let mut data = Vec::new();
+            write_header(&mut data, ids::VERSION, VERSION);
+            write_header(&mut data, ids::RESPONSE_SERIAL, serial);
+            write_header(&mut data, ids::RESPONSE_FORMAT, format);
+            write_header(&mut data, ids::RESPONSE_CHANNEL, channel);
+            data.push(END_OF_HEADERS);
+            self.send(data).await;
+        }
+
+        /// Receive a request to open a channel and answer it with `channel`.
+        pub(crate) async fn open_channel(&mut self, channel: u32) {
+            let (serial, id, _) = self.request().await;
+            assert_eq!(id, u32::from(MessageId::CONNECT.get()));
+            self.respond(serial, 0, channel).await;
         }
 
         /// Wait for the client to go away, ignoring keepalive traffic.
@@ -2427,7 +2452,7 @@ mod raw_server {
 
         /// Receive the next binary request, returning its serial, id and
         /// format.
-        async fn request(&mut self) -> (u32, u32, u32) {
+        pub(crate) async fn request(&mut self) -> (u32, u32, u32) {
             let (serial, id, format, _) = self.request_full().await;
             (serial, id, format)
         }
@@ -4762,5 +4787,105 @@ mod metadata {
         assert_eq!(server.upgrades(), 1);
 
         server.shutdown().await;
+    }
+}
+
+/// What the native client does with channels, against a server which hands out
+/// ids of its own choosing.
+mod client_channels {
+    use super::*;
+
+    use crate::raw_server::{RawPeer, RawServer};
+
+    /// Open a channel which `peer` gives the id `id`.
+    async fn open(handle: &Handle, peer: &mut RawPeer, id: u16) -> client::Channel {
+        let (channel, ()) = tokio::join!(
+            async { timeout!(handle.channel()) },
+            peer.open_channel(u32::from(id))
+        );
+
+        let channel = channel.expect("Failed to open channel");
+        assert_eq!(channel.id(), ChannelId::from_u16(id));
+        channel
+    }
+
+    /// Perform a request over `channel`, which has to be the next thing `peer`
+    /// receives.
+    async fn assert_usable(channel: &client::Channel, peer: &mut RawPeer) {
+        let (result, ()) = tokio::join!(
+            async { timeout!(channel.request().body(api::HangRequest).send()) },
+            async {
+                let (serial, id, format) = peer.request().await;
+                assert_eq!(id, u32::from(api::Hang::ID.get()));
+                peer.respond(serial, format, 0).await;
+            }
+        );
+
+        result.expect("Request failed");
+    }
+
+    async fn assert_disconnected(peer: &mut RawPeer) {
+        let (_, id, _) = peer.request().await;
+        assert_eq!(id, u32::from(MessageId::DISCONNECT.get()));
+    }
+
+    /// The server gives a new channel the id one had before the client
+    /// reconnected. Dropping the old one must not close the new one.
+    #[tokio::test]
+    async fn a_stale_channel_leaves_the_new_connection_alone() {
+        let server = RawServer::bind().await;
+        let client = TestClient::new(&server.url());
+
+        let mut peer = server.accept().await;
+        let handle = client.open().await;
+        let mut states = handle.on_state_change();
+        let stale = open(handle, &mut peer, 7).await;
+
+        drop(peer);
+        assert!(timeout!(states.wait_until(ClientState::Closed)));
+
+        let mut peer = server.accept().await;
+        assert!(timeout!(states.wait_until(ClientState::Open)));
+        let channel = open(handle, &mut peer, 7).await;
+
+        let error = timeout!(stale.request().body(api::HangRequest).send())
+            .expect_err("Expected the stale channel to be refused");
+        assert!(error.is_not_connected(), "{error}");
+
+        drop(stale);
+        assert_usable(&channel, &mut peer).await;
+
+        drop(channel);
+        assert_disconnected(&mut peer).await;
+        client.close().await;
+    }
+
+    /// A channel dropped while the client is connecting must not be
+    /// disconnected ahead of the negotiation, which the server refuses.
+    #[tokio::test]
+    async fn a_channel_dropped_while_connecting_sends_nothing() {
+        let server = RawServer::bind().await;
+        let client = TestClient::new(&server.url());
+
+        let mut peer = server.accept().await;
+        let handle = client.open().await;
+        let mut states = handle.on_state_change();
+        let stale = open(handle, &mut peer, 7).await;
+
+        drop(peer);
+        assert!(timeout!(states.wait_until(ClientState::Closed)));
+
+        let stream = server.accept_stream().await;
+        drop(stale);
+
+        // NB: This asserts that the first message is the negotiation.
+        let mut peer = RawServer::handshake(stream, 0).await;
+        let (serial, format, _) = peer.negotiation().await;
+        peer.ack(serial, format).await;
+
+        assert!(timeout!(states.wait_until(ClientState::Open)));
+        let channel = open(handle, &mut peer, 8).await;
+        assert_usable(&channel, &mut peer).await;
+        client.close().await;
     }
 }

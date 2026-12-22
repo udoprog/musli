@@ -84,11 +84,15 @@ impl ClientImpl for MockImpl {
     }
 }
 
-fn request(serial: u32) -> (Command, oneshot::Receiver<Result<RawPacket>>) {
+fn request(
+    service: &Service<MockImpl>,
+    serial: u32,
+) -> (Command, oneshot::Receiver<Result<RawPacket>>) {
     let (reply, rx) = oneshot::channel();
 
     let command = Command::Send {
         serial,
+        generation: service.shared.generation(),
         mode: Mode::Binary,
         data: Vec::new(),
         pending: Pending::Request {
@@ -109,8 +113,8 @@ async fn replaced_request_is_cancelled() {
     let mut service: Service<MockImpl> = connect::<MockImpl>("mock://").build();
     service.socket = Some(MockSocket);
 
-    let (first, mut first_rx) = request(7);
-    let (second, mut second_rx) = request(7);
+    let (first, mut first_rx) = request(&service, 7);
+    let (second, mut second_rx) = request(&service, 7);
 
     service.command(first).await;
     assert!(first_rx.try_recv().is_err(), "Still pending");
@@ -187,7 +191,7 @@ async fn negotiating(service: &mut Service<MockImpl>) -> oneshot::Receiver<Resul
     service.send_negotiate().await;
     assert!(service.negotiating);
 
-    let (command, rx) = request(100);
+    let (command, rx) = request(service, 100);
     service.command(command).await;
     rx
 }
@@ -384,7 +388,7 @@ async fn negotiating_invalid(
 ) -> oneshot::Receiver<Result<RawPacket>> {
     service.established(MockSocket);
 
-    let (command, rx) = request(100);
+    let (command, rx) = request(service, 100);
     service.command(command).await;
 
     service.send_negotiate().await;
