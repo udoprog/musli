@@ -1441,6 +1441,51 @@ fn reconnect(service: &Service<MockImpl>) {
     open_session(service);
 }
 
+/// A browser fires an `error` event followed by a `close` event for a failed
+/// attempt to connect. Together they used to double the wait twice.
+#[test]
+fn failed_attempt_doubles_the_wait_once() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    take_ops();
+
+    for expected in [500, 1000, 2000, 4000, 4000] {
+        service.shared.close_and_reconnect().unwrap();
+        service.shared.socket_closed(1006, "").unwrap();
+
+        assert_eq!(take_delays(), vec![expected]);
+        assert_eq!(take_ops(), vec![Op::Close]);
+        assert_eq!(fire_timers(), 1);
+        assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
+    }
+
+    // The wait starts over once a connection which opened is lost.
+    open_session(&service);
+    service.shared.close_and_reconnect().unwrap();
+    service.shared.socket_closed(1006, "").unwrap();
+    assert_eq!(take_delays(), vec![INITIAL_TIMEOUT]);
+    assert_eq!(pending_timers(), 1);
+}
+
+/// Either event is enough for a failed attempt to be retried.
+#[test]
+fn failed_attempt_is_retried_after_a_single_event() {
+    let error = |service: &Service<MockImpl>| service.shared.close_and_reconnect();
+    let close = |service: &Service<MockImpl>| service.shared.socket_closed(1006, "");
+
+    for event in [&error as &dyn Fn(&Service<MockImpl>) -> Result<()>, &close] {
+        let (builder, _) = builder(Connect::url(String::from(URL)));
+        let service = builder.build();
+        take_ops();
+
+        event(&service).unwrap();
+
+        assert_eq!(take_delays(), vec![500]);
+        assert_eq!(fire_timers(), 1);
+        assert_eq!(take_ops(), vec![Op::Close, Op::Connect(String::from(URL))]);
+    }
+}
+
 /// The generation counts how many times the connection has opened.
 #[test]
 fn generation_counts_opens() {
