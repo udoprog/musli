@@ -11,7 +11,7 @@
 //! * [`Ref<T>`] where `T: ?Sized` is a wide pointer encoding both a plain
 //!   pointer and a size to a typed reference where `T` implements
 //!   [`UnsizedZeroCopy`]. It loads into `&T` and is implemented by types such
-//!   as `str` and `[u8]`.`
+//!   as `str` and `[u8]`.
 //!
 //! [`ZeroCopy`]: crate::traits::ZeroCopy
 //! [`UnsizedZeroCopy`]: crate::traits::UnsizedZeroCopy

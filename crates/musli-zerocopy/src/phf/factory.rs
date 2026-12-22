@@ -13,8 +13,8 @@ use crate::phf::{Entry, MapRef, SetRef};
 
 /// Store a map based on a perfect hash function into a buffer.
 ///
-/// This will utilize a perfect hash functions derived from the [`phf` crate] to
-/// construct a persistent hash set.
+/// This will utilize a perfect hash function derived from the [`phf` crate] to
+/// construct a persistent hash map.
 ///
 /// This returns a [`MapRef`] which can be bound into a [`Map`] through the
 /// [`bind()`] method for convenience.
@@ -80,8 +80,8 @@ where
 
 /// Store a set based on a perfect hash function into a buffer.
 ///
-/// This will utilize a perfect hash functions derived from the [`phf` crate] to
-/// construct a persistent hash map.
+/// This will utilize a perfect hash function derived from the [`phf` crate] to
+/// construct a persistent hash set.
 ///
 /// This returns a [`SetRef`] which can be bound into a [`Set`] through the
 /// [`bind()`] method for convenience.

@@ -128,7 +128,7 @@ This would result in the following buffer:
 0016: size -> 12
 ```
 
-What we see at offset `0016` is an 8 byte [`Ref<str>`]. The first field
+What we see at offset `0012` is an 8 byte [`Ref<str>`]. The first field
 stores the offset where to fetch the string, and the second field the length
 of the string.
 
@@ -207,16 +207,17 @@ type back from a raw buffer:
 * The *alignment* of the buffer. Which you can read through [`requested()`].
   On the receiving end we need to ensure that the buffer follow this
   alignment. Dynamically this can be achieved by loading the buffer using
-  [`aligned_buf(bytes, align)`]. Networked applications might simply agree
-  to use a particular alignment up front which equals the largest possible
-  alignment of data that are exchanged. This alignment has to be compatible
-  with the types being coerced. Note that alignment requirements might
-  differ from one architecture to another[^alignment], so simply picking a
-  value like 16 (which is a typical max value for [`max_align_t`]) might be
-  appropriate.
-* The *endianness* of the machine which produced the buffer. Any numerical
-  elements will in native endian ordering, so they would have to be adjusted
-  on the receiver if they differ.
+  [`aligned_buf_with(bytes, align)`]. Networked applications might simply
+  agree to use a particular alignment up front which equals the largest
+  possible alignment of data that are exchanged. This alignment has to be
+  compatible with the types being coerced. Note that alignment requirements
+  might differ from one architecture to another[^alignment], so simply
+  picking a value like 16 (which is a typical max value for
+  [`max_align_t`]) might be appropriate.
+* The *endianness* of the data. References are stored in the byte order of
+  the buffer, which is little endian by default. Plain numerical fields are
+  in the native byte order of the machine which produced the buffer, unless
+  they are wrapped in [`Endian<T, E>`].
 * The type definition which is being read which implements [`ZeroCopy`].
   This is `Custom` above. The [`ZeroCopy`] derive ensures that we can safely
   coerce a buffer into a reference of the type. The data might at worst be
@@ -298,16 +299,16 @@ assert_eq!(reference.offset(), 0);
 
 ## Portability
 
-By default archives will use the native [`ByteOrder`]. In order to construct
-and load a portable archive, the byte order in use has to be explicitly
-specified.
+By default references use the little endian [`ByteOrder`], while plain
+numerical fields such as `u32` use the native one. In order to construct and
+load a portable archive, the byte order of every field has to be specified.
 
-This is done by specifying the byte order in use during buffer construction
-and expliclty setting the `E` parameter in types which received it such as
-[`Ref<T, E, O>`].
+This is done by specifying the byte order in use during buffer construction,
+explicitly setting the `E` parameter in types which receive it such as
+[`Ref<T, E, O>`], and wrapping numerical fields in [`Endian<T, E>`].
 
-We can start of by defining a fully `Portable` archive structure, which
-received both size and [`ByteOrder`]. Note that it could also just
+We can start off by defining a fully `Portable` archive structure, which
+receives both size and [`ByteOrder`]. Note that it could also just
 explicitly specify a desired byte order but doing it like this makes it
 maximally flexible as an example:
 
@@ -383,21 +384,21 @@ Offset, the size of unsized values, and slice lengths are all limited to
 32-bits wide. This is done to save space by default.
 
 The pointer width on the system is checked at compile time, while trying to
-use an offset or a size larger than `2^32` will result in a panic.
+use an offset or a size of `2^32` or larger will result in a panic.
 
-Example of using an address larger than `2^32` causing a panic:
+Example of using an address of `2^32` causing a panic:
 
 ```rust
 Ref::<Custom>::new(1usize << 32);
 ```
 
-Example panic using a [`Ref<\[T\]>`] with a length larger than `2^32`:
+Example panic using a [`Ref<\[T\]>`] with a length of `2^32`:
 
 ```rust
 Ref::<[Custom]>::with_metadata(0u32, 1usize << 32);
 ```
 
-Example panic using an [`Ref<str>`] value with a size larger than `2^32`:
+Example panic using an [`Ref<str>`] value with a size of `2^32`:
 
 ```rust
 Ref::<str>::with_metadata(0u32, 1usize << 32);
@@ -410,7 +411,9 @@ If you really want to change this limit, you can modify it by setting the
 default `O` parameter on the various [`Size`]-dependent types:
 
 The available [`Size`] implementations are:
+* `u8` and `u16` for smaller pointers.
 * `u32` for 32-bit sized pointers (the default).
+* `u64` for 64-bit sized pointers, on 64-bit platforms.
 * `usize` for target-dependently sized pointers.
 
 ```rust
@@ -458,9 +461,10 @@ buf.store(&Custom { reference, slice, unsize })?;
 
 <br>
 
-[`aligned_buf(bytes, align)`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/pointer/trait.Size.html
+[`aligned_buf_with(bytes, align)`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/buf/fn.aligned_buf_with.html
 [`benchmarks`]: https://udoprog.github.io/musli/benchmarks/
 [`ByteOrder`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/endian/trait.ByteOrder.html
+[`Endian<T, E>`]: https://docs.rs/musli-zerocopy/latest/musli_zerocopy/endian/struct.Endian.html
 [`hashbrown` crate]: https://docs.rs/hashbrown
 [`max_align_t`]: https://en.cppreference.com/w/cpp/types/max_align_t.html
 [`phf` crate]: https://docs.rs/phf
