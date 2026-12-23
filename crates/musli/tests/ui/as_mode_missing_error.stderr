@@ -5,7 +5,7 @@ error[E0277]: `Ipv4Addr` cannot be encoded in the mode `Packed`
    |           ^^^^^^^^ the trait `Encode<Packed>` is not implemented for `Ipv4Addr`
    |
    = note: `Ipv4Addr` has to derive or implement `Encode`, or the field has to specify how to encode it with `#[musli(with = <path>)]`
-   = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to encode it in a default mode instead
+   = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to encode it in a default mode instead
 help: `Ipv4Addr` implements trait `Encode<M>`
   --> $WORKSPACE/crates/musli-core/src/impls/net.rs
    |
@@ -22,7 +22,7 @@ error[E0277]: `Ipv4Addr` cannot be encoded in the mode `Packed`
   |          ^^^^^^ the trait `Encode<Packed>` is not implemented for `Ipv4Addr`
   |
   = note: `Ipv4Addr` has to derive or implement `Encode`, or the field has to specify how to encode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to encode it in a default mode instead
+  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to encode it in a default mode instead
 help: `Ipv4Addr` implements trait `Encode<M>`
  --> $WORKSPACE/crates/musli-core/src/impls/net.rs
   |
@@ -40,7 +40,7 @@ error[E0277]: `Ipv4Addr` cannot be decoded in the mode `Packed` with the allocat
    |           ^^^^^^^^ the trait `Decode<'_, Packed, __A>` is not implemented for `Ipv4Addr`
    |
    = note: `Ipv4Addr` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`
-   = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to decode it in a default mode instead
+   = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead
 help: `Ipv4Addr` implements trait `Decode<'de, M, A>`
   --> $WORKSPACE/crates/musli-core/src/impls/net.rs
    |
@@ -61,7 +61,7 @@ error[E0277]: `Ipv4Addr` cannot be decoded in the mode `Packed` with the allocat
   |                ^^^^^^ the trait `Decode<'_, Packed, __A>` is not implemented for `Ipv4Addr`
   |
   = note: `Ipv4Addr` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to decode it in a default mode instead
+  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead
 help: `Ipv4Addr` implements trait `Decode<'de, M, A>`
  --> $WORKSPACE/crates/musli-core/src/impls/net.rs
   |

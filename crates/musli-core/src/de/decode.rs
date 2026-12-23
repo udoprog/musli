@@ -54,7 +54,7 @@ use super::Decoder;
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be decoded in the mode `{M}` with the allocator `{A}`",
     note = "`{Self}` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`",
-    note = "a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to decode it in a default mode instead"
+    note = "a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead"
 )]
 pub trait Decode<'de, M, A>: Sized
 where

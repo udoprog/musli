@@ -55,7 +55,7 @@ specified with `#[musli(mode = <path>)]`.
 A `<path>` which is `Binary` or `Text`, or which ends with `mode::Binary` or
 `mode::Text` like `musli::mode::Text`, always refers to the default mode of that
 name. Any other path is a custom mode, which has to be written the same way every
-time it is used in a type.
+time it is used in a type: `Alt` and `crate::Alt` count as two different modes.
 
 This allows for building multiple distinct implementations of `Encode` and
 `Decode` in parallel which has different behaviors. See [modes](#modes) for more
@@ -235,6 +235,68 @@ let data = musli::wire::to_vec(&Struct(42))?;
 let actual: u32 = musli::wire::from_slice(&data)?;
 assert_eq!(actual, 42u32);
 Ok::<_, musli::wire::Error>(())
+```
+
+<br>
+
+#### `#[musli(as = <path>)]`
+
+Encode and decode every field in the mode `<path>`, instead of the mode of the
+container. This includes the fields of every variant in an enum, and is the same
+as using [`#[musli(as = <path>)]`](#muslias--path-1) on each of them.
+
+Combine it with `#[musli(mode = <path>)]` to only change the mode of the fields
+in a [custom mode](#modes) which their types do not support.
+
+* A field which has an `as` of its own uses that instead. A field which supports
+  the custom mode specifies it, like `#[musli(mode = Packed, as = Packed)]`.
+* The functions used by [`#[musli(with = <path>)]`](#musliwith--path) and similar
+  are also called in the mode `<path>`.
+* The field of a [`#[musli(transparent)]`](#muslitransparent) container or
+  variant is encoded and decoded in the mode `<path>`.
+* Type parameters have to support the modes of the fields which use them. One
+  which is not used, or only by skipped fields, has to support `<path>`.
+* The names of fields and variants, and the tag of an enum, are still encoded in
+  the mode of the container.
+
+It is an error if it has no effect, because the type has no fields or because
+`<path>` is the mode which is already in use.
+
+<br>
+
+##### Examples
+
+```rust
+use std::net::Ipv4Addr;
+
+use musli::{Decode, Encode};
+
+enum Packed {}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(mode = Packed, packed)]
+struct Version(u8, u8);
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(mode = Packed, packed, as = Binary)]
+struct Peer {
+    addr: Ipv4Addr,
+    gateway: Option<Ipv4Addr>,
+    #[musli(mode = Packed, as = Packed)]
+    version: Version,
+}
+
+let encoding = musli::storage::Encoding::new().with_mode::<Packed>();
+
+let peer = Peer {
+    addr: Ipv4Addr::LOCALHOST,
+    gateway: Some(Ipv4Addr::LOCALHOST),
+    version: Version(1, 2),
+};
+
+let data = encoding.to_vec(&peer)?;
+assert_eq!(encoding.from_slice::<Peer>(&data)?, peer);
+# Ok::<_, musli::storage::Error>(())
 ```
 
 <br>
@@ -1706,6 +1768,10 @@ support it. Every type should support [`Binary`] and [`Text`], so using either
 of them always works. Combine it with `#[musli(mode = <path>)]` to only change
 the mode of the field in the custom mode.
 
+To change the mode of every field, use
+[`#[musli(as = <path>)]`](#muslias--path) on the container. This attribute
+overrides it.
+
 The mode also applies to everything inside of the field, and to the functions
 used by `#[musli(with = <path>)]` and similar. If the field uses a type
 parameter, the parameter has to support the mode which is specified instead of
@@ -2187,7 +2253,7 @@ sibling attributes will be added to the given *alternative* mode, rather the
 Every type should support [`Binary`] and [`Text`]. A custom mode is only
 supported by types which mention it, and by containers like `Vec<T>` which pass
 it on to what they contain. To use any other type in a custom mode, specify which
-mode to use instead with [`#[musli(as = <path>)]`](#muslias--path):
+mode to use instead with [`#[musli(as = <path>)]`](#muslias--path-1):
 
 ```rust
 use std::net::Ipv4Addr;
@@ -2206,6 +2272,52 @@ struct Peer {
 
 Apart from types defined in other crates, this is needed for network addresses,
 paths, OS strings, `Result<T, U>`, and fields using `musli::serde`.
+
+If this applies to most fields, specify the mode once with
+[`#[musli(as = <path>)]`](#muslias--path) on the container instead.
+
+<br>
+
+### Generic modes
+
+A custom mode can have parameters, such as one which changes a few details of
+either default mode. Every mode which is used has to be specified, since a derive
+only implements the modes which are mentioned:
+
+```rust
+use std::marker::PhantomData;
+
+use musli::mode::{Binary, Text};
+use musli::{Decode, Encode};
+
+/// Used to communicate with peers which expect an older model.
+struct OlderPeers<M>(PhantomData<M>);
+
+#[derive(Encode, Decode)]
+#[musli(mode = OlderPeers<Binary>, as = Binary)]
+#[musli(mode = OlderPeers<Text>, name_all = "name", as = Text)]
+struct Person {
+    #[musli(mode = OlderPeers<Text>, name = "nick")]
+    name: String,
+    #[musli(mode = OlderPeers<Binary>, skip)]
+    #[musli(mode = OlderPeers<Text>, skip)]
+    age: u32,
+}
+
+let person = Person { name: String::from("Plato"), age: 84 };
+
+let older = musli::json::Encoding::new().with_mode::<OlderPeers<Text>>();
+assert_eq!(older.to_string(&person)?, r#"{"nick":"Plato"}"#);
+assert_eq!(musli::json::to_string(&person)?, r#"{"name":"Plato","age":84}"#);
+
+let older = musli::json::Encoding::new().with_mode::<OlderPeers<Binary>>();
+assert_eq!(older.to_string(&person)?, r#"{"0":"Plato"}"#);
+# Ok::<_, musli::json::Error>(())
+```
+
+`Binary` and `Text` do not have to be imported when they are the whole path, like
+in `as = Binary`. As a parameter they are resolved like any other type, so
+`as = OlderPeers<Binary>` needs `Binary` to be in scope.
 
 <br>
 

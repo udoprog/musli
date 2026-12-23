@@ -58,6 +58,8 @@ impl Parameters {
 
 pub(crate) struct Build<'a> {
     pub(crate) mode: Mode<'a>,
+    /// The default mode of fields, if it is not the mode being implemented.
+    pub(crate) as_mode: Option<ModePath<'a>>,
     pub(crate) input: &'a syn::DeriveInput,
     pub(crate) cx: &'a Ctxt,
     pub(crate) bounds: &'a [(Span, MusliBound)],
@@ -76,8 +78,8 @@ pub(crate) struct Build<'a> {
 impl<'a> Build<'a> {
     /// Get the modes which the type parameter `param` has to support.
     ///
-    /// These are the modes of the fields which mention it, or the mode being
-    /// implemented if there are none.
+    /// These are the modes of the fields which mention it, or the default mode
+    /// of fields if there are none.
     pub(crate) fn param_modes(&self, param: &syn::Ident) -> Vec<ModePath<'a>> {
         let mut modes = Vec::new();
         let mut seen = HashSet::new();
@@ -100,7 +102,7 @@ impl<'a> Build<'a> {
         }
 
         if modes.is_empty() {
-            modes.push(self.mode.mode_path);
+            modes.push(self.as_mode.unwrap_or(self.mode.mode_path));
         }
 
         modes
@@ -653,8 +655,11 @@ pub(crate) fn setup<'a>(
     let enum_tag = e.type_attr.tag_value(&mode).map(|(s, _)| *s);
     let enum_content = e.type_attr.content_value(&mode).map(|(s, _)| *s);
 
+    let as_mode = container_as_mode(e, &mode);
+
     Ok(Build {
         mode,
+        as_mode,
         input: e.input,
         cx: &e.cx,
         bounds,
@@ -870,6 +875,12 @@ fn setup_variant<'a>(
     }
 }
 
+/// The mode which the container specifies for its fields, if it is not its own.
+fn container_as_mode<'a>(e: &'a Expander, mode: &Mode<'a>) -> Option<ModePath<'a>> {
+    let (_, ident) = e.type_attr.as_mode(mode)?;
+    ident.as_mode(mode)
+}
+
 fn setup_field<'a>(
     e: &'a Expander,
     mode: &Mode<'a>,
@@ -878,10 +889,21 @@ fn setup_field<'a>(
     patterns: Option<&mut Punctuated<syn::FieldPat, Token![,]>>,
     allocator: &syn::Type,
 ) -> Field<'a> {
-    let as_mode = data.attr.as_mode_expanded(mode);
-    let encode_path = data.attr.encode_path_expanded(mode, data.span);
-    let decode_path = data.attr.decode_path_expanded(mode, data.span, allocator);
-    let size_hint_path = data.attr.size_hint_path_expanded(mode, data.span);
+    let as_mode = match data.attr.as_mode(mode) {
+        Some((_, ident)) => ident.as_mode(mode),
+        None => container_as_mode(e, mode),
+    };
+
+    let field_mode = match as_mode {
+        Some(path) => mode.with_path(path),
+        None => *mode,
+    };
+
+    let encode_path = data.attr.encode_path_expanded(&field_mode, data.span);
+    let decode_path = data
+        .attr
+        .decode_path_expanded(&field_mode, data.span, allocator);
+    let size_hint_path = data.attr.size_hint_path_expanded(&field_mode, data.span);
 
     let (name, name_span) = expander::expand_name(data, mode, name_all, data.ident);
     let pattern = data.attr.pattern(mode);

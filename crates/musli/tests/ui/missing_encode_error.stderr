@@ -10,7 +10,7 @@ help: the trait `Encode<musli::mode::Binary>` is not implemented for `Foreign`
 3 | struct Foreign;
   | ^^^^^^^^^^^^^^
   = note: `Foreign` has to derive or implement `Encode`, or the field has to specify how to encode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to encode it in a default mode instead
+  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to encode it in a default mode instead
   = help: the following other types implement trait `Encode<M>`:
             Ipv4Addr
             Ipv6Addr
@@ -33,7 +33,7 @@ help: the trait `Encode<Text>` is not implemented for `Foreign`
 3 | struct Foreign;
   | ^^^^^^^^^^^^^^
   = note: `Foreign` has to derive or implement `Encode`, or the field has to specify how to encode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to encode it in a default mode instead
+  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to encode it in a default mode instead
   = help: the following other types implement trait `Encode<M>`:
             Ipv4Addr
             Ipv6Addr

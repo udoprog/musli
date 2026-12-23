@@ -10,7 +10,7 @@ help: the trait `Decode<'_, musli::mode::Binary, __A>` is not implemented for `F
 3 | struct Foreign;
   | ^^^^^^^^^^^^^^
   = note: `Foreign` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to decode it in a default mode instead
+  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead
   = help: the following other types implement trait `Decode<'de, M, A>`:
             `&'de CStr` implements `Decode<'de, M, A>`
             `&'de [u8]` implements `Decode<'de, M, A>`
@@ -35,7 +35,7 @@ help: the trait `Decode<'_, Text, __A>` is not implemented for `Foreign`
 3 | struct Foreign;
   | ^^^^^^^^^^^^^^
   = note: `Foreign` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on a field to decode it in a default mode instead
+  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead
   = help: the following other types implement trait `Decode<'de, M, A>`:
             `&'de CStr` implements `Decode<'de, M, A>`
             `&'de [u8]` implements `Decode<'de, M, A>`

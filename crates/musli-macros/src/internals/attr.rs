@@ -43,6 +43,16 @@ pub(crate) struct ModeIdent {
 }
 
 impl ModeIdent {
+    /// Expand a mode specified by `#[musli(as = <path>)]`, unless it is the
+    /// mode which is already in use.
+    pub(crate) fn as_mode<'a>(&'a self, mode: &Mode<'a>) -> Option<ModePath<'a>> {
+        if mode.kind == Some(&self.kind) {
+            return None;
+        }
+
+        Some(self.mode_path(mode.prefix))
+    }
+
     /// Get the path of the mode, given the path to the crate as `prefix`.
     pub(crate) fn mode_path<'a>(&'a self, prefix: &'a syn::Path) -> ModePath<'a> {
         match &self.kind {
@@ -365,6 +375,9 @@ layer! {
         /// `#[musli(display)]`.
         #[example = "display"]
         display: (),
+        /// `#[musli(as = <path>)]`, the default of every field.
+        #[example = "as = <path>"]
+        as_mode: ModeIdent,
         @multiple
         /// Bounds in a where predicate.
         bounds: MusliBound,
@@ -382,6 +395,55 @@ impl TypeAttr {
         self.name_type(mode).is_none()
             && self.name_all(mode).is_none()
             && self.name_method(mode).is_none()
+    }
+
+    /// Report uses of `#[musli(as = <path>)]` which have no effect.
+    pub(crate) fn validate_as_mode(&self, cx: &Ctxt, has_fields: bool) {
+        fn specified(layer: &TypeLayer) -> impl Iterator<Item = &(Span, ModeIdent)> {
+            let OneOf {
+                encode,
+                decode,
+                any,
+            } = &layer.as_mode;
+
+            [any, encode, decode].into_iter().flatten()
+        }
+
+        if !has_fields {
+            let layers = core::iter::once(&self.root).chain(self.modes.iter().map(|(_, l)| l));
+
+            for (span, _) in layers.flat_map(specified) {
+                cx.error_span(
+                    *span,
+                    format_args!(
+                        "#[{ATTR}(as = <path>)] has no effect on a type without fields, since it only changes the mode of fields"
+                    ),
+                );
+            }
+
+            return;
+        }
+
+        // The mode of the type can be specified to undo another attribute,
+        // which is either in the root or in the same layer.
+        if specified(&self.root).next().is_some() {
+            return;
+        }
+
+        for (kind, layer) in &self.modes {
+            if specified(layer).any(|(_, ident)| ident.kind != *kind) {
+                continue;
+            }
+
+            for (span, _) in specified(layer) {
+                cx.error_span(
+                    *span,
+                    format_args!(
+                        "#[{ATTR}(as = <path>)] has no effect, since fields already use the mode of the type"
+                    ),
+                );
+            }
+        }
     }
 
     /// Indicates the state of enum tagging.
@@ -506,6 +568,13 @@ pub(crate) fn type_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> TypeAttr {
                 new.name_type.extend(ty.ty);
                 new.name_method.extend(ty.method);
                 new.name_format_with.extend(ty.format_with);
+                return Ok(());
+            }
+
+            if meta.path.is_ident("as") {
+                meta.input.parse::<Token![=]>()?;
+                new.as_mode
+                    .push((meta.path.span(), parse_mode(&meta, "as")?));
                 return Ok(());
             }
 
@@ -826,6 +895,13 @@ pub(crate) fn variant_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> VariantAttr 
                 return Ok(());
             }
 
+            if meta.path.is_ident("as") {
+                return Err(syn::Error::new_spanned(
+                    meta.path,
+                    format_args!("#[{ATTR}(as = <path>)] is not supported on variants, use it on the enum or on the fields of the variant"),
+                ));
+            }
+
             Err(syn::Error::new_spanned(
                 meta.path,
                 format_args!("#[{ATTR}] Unsupported variant attribute"),
@@ -929,27 +1005,6 @@ impl Field {
         }
     }
 
-    /// Get the mode which is used for the field, with the path of the mode
-    /// specified by `#[musli(as = <path>)]` if there is one.
-    fn mode_expanded<'a>(&'a self, mode: &Mode<'a>) -> Mode<'a> {
-        match self.as_mode_expanded(mode) {
-            Some(path) => mode.with_path(path),
-            None => *mode,
-        }
-    }
-
-    /// Expand the mode specified by `#[musli(as = <path>)]`, unless it is the
-    /// mode which is already in use.
-    pub(crate) fn as_mode_expanded<'a>(&'a self, mode: &Mode<'a>) -> Option<ModePath<'a>> {
-        let (_, ident) = self.as_mode(mode)?;
-
-        if mode.kind == Some(&ident.kind) {
-            return None;
-        }
-
-        Some(ident.mode_path(mode.prefix))
-    }
-
     /// Expand encode of the given field.
     pub(crate) fn encode_path_expanded<'a>(
         &'a self,
@@ -960,7 +1015,7 @@ impl Field {
             (span, DefaultOrCustom::Custom(encode_path.clone()))
         } else {
             let field_encoding = self.encoding(mode).map(|&(_, e)| e).unwrap_or_default();
-            let encode_path = self.mode_expanded(mode).encode_t_encode(field_encoding);
+            let encode_path = mode.encode_t_encode(field_encoding);
             (span, DefaultOrCustom::Default(encode_path))
         }
     }
@@ -976,9 +1031,7 @@ impl Field {
         }
 
         let field_encoding = self.encoding(mode).map(|&(_, e)| e).unwrap_or_default();
-        let encode_path = self
-            .mode_expanded(mode)
-            .encode_t_size_hint(field_encoding)?;
+        let encode_path = mode.encode_t_size_hint(field_encoding)?;
         Some((span, DefaultOrCustom::Default(encode_path)))
     }
 
@@ -993,9 +1046,7 @@ impl Field {
             (span, DefaultOrCustom::Custom(decode_path.clone()))
         } else {
             let field_encoding = self.encoding(mode).map(|&(_, e)| e).unwrap_or_default();
-            let decode_path = self
-                .mode_expanded(mode)
-                .decode_t_decode(field_encoding, allocator);
+            let decode_path = mode.decode_t_decode(field_encoding, allocator);
             (span, DefaultOrCustom::Default(decode_path))
         }
     }

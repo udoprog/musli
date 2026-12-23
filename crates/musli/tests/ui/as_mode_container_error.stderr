@@ -1,0 +1,41 @@
+error: #[musli(as = <path>)] has no effect on a type without fields, since it only changes the mode of fields
+ --> tests/ui/as_mode_container_error.rs:8:21
+  |
+8 | #[musli(mode = Alt, as = Binary)]
+  |                     ^^
+
+error: #[musli(as = <path>)] has no effect on a type without fields, since it only changes the mode of fields
+  --> tests/ui/as_mode_container_error.rs:12:21
+   |
+12 | #[musli(mode = Alt, as = Binary)]
+   |                     ^^
+
+error: #[musli(as = <path>)] has no effect, since fields already use the mode of the type
+  --> tests/ui/as_mode_container_error.rs:19:21
+   |
+19 | #[musli(mode = Alt, as = Alt)]
+   |                     ^^
+
+error: #[musli(as = <path>)] has no effect, since fields already use the mode of the type
+  --> tests/ui/as_mode_container_error.rs:25:21
+   |
+25 | #[musli(mode = Alt, as = Alt)]
+   |                     ^^
+
+error: #[musli] multiple as = <path> attributes specified
+  --> tests/ui/as_mode_container_error.rs:32:34
+   |
+32 | #[musli(mode = Alt, as = Binary, as = Text)]
+   |                                  ^^
+
+error: #[musli(as = <path>)] is not supported on variants, use it on the enum or on the fields of the variant
+  --> tests/ui/as_mode_container_error.rs:39:25
+   |
+39 |     #[musli(mode = Alt, as = Binary)]
+   |                         ^^
+
+error: #[musli(display)] cannot be combined with other type attributes, except for #[musli(crate)]
+  --> tests/ui/as_mode_container_error.rs:44:18
+   |
+44 | #[musli(display, as = Binary)]
+   |                  ^^
