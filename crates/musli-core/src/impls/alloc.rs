@@ -143,6 +143,7 @@ macro_rules! cow {
         $decode_packed:ident,
         $ty:ty, $source:ty,
         $decode_method:ident, $cx:pat,
+        $expecting:literal,
         |$owned:ident| $owned_expr:expr,
         |$borrowed:ident| $borrowed_expr:expr,
         |$reference:ident| $reference_expr:expr $(,)?
@@ -188,7 +189,7 @@ macro_rules! cow {
 
                     #[inline]
                     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                        write!(f, "a string")
+                        write!(f, $expecting)
                     }
 
                     #[inline]
@@ -232,6 +233,7 @@ cow! {
     IS_BITWISE_ENCODE,
     IS_BITWISE_DECODE,
     str, str, decode_string, _,
+    "a string",
     |owned| {
         match owned.into_std() {
             Ok(owned) => Cow::Owned(owned),
@@ -251,6 +253,7 @@ cow! {
     IS_BITWISE_ENCODE,
     IS_BITWISE_DECODE,
     CStr, [u8], decode_bytes, cx,
+    "a cstring",
     |owned| {
         match owned.into_std() {
             Ok(owned) => Cow::Owned(CString::from_vec_with_nul(owned).map_err(cx.map())?),
@@ -274,6 +277,7 @@ cow! {
     ENCODE_BYTES_PACKED,
     DECODE_BYTES_PACKED,
     [u8], [u8], decode_bytes, _,
+    "bytes",
     |owned| {
         match owned.into_std() {
             Ok(owned) => Cow::Owned(owned),
@@ -519,6 +523,11 @@ macro_rules! map {
             }
 
             #[inline]
+            fn size_hint(&self) -> Option<usize> {
+                Some(self.len())
+            }
+
+            #[inline]
             fn as_encode(&self) -> &Self::Encode {
                 self
             }
@@ -553,6 +562,11 @@ macro_rules! map {
 
                     Ok(())
                 })
+            }
+
+            #[inline]
+            fn size_hint(&self) -> Option<usize> {
+                Some(self.len())
             }
         }
 
@@ -711,6 +725,11 @@ macro_rules! smart_pointer {
                     E: Encoder<Mode = M>,
                 {
                     self.as_ref().encode(encoder)
+                }
+
+                #[inline]
+                fn size_hint(&self) -> Option<usize> {
+                    self.as_ref().size_hint()
                 }
 
                 #[inline]
@@ -972,10 +991,19 @@ where
                         }
 
                         #[inline]
-                        fn visit_ref(self, _: C, bytes: &[u8]) -> Result<Self::Ok, Self::Error> {
+                        fn visit_ref(self, cx: C, bytes: &[u8]) -> Result<Self::Ok, Self::Error> {
+                            let pairs = bytes.chunks_exact(2);
+
+                            if !pairs.remainder().is_empty() {
+                                return Err(cx.message(format_args!(
+                                    "Expected an even number of bytes in OsString::Windows, got {}",
+                                    bytes.len()
+                                )));
+                            }
+
                             let mut buf = Vec::with_capacity(bytes.len() / 2);
 
-                            for pair in bytes.chunks_exact(2) {
+                            for pair in pairs {
                                 let &[a, b] = pair else {
                                     continue;
                                 };
