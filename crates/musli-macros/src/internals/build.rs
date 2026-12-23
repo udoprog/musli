@@ -573,8 +573,26 @@ pub(crate) struct Field<'a> {
     pub(crate) default_attr: Option<(Span, Option<&'a syn::Path>)>,
     pub(crate) access: syn::Expr,
     pub(crate) member: syn::Member,
+    /// How the field is encoded, regardless of what is being derived.
+    pub(crate) encode_kind: FieldKind,
+    /// How the field is decoded, regardless of what is being derived.
+    pub(crate) decode_kind: FieldKind,
+    /// Whether the field might be absent when it is decoded, regardless of what
+    /// is being derived.
+    pub(crate) decode_optional: bool,
     pub(crate) var: syn::Ident,
     pub(crate) ty: &'a syn::Type,
+}
+
+/// How a field is encoded or decoded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldKind {
+    /// Through `Encode` or `Decode`.
+    Default,
+    /// Through a field encoding such as `#[musli(bytes)]`.
+    Encoding,
+    /// Through a custom path, or not at all.
+    Custom,
 }
 
 /// The condition under which encoding of a field is skipped.
@@ -1019,6 +1037,17 @@ fn setup_field<'a>(
         }
     };
 
+    let encode_kind = field_kind(data, mode, Only::Encode);
+    let decode_kind = field_kind(data, mode, Only::Decode);
+
+    let decode_optional = data
+        .attr
+        .is_default(&Mode {
+            only: Only::Decode,
+            ..*mode
+        })
+        .is_some();
+
     Field {
         span: data.span,
         index: data.index,
@@ -1034,8 +1063,29 @@ fn setup_field<'a>(
         default_attr,
         access,
         member,
+        encode_kind,
+        decode_kind,
+        decode_optional,
         var,
         ty: data.ty,
+    }
+}
+
+fn field_kind(data: &FieldData<'_>, mode: &Mode<'_>, only: Only) -> FieldKind {
+    let mode = Mode { only, ..*mode };
+
+    let custom = match only {
+        Only::Encode => data.attr.encode_path(&mode).is_some(),
+        Only::Decode => data.attr.decode_path(&mode).is_some(),
+    };
+
+    if custom || data.attr.skip(&mode).is_some() {
+        return FieldKind::Custom;
+    }
+
+    match data.attr.encoding(&mode) {
+        None | Some((_, FieldEncoding::Default)) => FieldKind::Default,
+        Some(..) => FieldKind::Encoding,
     }
 }
 

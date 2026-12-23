@@ -30,6 +30,7 @@ impl<M> Encode<M> for () {
 
     // Unit is always packed, since it is a ZST.
     const IS_BITWISE_ENCODE: bool = true;
+    const IS_ENCODE_VERBATIM: bool = false;
 
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
@@ -51,6 +52,7 @@ where
 {
     // Unit is always packed, since it is a ZST.
     const IS_BITWISE_DECODE: bool = true;
+    const IS_DECODE_VERBATIM: bool = false;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
@@ -66,6 +68,7 @@ impl<T, M> Encode<M> for marker::PhantomData<T> {
 
     // PhantomData is always packed, since it is a ZST.
     const IS_BITWISE_ENCODE: bool = true;
+    const IS_ENCODE_VERBATIM: bool = false;
 
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
@@ -87,6 +90,7 @@ where
 {
     // PhantomData is always packed, since it is a ZST.
     const IS_BITWISE_DECODE: bool = true;
+    const IS_DECODE_VERBATIM: bool = false;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
@@ -107,6 +111,7 @@ macro_rules! atomic_impl {
                 A: Allocator
             {
                 const IS_BITWISE_DECODE: bool = $bitwise;
+                const IS_ENCODE_BITWISE: bool = false;
 
                 fn decode<D>(decoder: D) -> Result<Self, D::Error>
                 where
@@ -119,6 +124,7 @@ macro_rules! atomic_impl {
             #[cfg(target_has_atomic = $size)]
             impl<M> Encode<M> for core::sync::atomic::$ty {
                 const IS_BITWISE_ENCODE: bool = false;
+                const IS_DECODE_BITWISE: bool = $bitwise;
 
                 type Encode = Self;
 
@@ -154,6 +160,7 @@ macro_rules! non_zero {
     ($ty:ty) => {
         impl<M> Encode<M> for $ty {
             const IS_BITWISE_ENCODE: bool = true;
+            const IS_DECODE_BITWISE: bool = false;
 
             type Encode = Self;
 
@@ -178,6 +185,7 @@ macro_rules! non_zero {
             // Non zero types are not considered packed during decoding, because
             // they cannot inhabit the bit pattern of all zeros.
             const IS_BITWISE_DECODE: bool = false;
+            const IS_ENCODE_BITWISE: bool = true;
 
             fn decode<D>(decoder: D) -> Result<Self, D::Error>
             where
@@ -233,8 +241,12 @@ impl<M, T, const N: usize> Encode<M> for [T; N]
 where
     T: Encode<M>,
 {
-    const IS_BITWISE_ENCODE: bool =
-        T::IS_BITWISE_ENCODE && core::mem::size_of::<T>() % core::mem::align_of::<T>() == 0;
+    // The length is only left out when an array is bitwise encoded, so it has to
+    // be bitwise decoded as well. An empty array has no elements to validate.
+    const IS_BITWISE_ENCODE: bool = T::IS_BITWISE_ENCODE
+        && (T::IS_DECODE_BITWISE || N == 0)
+        && core::mem::size_of::<T>() % core::mem::align_of::<T>() == 0;
+    const IS_ENCODE_VERBATIM: bool = false;
 
     type Encode = [T; N];
 
@@ -257,8 +269,11 @@ where
     T: Decode<'de, M, A>,
     A: Allocator,
 {
-    const IS_BITWISE_DECODE: bool =
-        T::IS_BITWISE_DECODE && core::mem::size_of::<T>() % core::mem::align_of::<T>() == 0;
+    // Must be the same as `IS_BITWISE_ENCODE`, see its implementation.
+    const IS_BITWISE_DECODE: bool = T::IS_ENCODE_BITWISE
+        && (T::IS_BITWISE_DECODE_FULL || N == 0)
+        && core::mem::size_of::<T>() % core::mem::align_of::<T>() == 0;
+    const IS_DECODE_VERBATIM: bool = false;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
@@ -378,6 +393,7 @@ impl<M> Encode<M> for bool {
     // A boolean is bitwise encodeable since it's guaranteed to inhabit a valid
     // bit pattern of one byte without padding.
     const IS_BITWISE_ENCODE: bool = true;
+    const IS_DECODE_BITWISE: bool = false;
 
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
@@ -400,6 +416,7 @@ where
     // A boolean is not packed during decoding since every bit pattern that
     // comes in is not necessarily valid.
     const IS_BITWISE_DECODE: bool = false;
+    const IS_ENCODE_BITWISE: bool = true;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
@@ -416,6 +433,7 @@ impl<M> Encode<M> for char {
     // A char bitwise encodeable since it's guaranteed to inhabit a valid bit
     // pattern of a u32 and can be bitwise copied when encoded.
     const IS_BITWISE_ENCODE: bool = true;
+    const IS_DECODE_BITWISE: bool = false;
 
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
@@ -438,6 +456,7 @@ where
     // A char is not packed during decoding since it's not guaranteed to inhabit
     // a valid bit pattern of a u32 and can not be bitwise copied when encoded.
     const IS_BITWISE_DECODE: bool = false;
+    const IS_ENCODE_BITWISE: bool = true;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
@@ -787,6 +806,8 @@ where
     T: Encode<M>,
 {
     const IS_BITWISE_ENCODE: bool = T::IS_BITWISE_ENCODE;
+    const IS_DECODE_BITWISE: bool = T::IS_DECODE_BITWISE;
+    const IS_ENCODE_VERBATIM: bool = T::IS_ENCODE_VERBATIM;
 
     type Encode = Self;
 
@@ -810,13 +831,17 @@ where
     A: Allocator,
 {
     const IS_BITWISE_DECODE: bool = T::IS_BITWISE_DECODE;
+    const IS_BITWISE_DECODE_FULL: bool = T::IS_BITWISE_DECODE_FULL;
+    const IS_ENCODE_BITWISE: bool = T::IS_ENCODE_BITWISE;
+    const IS_DECODE_VERBATIM: bool = T::IS_DECODE_VERBATIM;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
     where
         D: Decoder<'de, Mode = M, Allocator = A>,
     {
-        Ok(Wrapping(decoder.decode()?))
+        // Mirrors `encode`, which does not go through the encoder either.
+        Ok(Wrapping(T::decode(decoder)?))
     }
 }
 
@@ -825,6 +850,8 @@ where
     T: Encode<M>,
 {
     const IS_BITWISE_ENCODE: bool = T::IS_BITWISE_ENCODE;
+    const IS_DECODE_BITWISE: bool = T::IS_DECODE_BITWISE;
+    const IS_ENCODE_VERBATIM: bool = T::IS_ENCODE_VERBATIM;
 
     type Encode = Self;
 
@@ -848,13 +875,17 @@ where
     A: Allocator,
 {
     const IS_BITWISE_DECODE: bool = T::IS_BITWISE_DECODE;
+    const IS_BITWISE_DECODE_FULL: bool = T::IS_BITWISE_DECODE_FULL;
+    const IS_ENCODE_BITWISE: bool = T::IS_ENCODE_BITWISE;
+    const IS_DECODE_VERBATIM: bool = T::IS_DECODE_VERBATIM;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
     where
         D: Decoder<'de, Mode = M, Allocator = A>,
     {
-        Ok(Saturating(decoder.decode()?))
+        // Mirrors `encode`, which does not go through the encoder either.
+        Ok(Saturating(T::decode(decoder)?))
     }
 }
 

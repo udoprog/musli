@@ -1439,13 +1439,6 @@ pub(crate) enum DefaultOrCustom<'a> {
     Custom(syn::Path),
 }
 
-impl DefaultOrCustom<'_> {
-    #[inline]
-    pub(crate) fn is_default(&self) -> bool {
-        matches!(self, DefaultOrCustom::Default(..))
-    }
-}
-
 impl ToTokens for DefaultOrCustom<'_> {
     #[inline]
     fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
