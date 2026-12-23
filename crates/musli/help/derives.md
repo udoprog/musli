@@ -865,6 +865,41 @@ as in [`Binary`] mode where fields are named by index. A variant which is
 including the tag, so the names it expects have to be of the same type as the
 tag.
 
+This also means that a map in a transparent variant takes the tag as one of its
+entries when it's decoded, so it does not round trip. Use a variant with a named
+field or an [adjacently tagged](#adjacently-tagged) enum instead:
+
+```rust
+use std::collections::BTreeMap;
+use musli::{Encode, Decode};
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(tag = "type")]
+enum Internal {
+    Headers { headers: BTreeMap<String, String> },
+}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(tag = "type", content = "data")]
+enum Adjacent {
+    #[musli(transparent)]
+    Headers(BTreeMap<String, String>),
+}
+
+let headers = BTreeMap::from([(String::from("host"), String::from("example.com"))]);
+
+let value = Internal::Headers { headers: headers.clone() };
+let json = musli::json::to_string(&value)?;
+assert_eq!(json, r#"{"type":"Headers","headers":{"host":"example.com"}}"#);
+assert_eq!(musli::json::from_str::<Internal>(&json)?, value);
+
+let value = Adjacent::Headers(headers);
+let json = musli::json::to_string(&value)?;
+assert_eq!(json, r#"{"type":"Headers","data":{"host":"example.com"}}"#);
+assert_eq!(musli::json::from_str::<Adjacent>(&json)?, value);
+# Ok::<_, musli::json::Error>(())
+```
+
 <br>
 
 #### `#[musli(tag = .., content = ..)]`
