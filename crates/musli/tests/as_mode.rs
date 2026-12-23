@@ -422,21 +422,24 @@ fn every_mode() -> Result<()> {
     Ok(())
 }
 
+/// Each direction can be specified by itself, as long as they agree.
 #[test]
-fn one_direction() -> Result<()> {
+fn both_directions() -> Result<()> {
     #[derive(Debug, PartialEq, Encode, Decode)]
     #[musli(packed)]
     struct Value {
         #[musli(Binary, encode_only, as = Text)]
+        #[musli(Binary, decode_only, as = Text)]
         addr: Ipv4Addr,
     }
 
-    let data = musli::storage::to_vec(&Value {
+    let value = Value {
         addr: Ipv4Addr::LOCALHOST,
-    })?;
+    };
 
+    let data = musli::storage::to_vec(&value)?;
     assert_eq!(data, b"\x09127.0.0.1");
-    assert!(musli::storage::from_slice::<Value>(&data).is_err());
+    assert_eq!(musli::storage::from_slice::<Value>(&data)?, value);
     Ok(())
 }
 
