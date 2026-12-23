@@ -4936,11 +4936,7 @@ mod tests {
 
     /// Reading resumes once the queued output has been written, so a peer
     /// which keeps up is never stalled by the limits.
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "does not finish within the deadline of `run_until_idle`"
-    )]
+    #[tokio::test(start_paused = true)]
     async fn reading_resumes_once_drained() {
         let mut server = flooded_server(10);
         server.max_in_flight = 1;
@@ -4964,7 +4960,7 @@ mod tests {
 
     /// A peer which sends pings but never reads the pongs must stop being read
     /// from, or the pongs grow the server's memory without bound.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ping_flood_is_bounded() {
         const PINGS: usize = 100_000;
 
