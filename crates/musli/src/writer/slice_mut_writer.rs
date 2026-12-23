@@ -79,6 +79,11 @@ impl<'a> Writer for SliceMutWriter<'a> {
     }
 
     #[inline]
+    fn position(&self) -> Option<usize> {
+        Some(self.remaining())
+    }
+
+    #[inline]
     fn extend<C>(&mut self, cx: C, buffer: Vec<u8, C::Allocator>) -> Result<(), C::Error>
     where
         C: Context,

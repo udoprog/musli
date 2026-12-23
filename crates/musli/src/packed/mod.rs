@@ -12,7 +12,8 @@
 //! the `#[musli(packed)]` attribute on the container. This among other things
 //! prevents field identifiers from being emitted. See [`derives`] for more
 //! information. Since the packed format doesn't use field identifiers, it only
-//! supports optional fields *at the end* of the stream.
+//! supports optional fields *at the end* of the stream. Encoding anything after a
+//! `None` is an error.
 //!
 //! See [`storage`] or [`wire`] or [`descriptive`] for formats which are upgrade
 //! stable.

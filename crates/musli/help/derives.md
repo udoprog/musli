@@ -327,16 +327,23 @@ packed format is typically also the most efficient mode of operation in Müsli.
 
 <br>
 
-##### Default and skipped fields
+##### Optional, default and skipped fields
 
-The fields of a packed container are identified by their position, which limits
-how they can be left out:
+The fields of a packed container are identified by their position, so a value
+can only be left out *at the end* of the container:
 
 * [`#[musli(skip)]`](#musliskip) can be used on any field. It is neither encoded
   nor decoded.
 * [`#[musli(default)]`](#muslidefault--path) can be used on the last fields. They
   take their default value if the input ends before them, so fields can be added
   at the end of a packed container.
+* An `Option<T>` can be used on any field, but the binary formats do not write
+  anything for `None`. It is decoded as `None` if the input ends where its value
+  would be, so encoding anything after a `None` is an error. Only more fields
+  which are `None` can follow it. Encoding `Some(None)` is also an error, since
+  it can't be told apart from `None`. This applies to everything inside of the
+  container, such as the elements of a `Vec<Option<T>>`. Textual formats such as
+  JSON write a `None` as `null` and do not have this limitation.
 * [`#[musli(skip_encoding_if = <path>)]`][skip-if] and
   [`#[musli(skip_default)]`](#musliskip_default) are not supported, since every
   field after one which is left out would be read from the wrong position.
@@ -366,16 +373,35 @@ assert_eq!(actual, Version2 { a: 1, b: 0, cached: None });
 Ok::<_, musli::storage::Error>(())
 ```
 
+```rust
+use musli::{Encode, Decode};
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(packed)]
+struct Packed {
+    a: Option<u32>,
+    b: Option<u32>,
+}
+
+let data = musli::storage::to_vec(&Packed { a: Some(1), b: None })?;
+let actual: Packed = musli::storage::from_slice(&data)?;
+assert_eq!(actual, Packed { a: Some(1), b: None });
+
+// This would be decoded as `Packed { a: Some(2), b: None }`.
+assert!(musli::storage::to_vec(&Packed { a: None, b: Some(2) }).is_err());
+Ok::<_, musli::storage::Error>(())
+```
+
 This requires that the format can tell where the packed container ends:
 
 * The [`storage`] and [`packed`] formats do not store the length of a packed
   container, so there it only works if the container is the last value in the
-  input. If anything follows it, that is read as the missing field.
+  input. If anything follows it, that is read as the missing field. Encoding
+  anything after a container which ends with `None` is an error.
 * The same applies in any binary format to a packed container which is inside of
   another packed container.
-* A trailing `Option<T>` which is `None` is not written at all by the binary
-  formats. It can't be told apart from a field which is missing, so it is decoded
-  as the default value.
+* A trailing `Option<T>` which is `None` can't be told apart from a field which
+  is missing, so if it has a default value it is decoded as that.
 
 <br>
 
@@ -1589,7 +1615,8 @@ and [`Decode`].
 These traits contained implementations which are biased towards encoding the
 field as a compact, non-future compatible pack. In essense, the fields are
 encoded "one after another" without any metadata separating them. So for packed
-fields, the order, types and number of the fields are important.
+fields, the order, types and number of the fields are important. Optional values
+are subject to the same limitations as in a [packed container](#muslipacked).
 
 <br>
 
