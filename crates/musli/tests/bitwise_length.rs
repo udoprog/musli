@@ -330,6 +330,14 @@ struct PackedFields<T> {
     b: (T, T),
 }
 
+#[derive(Encode)]
+struct PackedFieldsRef<'a, T> {
+    #[musli(packed)]
+    a: [&'a T; 2],
+    #[musli(packed)]
+    b: (&'a T, &'a T),
+}
+
 mod custom {
     use musli::{Decoder, Encoder};
 
@@ -450,6 +458,137 @@ fn zero_sized() {
     containers(|| Sequence(()));
     containers(|| [0u32; 0]);
     containers(|| [true; 0]);
+}
+
+/// Something which is encoded through a reference must have the same bytes as if
+/// it was not, and decode into the same value.
+#[track_caller]
+fn same_as_owned<T>(owned: T, reference: impl Encode<Binary>)
+where
+    T: Type,
+{
+    let expected = format!("{owned:?}");
+    let bytes = musli::packed::to_vec(&reference).unwrap();
+    assert_eq!(bytes, musli::packed::to_vec(&owned).unwrap(), "{expected}");
+
+    let actual = musli::packed::from_slice::<T>(&bytes).unwrap();
+    assert_eq!(format!("{actual:?}"), expected);
+
+    // This does not check that all of the input is used.
+    let actual = musli::packed::decode::<_, T>(&mut &bytes[..]).unwrap();
+    assert_eq!(format!("{actual:?}"), expected);
+}
+
+/// The same as `same_as_owned` for the other formats which copy bytes.
+#[track_caller]
+fn same_as_owned_in_other_formats<T>(owned: T, reference: impl Encode<Binary>)
+where
+    T: Type,
+{
+    let expected = format!("{owned:?}");
+
+    macro_rules! check {
+        ($($format:ident),*) => {
+            $({
+                let encoding = musli::$format::Encoding::new().with_options::<NATIVE>();
+                let bytes = encoding.to_vec(&reference).unwrap();
+                assert_eq!(bytes, encoding.to_vec(&owned).unwrap(), "{}: {expected}", stringify!($format));
+                let actual = encoding.from_slice::<T>(&bytes).unwrap();
+                assert_eq!(format!("{actual:?}"), expected, "{}", stringify!($format));
+            })*
+        };
+    }
+
+    check!(storage, wire, descriptive);
+
+    let encoding = musli::value::Encoding::new().with_options::<NATIVE>();
+    let encoded = encoding.encode(&reference).unwrap();
+    let actual = encoding.decode::<T>(&encoded).unwrap();
+    assert_eq!(format!("{actual:?}"), expected, "value");
+}
+
+// These are chosen one by one, since every combination of a type and what
+// contains it is compiled separately.
+#[test]
+fn references() {
+    let owned = [1u32, 2];
+    let a = &owned;
+
+    // Everything which can contain a reference.
+    same_as_owned(owned, a);
+    same_as_owned(vec![owned, owned], vec![a, a]);
+    same_as_owned(vec![owned, owned], [&a, &a].as_slice());
+    same_as_owned((owned, 7u8), (a, 7u8));
+    same_as_owned((owned, 7u8), (&mut [1u32, 2], 7u8));
+    same_as_owned((owned, 7u8), (&&mut [1u32, 2], 7u8));
+    same_as_owned(vec![Some(owned), None], vec![Some(a), None]);
+    same_as_owned(BTreeMap::from([(1u8, owned)]), BTreeMap::from([(1u8, a)]));
+
+    let packed_owned = || PackedFields {
+        a: [owned, owned],
+        b: (owned, owned),
+    };
+
+    let packed = PackedFieldsRef {
+        a: [a, a],
+        b: (a, a),
+    };
+
+    same_as_owned(packed_owned(), &packed);
+
+    // The length of something empty is also left out.
+    same_as_owned(vec![(), ()], vec![&(), &()]);
+    same_as_owned((PhantomData::<u8>, 7u8), (&PhantomData::<u8>, 7u8));
+    same_as_owned(([0u32; 0], 7u8), (&[0u32; 0], 7u8));
+
+    // The length is kept if what is referred to is not copied.
+    let value = [true, false];
+    same_as_owned((value, 7u8), (&value, 7u8));
+    same_as_owned((Box::new(owned), 7u8), (&Box::new(owned), 7u8));
+    let slice: &[[u32; 2]] = &[owned, owned];
+    same_as_owned(vec![slice.to_vec()], [slice]);
+
+    // A struct is copied as a whole.
+    let value = || WithUnit { a: owned, b: () };
+    same_as_owned((value(), 7u8), (&value(), 7u8));
+
+    same_as_owned_in_other_formats((owned, 7u8), (a, 7u8));
+    same_as_owned_in_other_formats(vec![(), ()], vec![&(), &()]);
+    same_as_owned_in_other_formats(packed_owned(), &packed);
+}
+
+// Only what is referred to can be copied, and never the reference.
+const _: () = assert!(!musli::is_bitwise_encode::<&u32>());
+const _: () = assert!(!musli::is_bitwise_encode::<&mut u32>());
+const _: () = assert!(!musli::is_bitwise_encode::<[&u32; 2]>());
+
+#[test]
+fn reference_bytes() {
+    let pair = 2usize.to_ne_bytes();
+    let len = 3usize.to_ne_bytes();
+    let [a, b, c] = [1u32, 2, 3].map(u32::to_ne_bytes);
+    let array = &[1u32, 2, 3];
+
+    // This is the length of the tuple.
+    let bytes = musli::packed::to_vec(&(array, 7u8)).unwrap();
+    assert_eq!(bytes, [&pair[..], &a, &b, &c, &[7]].concat());
+
+    let bytes = musli::packed::to_vec(&vec![array, array]).unwrap();
+    assert_eq!(bytes, [&pair[..], &a, &b, &c, &a, &b, &c].concat());
+
+    // The length of an array is only left out if it is inside of something.
+    let bytes = musli::packed::to_vec(&array).unwrap();
+    assert_eq!(bytes, [&len[..], &a, &b, &c].concat());
+
+    // Smart pointers keep it, since it is read by their `Decode`.
+    let expected = [&pair[..], &len, &a, &b, &c, &[7]].concat();
+    let boxed = Box::new([1u32, 2, 3]);
+    let bytes = musli::packed::to_vec(&(&boxed, 7u8)).unwrap();
+    assert_eq!(bytes, expected);
+    let bytes = musli::packed::to_vec(&(Box::new(array), 7u8)).unwrap();
+    assert_eq!(bytes, expected);
+    let actual = musli::packed::from_slice::<(Box<[u32; 3]>, u8)>(&bytes).unwrap();
+    assert_eq!(actual, (boxed, 7));
 }
 
 // These decode what they contain on their own.

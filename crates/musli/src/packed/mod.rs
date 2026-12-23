@@ -59,6 +59,24 @@
 //! # Ok::<_, musli::packed::Error>(())
 //! ```
 //!
+//! An array of numbers which is an element of a sequence, tuple or map is encoded
+//! without its length. This also applies if it is encoded through a reference,
+//! but not to smart pointers such as `Box<[u32; 2]>`:
+//!
+//! ```
+//! let array = [1u32, 2];
+//!
+//! let data = musli::packed::to_vec(&vec![&array, &array])?;
+//! let actual: Vec<[u32; 2]> = musli::packed::from_slice(&data)?;
+//! assert_eq!(actual, vec![array, array]);
+//!
+//! let data = musli::packed::to_vec(&vec![Box::new(array)])?;
+//! let actual: Vec<Box<[u32; 2]>> = musli::packed::from_slice(&data)?;
+//! assert_eq!(actual, vec![Box::new(array)]);
+//! assert!(musli::packed::from_slice::<Vec<[u32; 2]>>(&data).is_err());
+//! # Ok::<_, musli::packed::Error>(())
+//! ```
+//!
 //! [`storage`]: crate::storage
 //! [`descriptive`]: crate::descriptive
 //! [`wire`]: crate::wire
