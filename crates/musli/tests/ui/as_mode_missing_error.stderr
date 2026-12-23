@@ -55,6 +55,37 @@ help: `Ipv4Addr` implements trait `Decode<'de, M, A>`
    | |_________________^ `Decode<'_, Text, A>`
 
 error[E0277]: `Ipv4Addr` cannot be decoded in the mode `Packed` with the allocator `__A`
+ --> tests/ui/as_mode_missing_error.rs:7:18
+  |
+7 | #[derive(Encode, Decode)]
+  |                  ^^^^^^ the trait `Decode<'_, Packed, __A>` is not implemented for `Ipv4Addr`
+  |
+  = note: `Ipv4Addr` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`
+  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead
+help: `Ipv4Addr` implements trait `Decode<'de, M, A>`
+ --> $WORKSPACE/crates/musli-core/src/impls/net.rs
+  |
+  | / impl<'de, A> Decode<'de, Binary, A> for Ipv4Addr
+  | | where
+  | |     A: Allocator,
+  | |_________________^ `Decode<'_, musli::mode::Binary, A>`
+...
+  | / impl<'de, A> Decode<'de, Text, A> for Ipv4Addr
+  | | where
+  | |     A: Allocator,
+  | |_________________^ `Decode<'_, Text, A>`
+note: required by a bound in `musli::Decoder::decode`
+ --> $WORKSPACE/crates/musli-core/src/de/decoder.rs
+  |
+  | pub trait Decoder<'de>: Sized {
+...
+  |     fn decode<T>(self) -> Result<T, Self::Error>
+  |     where
+  |         T: Decode<'de, Self::Mode, Self::Allocator>,
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Decoder::decode`
+  = note: this error originates in the derive macro `Decode` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Ipv4Addr` cannot be decoded in the mode `Packed` with the allocator `__A`
  --> tests/ui/as_mode_missing_error.rs:8:16
   |
 8 | #[musli(mode = Packed, packed)]

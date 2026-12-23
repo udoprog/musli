@@ -5,8 +5,8 @@ use syn::punctuated::Punctuated;
 
 use crate::expander::{Name, NameMethod, StructKind, UnsizedMethod};
 use crate::internals::attr::{EnumTagging, Packing};
-use crate::internals::build::{self, Body, Build, BuildData, Enum, Field, Variant};
-use crate::internals::{Result, Tokens};
+use crate::internals::build::{self, Body, Build, BuildData, Enum, Field, FieldKind, Variant};
+use crate::internals::{Only, Result, Tokens};
 
 struct Ctxt<'a> {
     ctx_var: &'a Ident,
@@ -52,7 +52,7 @@ pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
             decode_struct(&cx, b, st)?
         }
         BuildData::Enum(en) => {
-            packed = syn::parse_quote!(false);
+            packed = crate::internals::never(Only::Decode);
             decode_enum(&cx, b, en)?
         }
     };
@@ -152,7 +152,7 @@ pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
             impl #impl_generics #decode_t<#lt, #mode_ident, #allocator> for #type_ident #type_generics
             #where_clause
             {
-                const IS_BITWISE_DECODE: bool = #packed;
+                #packed
 
                 #[inline]
                 fn decode<#d_param>(#decoder_var: #d_param) -> #result<Self, <#d_param as #decoder_t<#lt>>::Error>
@@ -1619,13 +1619,32 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
     let field_decoder = b.cx.ident("field_decoder");
     let field_value = b.cx.ident("field_value");
 
+    let is_bitwise = b.cx.ident("is_bitwise");
+
     let pack = b.cx.ident("pack");
+
+    // If a struct had its bytes copied when it was encoded but can't be decoded
+    // the same way, its fields still have to be read as they were copied.
+    let is_struct = matches!(b.data, BuildData::Struct(..))
+        && st
+            .all_fields
+            .iter()
+            .any(|f| f.decode_kind == FieldKind::Default);
+
+    let bitwise = is_struct.then(|| {
+        let trait_t = b.mode.as_trait_t(&b.p.allocator);
+
+        quote! {
+            let #is_bitwise = <Self as #trait_t>::IS_ENCODE_BITWISE && #decoder_t::is_bitwise(&#decoder_var);
+        }
+    });
 
     let mut assign = Vec::with_capacity(st.all_fields.len());
 
     for f in &st.all_fields {
         let Field {
             decode_path: (_, decode_path),
+            decode_kind,
             member,
             default_attr,
             ..
@@ -1638,11 +1657,23 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
 
         let decoder = f.decoder(b.tokens, &field_decoder);
 
+        let decode = if is_struct && *decode_kind == FieldKind::Default {
+            quote! {
+                if #is_bitwise {
+                    #decoder_t::decode(#decoder)?
+                } else {
+                    #decode_path(#decoder)?
+                }
+            }
+        } else {
+            quote!(#decode_path(#decoder)?)
+        };
+
         let Some((span, path)) = default_attr else {
             assign.push(quote! {
                 #member: {
                     let #field_decoder = #pack_decoder_t::decode_next(#pack)?;
-                    #decode_path(#decoder)?
+                    #decode
                 }
             });
 
@@ -1659,7 +1690,7 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
                 // Stored in a variable so that the borrow of the pack ends
                 // before the next field is decoded.
                 let #field_value = match #pack_decoder_t::try_decode_next(#pack)? {
-                    #option::Some(#field_decoder) => #decode_path(#decoder)?,
+                    #option::Some(#field_decoder) => { #decode }
                     #option::None => #default,
                 };
 
@@ -1684,6 +1715,7 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
 
     Ok(quote! {{
         #enter
+        #bitwise
 
         let #output_var = #decoder_t::decode_pack(#decoder_var, move |#pack| {
             #result::Ok(#path { #(#assign),* })

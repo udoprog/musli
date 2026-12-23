@@ -38,6 +38,7 @@ impl<M> Encode<M> for Sequence<()> {
     type Encode = Self;
 
     const IS_BITWISE_ENCODE: bool = true;
+    const IS_ENCODE_VERBATIM: bool = false;
 
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
@@ -58,6 +59,7 @@ where
     A: Allocator,
 {
     const IS_BITWISE_DECODE: bool = true;
+    const IS_DECODE_VERBATIM: bool = false;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>

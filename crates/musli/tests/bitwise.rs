@@ -153,7 +153,13 @@ assert_bitwise! {
     [u32; 4]: true, true;
     [[u16; 2]; 3]: true, true;
     [Bitwise; 2]: true, true;
-    [bool; 2]: true, false;
+    // Only copied if the elements are in both directions, since the length is
+    // left out.
+    [bool; 2]: false, false;
+    [char; 2]: false, false;
+    [NonZero<u32>; 2]: false, false;
+    [BitwiseChar; 2]: false, false;
+    [bool; 0]: true, true;
     [NotBitwise; 2]: false, false;
     [String; 0]: false, false;
     Wrapping<u32>: true, true;
@@ -182,6 +188,7 @@ assert_bitwise! {
 #[cfg(target_has_atomic = "32")]
 assert_bitwise! {
     core::sync::atomic::AtomicU32: false, true;
+    [core::sync::atomic::AtomicU32; 2]: false, false;
     core::sync::atomic::AtomicI32: false, true;
 }
 

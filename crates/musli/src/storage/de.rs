@@ -143,6 +143,11 @@ where
     }
 
     #[inline]
+    fn is_bitwise(&self) -> bool {
+        const { crate::options::is_native_fixed::<OPT>() }
+    }
+
+    #[inline]
     fn decode_empty(mut self) -> Result<(), Self::Error> {
         let mark = self.cx.mark();
         let count = crate::int::decode_usize::<_, _, OPT>(self.cx, self.reader.borrow_mut())?;

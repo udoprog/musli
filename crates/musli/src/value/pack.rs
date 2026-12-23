@@ -12,7 +12,8 @@ use crate::alloc::Allocator;
 use crate::context::nested;
 use crate::de::{
     DecodeSliceBuilder, DecodeUnsized, DecodeUnsizedBytes, Decoder, EntriesDecoder, EntryDecoder,
-    MapDecoder, SequenceDecoder, SizeHint, Skip, UnsizedVisitor, VariantDecoder, Visitor,
+    MapDecoder, SequenceDecoder, SizeHint, Skip, TryFastDecode, UnsizedVisitor, VariantDecoder,
+    Visitor,
 };
 use crate::storage::de::{LimitedStorageDecoder, StorageDecoder};
 use crate::{Context, Decode, Options, Reader};
@@ -121,6 +122,35 @@ where
     #[inline]
     fn try_clone(&self) -> Option<Self::TryClone> {
         Some(either_as!(self, PackValueDecoder, de => de.try_clone()?))
+    }
+
+    #[inline]
+    fn try_fast_decode<T>(self) -> Result<TryFastDecode<T, Self>, Self::Error>
+    where
+        T: Decode<'de, Self::Mode, Self::Allocator>,
+    {
+        let cx = Decoder::cx(&self);
+
+        // A nested packed type has its bytes copied when it is encoded into the
+        // storage format, so it has to be read in the same way.
+        let de = match self {
+            Self::Storage(de) => de,
+            this => return Ok(TryFastDecode::Unsupported(this)),
+        };
+
+        Ok(match de.try_fast_decode()? {
+            TryFastDecode::Ok(value) => TryFastDecode::Ok(value),
+            TryFastDecode::Unsupported(de) => TryFastDecode::Unsupported(Self::Storage(de)),
+            _ => return Err(cx.message("Fast decoding failed")),
+        })
+    }
+
+    #[inline]
+    fn is_bitwise(&self) -> bool {
+        match self {
+            Self::Storage(de) => de.is_bitwise(),
+            Self::Value(..) => false,
+        }
     }
 
     #[inline]

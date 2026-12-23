@@ -6,7 +6,7 @@ use syn::punctuated::Punctuated;
 use crate::expander::Name;
 use crate::internals::attr::{EnumTagging, Packing};
 use crate::internals::build::{self, Body, Build, BuildData, Enum, Field, Variant};
-use crate::internals::{ImportedMethod, Result, Tokens};
+use crate::internals::{ImportedMethod, Only, Result, Tokens};
 
 #[derive(Clone, Copy)]
 struct Ctxt<'a> {
@@ -57,7 +57,7 @@ pub(crate) fn expand_encode_entry(b: &Build<'_>) -> Result<TokenStream> {
             encode_map(cx, b, st)?
         }
         BuildData::Enum(en) => {
-            packed = syn::parse_quote!(false);
+            packed = crate::internals::never(Only::Encode);
             encode_enum(cx, b, en)?
         }
     };
@@ -124,7 +124,7 @@ pub(crate) fn expand_encode_entry(b: &Build<'_>) -> Result<TokenStream> {
             {
                 type Encode = Self;
 
-                const IS_BITWISE_ENCODE: bool = #packed;
+                #packed
 
                 #[inline]
                 fn encode<#e_param>(&self, #encoder_var: #e_param) -> #result<(), <#e_param as #encoder_t>::Error>

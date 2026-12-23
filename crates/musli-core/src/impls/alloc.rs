@@ -750,7 +750,9 @@ macro_rules! smart_pointer {
                 where
                     D: Decoder<'de, Mode = M, Allocator = A>,
                 {
-                    Ok($ty::new(decoder.decode()?))
+                    // Mirrors `encode`, which does not go through the encoder
+                    // either.
+                    Ok($ty::new(T::decode(decoder)?))
                 }
             }
 

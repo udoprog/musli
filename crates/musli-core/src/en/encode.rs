@@ -78,6 +78,24 @@ pub trait Encode<M> {
     #[doc(hidden)]
     const IS_BITWISE_ENCODE: bool = false;
 
+    /// Whether the corresponding [`Decode`] implementation can read the type
+    /// when it is bitwise encoded, regardless of what it contains.
+    ///
+    /// Types which add something to their bytes when they are not bitwise, like
+    /// the length of an array, are only bitwise encoded if this is the case for
+    /// what they contain.
+    ///
+    /// [`Decode`]: crate::Decode
+    #[doc(hidden)]
+    const IS_DECODE_BITWISE: bool = Self::IS_BITWISE_ENCODE;
+
+    /// Whether [`encode`] writes the same bytes as when the type is bitwise
+    /// encoded. This is not the case for an array, since it writes its length.
+    ///
+    /// [`encode`]: Encode::encode
+    #[doc(hidden)]
+    const IS_ENCODE_VERBATIM: bool = true;
+
     /// The underlying type being encoded.
     ///
     /// This is used to "peek through" types like references being encoded.

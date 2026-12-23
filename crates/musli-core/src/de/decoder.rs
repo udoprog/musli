@@ -228,6 +228,15 @@ pub trait Decoder<'de>: Sized {
         Ok(TryFastDecode::Unsupported(self))
     }
 
+    /// Whether [`try_fast_decode`] is supported for every type which is bitwise.
+    ///
+    /// [`try_fast_decode`]: Decoder::try_fast_decode
+    #[doc(hidden)]
+    #[inline]
+    fn is_bitwise(&self) -> bool {
+        false
+    }
+
     /// Decode the current decoder into the value `T`.
     ///
     /// This calls the appropriate [`Decode`] implementation for the given type.

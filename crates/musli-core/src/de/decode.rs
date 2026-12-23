@@ -86,6 +86,33 @@ where
     #[doc(hidden)]
     const IS_BITWISE_DECODE: bool = false;
 
+    /// Whether the corresponding [`Encode`] implementation is bitwise.
+    ///
+    /// Types which add something to their bytes when they are not bitwise, like
+    /// the length of an array, are only bitwise decoded if this is the case for
+    /// what they contain.
+    ///
+    /// [`Encode`]: crate::Encode
+    #[doc(hidden)]
+    const IS_ENCODE_BITWISE: bool = Self::IS_BITWISE_DECODE;
+
+    /// Whether the type can be bitwise decoded if all of it is present.
+    ///
+    /// This differs from [`IS_BITWISE_DECODE`] for a type with fields which have
+    /// a default value, since they might be absent at the end of the input. If
+    /// it is `true`, the same requirements apply.
+    ///
+    /// [`IS_BITWISE_DECODE`]: Decode::IS_BITWISE_DECODE
+    #[doc(hidden)]
+    const IS_BITWISE_DECODE_FULL: bool = Self::IS_BITWISE_DECODE;
+
+    /// Whether [`decode`] reads the same bytes as when the type is bitwise
+    /// decoded. This is not the case for an array, since it reads its length.
+    ///
+    /// [`decode`]: Decode::decode
+    #[doc(hidden)]
+    const IS_DECODE_VERBATIM: bool = true;
+
     /// Decode the current value.
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
     where
