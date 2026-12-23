@@ -2,7 +2,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use musli::alloc::Global;
-use musli::de::Decoder;
+use musli::de::{Decoder, UnsizedVisitor, Visitor};
 use musli::mode::Binary;
 use musli::{Context, context};
 
@@ -17,6 +17,8 @@ where
     C: Context,
     M: 'static,
 {
+    type Cx = C;
+    type Mode = M;
     type WithMode<N>
         = MyDecoder<C, N>
     where
@@ -31,6 +33,11 @@ where
             cx: self.cx,
             _marker: PhantomData,
         }
+    }
+
+    #[inline]
+    fn cx(&self) -> Self::Cx {
+        self.cx
     }
 
     #[inline]
@@ -59,6 +66,8 @@ where
     C: Context,
     M: 'static,
 {
+    type Cx = C;
+    type Mode = M;
     type WithMode<N>
         = DocumentedDecoder<C, N>
     where
@@ -73,6 +82,11 @@ where
             cx: self.cx,
             _marker: PhantomData,
         }
+    }
+
+    #[inline]
+    fn cx(&self) -> Self::Cx {
+        self.cx
     }
 
     #[inline]
@@ -89,6 +103,8 @@ where
     C: Context,
     M: 'static,
 {
+    type Cx = C;
+    type Mode = M;
     type WithMode<N>
         = DocumentedDecoder<C, N>
     where
@@ -103,6 +119,11 @@ where
             cx: self.cx,
             _marker: PhantomData,
         }
+    }
+
+    #[inline]
+    fn cx(&self) -> Self::Cx {
+        self.cx
     }
 
     #[inline]
@@ -133,6 +154,8 @@ macro_rules! decoder {
             C: Context,
             M: 'static,
         {
+            type Cx = C;
+            type Mode = M;
             type WithMode<N>
                 = $name<C, N>
             where
@@ -147,6 +170,11 @@ macro_rules! decoder {
                     cx: self.cx,
                     _marker: PhantomData,
                 }
+            }
+
+            #[inline]
+            fn cx(&self) -> Self::Cx {
+                self.cx
             }
 
             $($tt)*
@@ -221,20 +249,11 @@ fn cfg_alternatives() {
 fn cfg_inactive() {
     decoder!(Inactive {
         #[cfg(not(test))]
-        type Cx = C;
-        #[cfg(not(test))]
         type Error = C::Error;
-        #[cfg(not(test))]
-        type Mode = M;
         #[cfg(not(test))]
         type Allocator = C::Allocator;
         #[cfg(not(test))]
         type TryClone = Self;
-
-        #[cfg(not(test))]
-        fn cx(&self) -> C {
-            self.cx
-        }
 
         #[cfg(not(test))]
         fn try_clone(&self) -> Option<Self::TryClone> {
@@ -253,22 +272,13 @@ fn cfg_inactive() {
 fn cfg_active() {
     decoder!(Active {
         #[cfg(test)]
-        type Cx = C;
-        #[cfg(test)]
         type Error = C::Error;
-        #[cfg(test)]
-        type Mode = M;
         #[cfg(test)]
         type Allocator = C::Allocator;
         // Every attribute has to be active.
         #[cfg(test)]
         #[cfg(not(not(test)),)]
         type TryClone = Self;
-
-        #[cfg(test)]
-        fn cx(&self) -> C {
-            self.cx
-        }
 
         #[cfg(test)]
         fn try_clone(&self) -> Option<Self::TryClone> {
@@ -303,21 +313,25 @@ fn cfg_partially_active() {
     assert!(decoder.try_clone().is_none());
 }
 
-/// A default for an item which is configured out does not affect an
-/// implementation which has no type parameter to base it on.
+/// The names of type parameters and fields do not matter.
 #[test]
-fn cfg_without_mode_parameter() {
-    pub struct Fixed<C> {
-        cx: C,
+fn names() {
+    struct Named<Cursor, Mark, X, Y> {
+        cx: Cursor,
+        context: X,
+        _marker: PhantomData<(Mark, Y)>,
     }
 
     #[musli::trait_defaults]
-    impl<'de, C> Decoder<'de> for Fixed<C>
+    impl<'de, Cursor, Mark, X, Y> Decoder<'de> for Named<Cursor, Mark, X, Y>
     where
-        C: Context,
+        X: Context,
+        Y: 'static,
     {
+        type Cx = X;
+        type Mode = Y;
         type WithMode<N>
-            = MyDecoder<C, N>
+            = Named<Cursor, Mark, X, N>
         where
             N: 'static;
 
@@ -326,14 +340,17 @@ fn cfg_without_mode_parameter() {
         where
             N: 'static,
         {
-            MyDecoder {
+            Named {
                 cx: self.cx,
+                context: self.context,
                 _marker: PhantomData,
             }
         }
 
-        #[cfg(test)]
-        type Mode = Binary;
+        #[inline]
+        fn cx(&self) -> Self::Cx {
+            self.context
+        }
 
         #[inline]
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -341,6 +358,53 @@ fn cfg_without_mode_parameter() {
         }
     }
 
+    struct AnyVisitor<Capture>(Capture);
+
+    #[musli::trait_defaults]
+    impl<'de, Capture, X> Visitor<'de, X> for AnyVisitor<Capture>
+    where
+        X: Context,
+    {
+        type Ok = Capture;
+
+        #[inline]
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "nothing")
+        }
+
+        #[inline]
+        fn visit_empty(self, _: X) -> Result<Self::Ok, Self::Error> {
+            Ok(self.0)
+        }
+    }
+
+    #[musli::trait_defaults]
+    impl<'de, Capture, X> UnsizedVisitor<'de, X, str> for AnyVisitor<Capture>
+    where
+        X: Context,
+    {
+        type Ok = Capture;
+
+        #[inline]
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "nothing")
+        }
+
+        #[inline]
+        fn visit_ref(self, _: X, _: &str) -> Result<Self::Ok, Self::Error> {
+            Ok(self.0)
+        }
+    }
+
     let cx = &context::new_in(Global::new());
-    assert_decoder(cx, &Fixed { cx });
+
+    let decoder = Named {
+        cx: 42u32,
+        context: cx,
+        _marker: PhantomData::<(u32, Binary)>,
+    };
+
+    assert_decoder(cx, &decoder);
+    assert!(matches!(AnyVisitor(1u32).visit_empty(cx), Ok(1)));
+    assert!(matches!(AnyVisitor(2u32).visit_ref(cx, "text"), Ok(2)));
 }

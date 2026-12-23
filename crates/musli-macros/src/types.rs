@@ -18,16 +18,8 @@ pub(super) enum Ty {
 pub(super) enum Extra {
     /// `type Type = Never;`
     None,
-    /// `fn cx(&self) -> Self::Cx`.
-    CxFn,
-    /// `type Cx = C;`.
-    Cx,
     /// `type Error = <Self::Cx as Context>::Error;`
     Error,
-    /// `type Mode = M;`
-    Mode,
-    /// `fn try_clone(&self) -> Option<Self::TryClone>`.
-    TryCloneFn,
     /// `type Allocator = <Self::Cx as Context>::Allocator;`
     Allocator,
     /// An associated visitor type.
@@ -35,10 +27,7 @@ pub(super) enum Extra {
 }
 
 pub(super) const ENCODER_TYPES: &[(&str, Extra)] = &[
-    ("Cx", Extra::Cx),
-    ("cx", Extra::CxFn),
     ("Error", Extra::Error),
-    ("Mode", Extra::Mode),
     ("EncodeSome", Extra::None),
     ("EncodePack", Extra::None),
     ("EncodeSequence", Extra::None),
@@ -50,12 +39,8 @@ pub(super) const ENCODER_TYPES: &[(&str, Extra)] = &[
 ];
 
 pub(super) const DECODER_TYPES: &[(&str, Extra)] = &[
-    ("Cx", Extra::Cx),
-    ("cx", Extra::CxFn),
     ("Error", Extra::Error),
-    ("Mode", Extra::Mode),
     ("TryClone", Extra::None),
-    ("try_clone", Extra::TryCloneFn),
     ("Allocator", Extra::Allocator),
     ("DecodeBuffer", Extra::None),
     ("DecodeSome", Extra::None),
@@ -75,12 +60,6 @@ pub(super) const VISITOR_TYPES: &[(&str, Extra)] = &[
 
 pub(super) const UNSIZED_VISITOR_TYPES: &[(&str, Extra)] =
     &[("Error", Extra::Error), ("Allocator", Extra::Allocator)];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    SelfCx,
-    GenericCx,
-}
 
 pub(super) struct Attr {
     crate_path: Option<syn::Path>,
@@ -162,11 +141,6 @@ struct MissingItem {
 }
 
 impl MissingItem {
-    /// Test if the item is implemented in some configurations.
-    fn is_conditional(&self) -> bool {
-        !self.predicates.is_empty()
-    }
-
     /// Build the `cfg` attribute for when none of the implementations which
     /// were found are active.
     fn fallback_cfg(&self) -> Option<syn::Attribute> {
@@ -263,43 +237,43 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
 
     let attrs = input.call(syn::Attribute::parse_outer)?;
     let impl_token = input.parse::<Token![impl]>()?;
-    let mut generics = input.parse::<syn::Generics>()?;
+    let generics = input.parse::<syn::Generics>()?;
     let trait_ = input.parse::<syn::Path>()?;
     let for_token = input.parse::<Token![for]>()?;
     let self_ty = input.parse::<syn::Type>()?;
-    let mut where_clause = input.parse::<Option<syn::WhereClause>>()?;
+    let where_clause = input.parse::<Option<syn::WhereClause>>()?;
 
     let types;
     let hint;
-    let kind;
+    let context;
 
     'done: {
         if let Some(ident) = trait_.segments.last().map(|s| &s.ident) {
             if ident == "Decoder" {
                 types = DECODER_TYPES;
                 hint = syn::Ident::new("__UseMusliDecoderAttributeMacro", Span::call_site());
-                kind = Kind::SelfCx;
+                context = syn::parse_quote!(Self::Cx);
                 break 'done;
             }
 
             if ident == "Visitor" {
                 types = VISITOR_TYPES;
                 hint = syn::Ident::new("__UseMusliVisitorAttributeMacro", Span::call_site());
-                kind = Kind::GenericCx;
+                context = visitor_context(&trait_)?;
                 break 'done;
             }
 
             if ident == "UnsizedVisitor" {
                 types = UNSIZED_VISITOR_TYPES;
                 hint = syn::Ident::new("__UseMusliUnsizedVisitorAttributeMacro", Span::call_site());
-                kind = Kind::GenericCx;
+                context = visitor_context(&trait_)?;
                 break 'done;
             }
 
             if ident == "Encoder" {
                 types = ENCODER_TYPES;
                 hint = syn::Ident::new("__UseMusliEncoderAttributeMacro", Span::call_site());
-                kind = Kind::SelfCx;
+                context = syn::parse_quote!(Self::Cx);
                 break 'done;
             }
         }
@@ -350,90 +324,18 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         ));
     }
 
-    let mut found_cx = None;
-    let mut found_mode = None;
-
-    for p in generics.type_params() {
-        let name = p.ident.to_string();
-
-        if name.starts_with("C") {
-            found_cx = Some(found_cx.unwrap_or_else(|| p.ident.clone()));
-        } else if name.starts_with("M") {
-            found_mode = Some(found_mode.unwrap_or_else(|| p.ident.clone()));
-        }
-    }
-
-    // If `Cx` is only missing in some configurations, `Self::Cx` is what refers
-    // to the right context in all of them.
-    let maker_kind = missing
-        .items
-        .values()
-        .find_map(|item| match item.extra {
-            Extra::Cx if !item.is_conditional() => Some(Kind::GenericCx),
-            _ => None,
-        })
-        .unwrap_or(kind);
-
-    let mut maker = Maker {
-        generics: &mut generics,
-        where_clause: &mut where_clause,
-        crate_path: &crate_path,
-        kind: maker_kind,
-        found_cx,
-        stored_cx: None,
-        found_mode,
-        stored_mode: None,
-    };
-
     for (ident, item) in missing.items {
-        let conditional = item.is_conditional();
-
-        let stream = match item.extra {
-            Extra::CxFn => {
-                quote! {
-                    #[inline]
-                    fn cx(&self) -> Self::Cx {
-                        self.cx
-                    }
-                }
-            }
-            Extra::TryCloneFn => {
-                quote! {
-                    #[inline]
-                    fn try_clone(&self) -> ::core::option::Option<Self::TryClone> {
-                        ::core::option::Option::None
-                    }
-                }
-            }
-            extra => {
-                let ty = match extra {
-                    Extra::Cx => maker
-                        .make_generic_cx(conditional)
-                        .map(|value| quote!(#value)),
-                    Extra::Mode => maker.make_mode(conditional).map(|value| quote!(#value)),
-                    Extra::Allocator => maker
-                        .make_cx(conditional)
-                        .map(|value| quote!(<#value as #crate_path::Context>::Allocator)),
-                    Extra::Error => maker
-                        .make_cx(conditional)
-                        .map(|value| quote!(<#value as #crate_path::Context>::Error)),
-                    _ => None,
-                };
-
-                let ty = match ty {
-                    Some(ty) => ty,
-                    None => never_type(&crate_path, extra)?.into_token_stream(),
-                };
-
-                quote! {
-                    type #ident = #ty;
-                }
-            }
+        let ty = match item.extra {
+            Extra::Allocator => quote!(<#context as #crate_path::Context>::Allocator),
+            Extra::Error => quote!(<#context as #crate_path::Context>::Error),
+            Extra::None => quote!(#crate_path::__priv::Never<(Self::Cx, Self::Mode)>),
+            Extra::Visitor(Ty::Str) => quote!(#crate_path::__priv::Never<(Self::Ok, str)>),
+            Extra::Visitor(Ty::Bytes) => quote!(#crate_path::__priv::Never<(Self::Ok, [u8])>),
         };
 
         items.push(Item {
             attrs: item.fallback_cfg().into_iter().collect(),
-            kind: ItemKind::Verbatim(stream),
+            kind: ItemKind::Verbatim(quote!(type #ident = #ty;)),
         });
     }
 
@@ -476,49 +378,6 @@ impl ToTokens for Types {
     }
 }
 
-fn never_type(crate_path: &syn::Path, extra: Extra) -> syn::Result<syn::Path> {
-    let mut never = crate_path.clone();
-
-    never.segments.push(syn::PathSegment::from(syn::Ident::new(
-        "__priv",
-        Span::call_site(),
-    )));
-
-    never.segments.push({
-        let mut s = syn::PathSegment::from(syn::Ident::new("Never", Span::call_site()));
-
-        let mut args = Vec::<syn::GenericArgument>::new();
-
-        match extra {
-            Extra::Visitor(ty) => {
-                args.push(syn::parse_quote!(Self::Ok));
-
-                match ty {
-                    Ty::Str => {
-                        args.push(syn::parse_quote!(str));
-                    }
-                    Ty::Bytes => {
-                        args.push(syn::parse_quote!([u8]));
-                    }
-                }
-            }
-            Extra::None => {
-                args.push(syn::parse_quote!(Self::Cx));
-                args.push(syn::parse_quote!(Self::Mode));
-            }
-            _ => {}
-        }
-
-        if !args.is_empty() {
-            s.arguments = syn::PathArguments::AngleBracketed(syn::parse_quote!(<(#(#args,)*)>));
-        }
-
-        s
-    });
-
-    Ok(never)
-}
-
 fn ident_path(ident: syn::Ident) -> syn::Path {
     let mut path = syn::Path {
         leading_colon: None,
@@ -529,96 +388,20 @@ fn ident_path(ident: syn::Ident) -> syn::Path {
     path
 }
 
-struct Maker<'a> {
-    generics: &'a mut syn::Generics,
-    where_clause: &'a mut Option<syn::WhereClause>,
-    crate_path: &'a syn::Path,
-    kind: Kind,
-    found_cx: Option<syn::Ident>,
-    stored_cx: Option<syn::Path>,
-    found_mode: Option<syn::Ident>,
-    stored_mode: Option<syn::Ident>,
-}
-
-impl Maker<'_> {
-    /// Make a path to the context.
-    ///
-    /// See [`Maker::make_generic_cx`] for when this is `None`.
-    fn make_cx(&mut self, conditional: bool) -> Option<syn::Path> {
-        match self.kind {
-            Kind::SelfCx => Some(syn::parse_quote!(Self::Cx)),
-            Kind::GenericCx => self.make_generic_cx(conditional),
+/// Get the context of a visitor, which is the first type argument of the trait.
+fn visitor_context(trait_: &syn::Path) -> syn::Result<syn::Type> {
+    if let Some(syn::PathArguments::AngleBracketed(args)) =
+        trait_.segments.last().map(|s| &s.arguments)
+    {
+        for arg in &args.args {
+            if let syn::GenericArgument::Type(ty) = arg {
+                return Ok(ty.clone());
+            }
         }
     }
 
-    /// Make a path to the type parameter for the context and make sure it's
-    /// part of generics.
-    ///
-    /// This is `None` if there is no such parameter and it's for an item which
-    /// is `conditional`, since a parameter which is added would be there even
-    /// if the item is not.
-    fn make_generic_cx(&mut self, conditional: bool) -> Option<syn::Path> {
-        if let Some(cx) = &self.stored_cx {
-            return Some(cx.clone());
-        }
-
-        if let Some(found) = self.found_cx.take() {
-            let found = syn::Path::from(found);
-            self.stored_cx = Some(found.clone());
-            return Some(found);
-        }
-
-        if conditional {
-            return None;
-        }
-
-        let type_param = syn::Ident::new("__C", Span::call_site());
-
-        self.generics
-            .params
-            .push(syn::GenericParam::Type(syn::TypeParam::from(
-                type_param.clone(),
-            )));
-
-        let crate_path = self.crate_path;
-
-        self.where_clause
-            .get_or_insert_with(|| syn::WhereClause {
-                where_token: Token![where](Span::call_site()),
-                predicates: Punctuated::new(),
-            })
-            .predicates
-            .push(syn::parse_quote!(#type_param: #crate_path::Context));
-
-        let c = syn::Path::from(type_param);
-        self.stored_cx = Some(c.clone());
-        Some(c)
-    }
-
-    /// Make mode and make sure it's part of generics.
-    ///
-    /// See [`Maker::make_generic_cx`] for when this is `None`.
-    fn make_mode(&mut self, conditional: bool) -> Option<syn::Ident> {
-        if let Some(mode) = &self.stored_mode {
-            return Some(mode.clone());
-        }
-
-        if let Some(found) = self.found_mode.take() {
-            self.stored_mode = Some(found.clone());
-            return Some(found);
-        }
-
-        if conditional {
-            return None;
-        }
-
-        let m = syn::Ident::new("__M", Span::call_site());
-
-        self.generics
-            .params
-            .push(syn::GenericParam::Type(syn::TypeParam::from(m.clone())));
-
-        self.stored_mode = Some(m.clone());
-        Some(m)
-    }
+    Err(syn::Error::new_spanned(
+        trait_,
+        "Expected the context as a type argument, like `Visitor<'de, C>`",
+    ))
 }
