@@ -16,6 +16,10 @@ mod allocator;
 #[doc(inline)]
 pub use self::allocator::{Allocator, FromAllocator, GlobalAllocator};
 
+mod disabled;
+#[doc(inline)]
+pub use self::disabled::Disabled;
+
 #[cfg(feature = "alloc")]
 mod global;
 #[cfg(feature = "alloc")]

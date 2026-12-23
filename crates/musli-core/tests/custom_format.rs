@@ -13,7 +13,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::net::Ipv4Addr;
 
-use musli_core::alloc::Global;
+use musli_core::alloc::{self, Disabled, Global};
 use musli_core::de::{
     DecodeOwned, EntriesDecoder, EntryDecoder, MapDecoder, SequenceDecoder, SizeHint,
     UnsizedVisitor, VariantDecoder,
@@ -28,15 +28,27 @@ const MAX_DEPTH: usize = 16;
 #[derive(Debug, PartialEq)]
 struct Error(String);
 
-#[derive(Default)]
-struct FormatContext {
+struct FormatContext<A> {
+    alloc: A,
     depth: Cell<usize>,
 }
 
-impl Context for &FormatContext {
+impl<A> FormatContext<A> {
+    fn new_in(alloc: A) -> Self {
+        Self {
+            alloc,
+            depth: Cell::new(0),
+        }
+    }
+}
+
+impl<A> Context for &FormatContext<A>
+where
+    A: Allocator,
+{
     type Error = Error;
     type Mark = ();
-    type Allocator = Global;
+    type Allocator = A;
 
     fn clear(self) {
         self.depth.set(0);
@@ -49,7 +61,7 @@ impl Context for &FormatContext {
     fn restore(self, _: &Self::Mark) {}
 
     fn alloc(self) -> Self::Allocator {
-        Global::new()
+        self.alloc
     }
 
     fn custom<E>(self, error: E) -> Self::Error
@@ -85,18 +97,27 @@ where
     M: 'static,
     T: ?Sized + Encode<M>,
 {
-    let cx = FormatContext::default();
+    let cx = FormatContext::new_in(Global::new());
     let mut out = Vec::new();
     FormatEncoder::<_, M>::new(&cx, &mut out).encode(value)?;
     Ok(out)
 }
 
-fn from_slice<'de, M, T>(mut input: &'de [u8]) -> Result<T, Error>
+fn from_slice<'de, M, T>(input: &'de [u8]) -> Result<T, Error>
 where
     M: 'static,
     T: Decode<'de, M, Global>,
 {
-    let cx = FormatContext::default();
+    from_slice_in::<M, T, _>(input, Global::new())
+}
+
+fn from_slice_in<'de, M, T, A>(mut input: &'de [u8], alloc: A) -> Result<T, Error>
+where
+    M: 'static,
+    T: Decode<'de, M, A>,
+    A: Allocator,
+{
+    let cx = FormatContext::new_in(alloc);
     let value = FormatDecoder::<_, M>::new(&cx, &mut input).decode()?;
 
     if !input.is_empty() {
@@ -1054,7 +1075,7 @@ fn size_hints() {
 #[test]
 fn size_hints_are_bounded_by_the_input() {
     let bytes = [255, 255, 255, 255, 1, 2];
-    let cx = FormatContext::default();
+    let cx = FormatContext::new_in(Global::new());
 
     let hint = FormatDecoder::<_, Binary>::new(&cx, &mut &bytes[..]).decode_sequence(|seq| {
         let hint = SequenceDecoder::size_hint(seq).into_option();
@@ -1067,6 +1088,30 @@ fn size_hints_are_bounded_by_the_input() {
 
     // Empty elements can outnumber the bytes.
     assert_eq!(roundtrip::<Binary, _>(vec![(); 3]), [3, 0, 0, 0]);
+}
+
+#[test]
+fn without_an_allocator() {
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    struct Borrowed<'de> {
+        name: &'de str,
+        shape: Shape,
+    }
+
+    let value = Borrowed {
+        name: "circle",
+        shape: Shape::Circle(1.5),
+    };
+
+    let bytes = to_vec::<Text, _>(&value).unwrap();
+    let actual = from_slice_in::<Text, Borrowed<'_>, _>(&bytes, Disabled::new());
+    assert_eq!(actual, Ok(value));
+
+    let bytes = to_vec::<Binary, _>("circle").unwrap();
+    let error = from_slice_in::<Binary, alloc::String<Disabled>, _>(&bytes, Disabled::new())
+        .err()
+        .unwrap();
+    assert_eq!(error, Error(String::from("Failed to allocate memory")));
 }
 
 #[test]

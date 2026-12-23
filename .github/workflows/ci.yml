@@ -135,6 +135,7 @@ jobs:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
+    - run: cargo check --lib -p musli-core --no-default-features
     - run: cargo check --lib -p musli --no-default-features
     - run: cargo check --lib -p musli-zerocopy --no-default-features
     - run: cargo check --lib -p musli-zerocopy --no-default-features --features alloc
