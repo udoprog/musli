@@ -55,6 +55,7 @@ struct Ctxt<'a> {
     verbose: bool,
     save: bool,
     decode: Vec<(String, PathBuf)>,
+    failures: usize,
 }
 
 impl Ctxt<'_> {
@@ -125,6 +126,7 @@ fn main() -> Result<()> {
         verbose: false,
         save: false,
         decode: Vec::new(),
+        failures: 0,
     };
 
     while let Some(arg) = it.next() {
@@ -356,6 +358,7 @@ fn main() -> Result<()> {
                     let mut buf = match utils::$framework::setup() {
                         Ok(buf) => buf,
                         Err(error) => {
+                            $cx.failures += 1;
                             writeln!($cx, "E")?;
                             writeln!($cx)?;
                             writeln!($cx, "error during setup: {error}")?;
@@ -374,6 +377,7 @@ fn main() -> Result<()> {
                             let mut state = buf.state();
 
                             if let Err(error) = state.reset($size_hint, var) {
+                                $cx.failures += 1;
                                 write!($cx, "E")?;
                                 writeln!($cx)?;
                                 writeln!($cx, "{index}: error during reset: {error}")?;
@@ -385,6 +389,7 @@ fn main() -> Result<()> {
                             let mut out = match result {
                                 Ok(value) => value,
                                 Err(error) => {
+                                    $cx.failures += 1;
                                     write!($cx, "E")?;
                                     writeln!($cx)?;
                                     writeln!($cx, "{index}: error during encode: {error}")?;
@@ -413,6 +418,7 @@ fn main() -> Result<()> {
                             let actual = match result {
                                 Ok(value) => value,
                                 Err(error) => {
+                                    $cx.failures += 1;
                                     write!($cx, "E")?;
                                     writeln!($cx)?;
                                     writeln!($cx, "{index}: error during decode: {error}")?;
@@ -422,6 +428,7 @@ fn main() -> Result<()> {
                             };
 
                             if !$compare(&actual, var) {
+                                $cx.failures += 1;
                                 write!($cx, "C")?;
                                 writeln!($cx)?;
                                 writeln!($cx, "{name}: model mismatch: {} struct {index}", stringify!($name))?;
@@ -577,6 +584,10 @@ fn main() -> Result<()> {
                 "{{\"suite\":\"{suite}\",\"framework\":\"{framework}\",\"samples\":{samples:?}}}"
             )?;
         }
+    }
+
+    if cx.failures > 0 {
+        bail!("{} round trips failed", cx.failures);
     }
 
     Ok(())
