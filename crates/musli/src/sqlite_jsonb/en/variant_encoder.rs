@@ -17,6 +17,8 @@ where
 {
     cx: C,
     writer: W,
+    /// Where the variant starts.
+    mark: C::Mark,
     buffer: BufWriter<C::Allocator>,
     _marker: PhantomData<M>,
 }
@@ -32,6 +34,7 @@ where
         Self {
             cx,
             writer,
+            mark: cx.mark(),
             buffer: BufWriter::new(cx.alloc()),
             _marker: PhantomData,
         }
@@ -73,6 +76,6 @@ where
 
     #[inline]
     fn finish_variant(self) -> Result<(), C::Error> {
-        finish_container(self.cx, self.writer, None, self.buffer, OBJECT)
+        finish_container(self.cx, self.writer, &self.mark, None, self.buffer, OBJECT)
     }
 }

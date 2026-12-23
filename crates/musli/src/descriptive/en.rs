@@ -42,6 +42,8 @@ where
 {
     cx: C,
     writer: W,
+    /// Where the pack starts.
+    mark: C::Mark,
     buffer: BufWriter<C::Allocator>,
     _marker: PhantomData<M>,
 }
@@ -56,6 +58,7 @@ where
         Self {
             cx,
             writer,
+            mark: cx.mark(),
             buffer: BufWriter::new(cx.alloc()),
             _marker: PhantomData,
         }
@@ -350,6 +353,8 @@ where
     #[inline]
     fn finish_sequence(mut self) -> Result<(), Self::Error> {
         let buffer = self.buffer.into_inner();
+        // What was buffered is counted as it's written to the actual writer.
+        self.cx.restore(&self.mark);
         encode_prefix::<OPT, _, _>(self.cx, self.writer.borrow_mut(), Kind::Bytes, buffer.len())?;
         self.writer.extend(self.cx, buffer)?;
         Ok(())

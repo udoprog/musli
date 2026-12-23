@@ -448,6 +448,10 @@ impl<'a> IntoWriter for &'a mut [u8] {
 }
 
 /// A writer that writes against an underlying [`Vec`].
+///
+/// Like any other writer this advances the [`Context`]. If the buffer is later
+/// written to another writer, use [`Context::restore`] to go back to where the
+/// buffer started so that its bytes are not counted twice.
 pub struct BufWriter<A>
 where
     A: Allocator,
@@ -520,10 +524,7 @@ where
     where
         C: Context,
     {
-        self.buf
-            .extend_from_slice(buffer.as_slice())
-            .map_err(cx.map())?;
-        Ok(())
+        self.write_bytes(cx, buffer.as_slice())
     }
 
     #[inline]
@@ -532,6 +533,7 @@ where
         C: Context,
     {
         self.buf.extend_from_slice(bytes).map_err(cx.map())?;
+        cx.advance(bytes.len());
         Ok(())
     }
 }

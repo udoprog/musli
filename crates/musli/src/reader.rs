@@ -115,6 +115,8 @@ pub trait Reader<'de>: self::sealed::Sealed {
     }
 
     /// Read a slice out of the current reader.
+    ///
+    /// This advances the context by the number of bytes read.
     fn read_bytes<C, V>(&mut self, cx: C, n: usize, visitor: V) -> Result<V::Ok, V::Error>
     where
         C: Context,
@@ -166,9 +168,8 @@ pub trait Reader<'de>: self::sealed::Sealed {
             }
 
             #[inline]
-            fn visit_ref(mut self, cx: C, bytes: &[u8]) -> Result<Self::Ok, C::Error> {
+            fn visit_ref(mut self, _: C, bytes: &[u8]) -> Result<Self::Ok, C::Error> {
                 self.0.copy_from_slice(bytes);
-                cx.advance(bytes.len());
                 Ok(self.0)
             }
         }
@@ -502,6 +503,37 @@ impl<'de> Reader<'de> for SliceReader<'de> {
 
         // SAFETY: we've checked that the elements are in bound above.
         unsafe { Some(ptr::read(self.range.start)) }
+    }
+
+    #[inline]
+    fn read_byte<C>(&mut self, cx: C) -> Result<u8, C::Error>
+    where
+        C: Context,
+    {
+        let outcome = bounds_check_add(cx, &self.range, 1)?;
+
+        // SAFETY: We've checked that the updated pointer is in bounds.
+        let byte = unsafe { ptr::read(self.range.start) };
+
+        self.range.start = outcome;
+        cx.advance(1);
+        Ok(byte)
+    }
+
+    #[inline]
+    fn read_array<C, const N: usize>(&mut self, cx: C) -> Result<[u8; N], C::Error>
+    where
+        C: Context,
+    {
+        let outcome = bounds_check_add(cx, &self.range, N)?;
+
+        // SAFETY: We've checked that the updated pointer is in bounds, and an
+        // array of bytes has no alignment requirements.
+        let array = unsafe { ptr::read(self.range.start.cast::<[u8; N]>()) };
+
+        self.range.start = outcome;
+        cx.advance(N);
+        Ok(array)
     }
 
     #[inline]

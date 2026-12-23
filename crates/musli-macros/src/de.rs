@@ -698,14 +698,15 @@ fn decode_internal(
             #decode_name
         })?;
 
+        // The variant is decoded from the start of the map again.
+        #context_t::restore(#ctx_var, &#mark_var);
+
         let #output_var = match #variant_tag_var {
             #(#arms,)*
             #fallback
         };
 
         #leave
-
-        #context_t::restore(#ctx_var, &#mark_var);
         #result::Ok(#output_var)
     }};
 

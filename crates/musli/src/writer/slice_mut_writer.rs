@@ -109,6 +109,7 @@ impl<'a> Writer for SliceMutWriter<'a> {
             self.start = NonNull::new_unchecked(end);
         }
 
+        cx.advance(bytes.len());
         Ok(())
     }
 
@@ -129,6 +130,7 @@ impl<'a> Writer for SliceMutWriter<'a> {
             self.start = self.start.add(1);
         }
 
+        cx.advance(1);
         Ok(())
     }
 }
