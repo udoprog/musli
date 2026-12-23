@@ -26,7 +26,7 @@ pub enum Text {}
 /// This is used by code which has to do different things depending on which of
 /// them is in use, but has no answer for custom modes. To use it from a custom
 /// mode, change the mode with [`Encoder::with_mode`], [`Decoder::with_mode`], or
-/// `#[musli(as = <path>)]` on a field.
+/// `#[musli(as = <path>)]` on a field or its container.
 ///
 /// [`Encoder::with_mode`]: crate::Encoder::with_mode
 /// [`Decoder::with_mode`]: crate::Decoder::with_mode
@@ -41,7 +41,7 @@ pub enum Text {}
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not one of the default modes `Binary` and `Text`",
-    note = "use `#[musli(mode = <path>, as = Binary)]` on a field to change which mode it uses"
+    note = "use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses"
 )]
 pub trait DefaultMode: 'static + self::sealed::Sealed {
     /// Whether this is the [`Text`] mode.

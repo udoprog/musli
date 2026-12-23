@@ -13,8 +13,8 @@
 //! [`serde`]: https://serde.rs
 //!
 //! Serde only knows whether a format is [human readable], which is the case for
-//! the [`Text`] mode. Since a custom mode is neither, the field has to specify
-//! which mode to use instead:
+//! the [`Text`] mode. Since a custom mode is neither, the field or its container
+//! has to specify which mode to use instead:
 //!
 //! ```
 //! use musli::{Encode, Decode};

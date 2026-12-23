@@ -219,6 +219,15 @@ impl<'a> Expander<'a> {
             syn::Data::Union(..) => Data::Union,
         };
 
+        let has_fields = match &data {
+            Data::Struct(st) => !st.fields.is_empty(),
+            Data::Enum(en) => en.variants.iter().any(|v| !v.fields.is_empty()),
+            // Unions are reported when they are expanded.
+            Data::Union => true,
+        };
+
+        type_attr.validate_as_mode(&cx, has_fields);
+
         let prefix = type_attr.crate_or_default(default_crate);
 
         let default = vec![

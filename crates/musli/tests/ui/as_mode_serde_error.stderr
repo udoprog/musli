@@ -12,7 +12,7 @@ help: the trait `DefaultMode` is not implemented for `Packed`
   |
 3 | enum Packed {}
   | ^^^^^^^^^^^
-  = note: use `#[musli(mode = <path>, as = Binary)]` on a field to change which mode it uses
+  = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
 help: the following other types implement trait `DefaultMode`
  --> $WORKSPACE/crates/musli-core/src/mode.rs
   |
@@ -44,7 +44,7 @@ help: the trait `DefaultMode` is not implemented for `Packed`
   |
 3 | enum Packed {}
   | ^^^^^^^^^^^
-  = note: use `#[musli(mode = <path>, as = Binary)]` on a field to change which mode it uses
+  = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
 help: the following other types implement trait `DefaultMode`
  --> $WORKSPACE/crates/musli-core/src/mode.rs
   |

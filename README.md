@@ -336,7 +336,8 @@ encoding which uses either of them should always work. A custom mode is only
 implemented if it is specified in at least one attribute of the model.
 
 A field which uses a type that does not implement the custom mode has to specify
-which mode to use instead, like `#[musli(mode = Alt, as = Binary)]`.
+which mode to use instead, like `#[musli(mode = Alt, as = Binary)]`. Specify it
+on the container to use it for every field.
 
 For more information on how to configure modes, see [`derives`].
 
