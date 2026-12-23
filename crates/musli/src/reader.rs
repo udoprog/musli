@@ -425,6 +425,15 @@ impl<'de> SliceReader<'de> {
     }
 }
 
+impl<'de> IntoReader<'de> for SliceReader<'de> {
+    type Reader = Self;
+
+    #[inline]
+    fn into_reader(self) -> Self::Reader {
+        self
+    }
+}
+
 impl<'de> Reader<'de> for SliceReader<'de> {
     type Mut<'this>
         = &'this mut Self

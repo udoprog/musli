@@ -2,6 +2,7 @@ use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::error::Error;
 use core::fmt;
+use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::ops::Deref;
 use core::str::{self, Utf8Error};
@@ -546,12 +547,13 @@ where
     }
 }
 
-impl<A> PartialEq for String<A>
+impl<A, B> PartialEq<String<B>> for String<A>
 where
     A: Allocator,
+    B: Allocator,
 {
     #[inline]
-    fn eq(&self, other: &Self) -> bool {
+    fn eq(&self, other: &String<B>) -> bool {
         self.as_str().eq(other.as_str())
     }
 }
@@ -575,6 +577,22 @@ where
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         self.as_str().cmp(other.as_str())
+    }
+}
+
+/// This hashes the same as a [`str`], just like [`Borrow`] requires.
+///
+/// [`str`]: prim@str
+impl<A> Hash for String<A>
+where
+    A: Allocator,
+{
+    #[inline]
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: Hasher,
+    {
+        self.as_str().hash(state);
     }
 }
 
