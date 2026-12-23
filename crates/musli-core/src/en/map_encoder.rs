@@ -50,6 +50,7 @@ pub trait MapEncoder {
     }
 
     /// Encode a map entry.
+    #[doc(hidden)]
     #[inline]
     fn as_encoder(&mut self) -> AsEncoder<'_, Self>
     where
