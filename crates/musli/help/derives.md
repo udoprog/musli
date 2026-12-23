@@ -596,7 +596,8 @@ Available options are:
 * `"unsized"` - the name is decoded as an unsized value, this is the default if
   for example `#[musli(name(type = str))]` is used.
 * `"unsized_bytes"` - the name is decoded as a unsized bytes, this is the
-  default if for example `#[musli(name(type = [u8]))]` is used.
+  default if for example `#[musli(name(type = [u8]))]` is used. Names of the
+  type `[u8]` are also encoded as bytes.
 
 This can be overrided for values which are unsized, but cannot be determined
 through heuristics. Such a type must also implement [`Decode`] (for `"sized"`),

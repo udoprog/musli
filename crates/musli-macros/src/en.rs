@@ -6,7 +6,7 @@ use syn::punctuated::Punctuated;
 use crate::expander::Name;
 use crate::internals::attr::{EnumTagging, Packing};
 use crate::internals::build::{self, Body, Build, BuildData, Enum, Field, Variant};
-use crate::internals::{Result, Tokens};
+use crate::internals::{ImportedMethod, Result, Tokens};
 
 #[derive(Clone, Copy)]
 struct Ctxt<'a> {
@@ -301,7 +301,7 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
         ..
     } = b.tokens;
 
-    let encode_t_encode = &b.encode_t_encode;
+    let encode_name = encode_name(b, &st.name);
 
     let sequence_decoder_var = b.cx.ident("sequence_decoder");
     let pair_encoder_var = b.cx.ident("pair_encoder");
@@ -372,7 +372,7 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
 
                     #map_encoder_t::encode_entry_fn(#encoder_var, move |#pair_encoder_var| {
                         let #field_encoder_var = #entry_encoder_t::encode_key(#pair_encoder_var)?;
-                        #encode_t_encode(#field_name_expr, #field_encoder_var)?;
+                        #encode_name(#field_name_expr, #field_encoder_var)?;
                         let #value_encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
                         #encode_path(#access, #value_encoder_var)?;
                         #result::Ok(())
@@ -514,6 +514,59 @@ fn encode_variant(
     Ok((pattern, encode, size_hint))
 }
 
+/// Get the method used to encode the given name, which has to match how it is
+/// decoded.
+fn encode_name<'b, T>(b: &'b Build<'_>, name: &Name<'_, T>) -> &'b ImportedMethod<'b> {
+    if name.is_bytes() {
+        &b.encode_bytes_t_encode
+    } else {
+        &b.encode_t_encode
+    }
+}
+
+/// Insert the entry for the tag of an enum, with the name of the variant as its
+/// value.
+fn insert_tag(
+    b: &Build<'_>,
+    encoder_var: &syn::Ident,
+    tag: &Name<'_, syn::Expr>,
+    tag_static: &syn::Ident,
+    name: &Name<'_, syn::LitStr>,
+    name_static: &syn::Ident,
+) -> TokenStream {
+    let Tokens {
+        entry_encoder_t,
+        map_encoder_t,
+        result,
+        ..
+    } = b.tokens;
+
+    if !tag.is_bytes() && !name.is_bytes() {
+        return quote! {
+            #map_encoder_t::insert_entry(#encoder_var, #tag_static, #name_static)?;
+        };
+    }
+
+    let pair_encoder_var = b.cx.ident("pair_encoder");
+    let tag_encoder_var = b.cx.ident("tag_encoder");
+    let name_encoder_var = b.cx.ident("name_encoder");
+
+    let encode_tag = encode_name(b, tag);
+    let encode_variant = encode_name(b, name);
+    let tag_expr = tag.expr(tag_static.clone());
+    let name_expr = name.expr(name_static.clone());
+
+    quote! {
+        #map_encoder_t::encode_entry_fn(#encoder_var, move |#pair_encoder_var| {
+            let #tag_encoder_var = #entry_encoder_t::encode_key(#pair_encoder_var)?;
+            #encode_tag(#tag_expr, #tag_encoder_var)?;
+            let #name_encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
+            #encode_variant(#name_expr, #name_encoder_var)?;
+            #result::Ok(())
+        })?;
+    }
+}
+
 fn encode_empty_variant(
     cx: Ctxt<'_>,
     b: &Build<'_>,
@@ -525,7 +578,7 @@ fn encode_empty_variant(
     let Tokens { option, .. } = b.tokens;
 
     let name_type = en.name.ty();
-    let encode_t_encode = &b.encode_t_encode;
+    let encode_name = encode_name(b, &en.name);
     let name = &v.name;
 
     let name_static = b.cx.ident("NAME");
@@ -534,7 +587,7 @@ fn encode_empty_variant(
 
     let encode = quote! {{
         static #name_static: #name_type = #name;
-        #encode_t_encode(#name_expr, #encoder_var)?
+        #encode_name(#name_expr, #encoder_var)?
     }};
 
     let size_hint = quote!(#option::Some(1));
@@ -567,7 +620,7 @@ fn encode_tagged_variant(
     let encode = encode_default(cx.with_encoder(&data_encoder), b, &v.st)?;
     let size_hint = quote!(#option::Some(1));
 
-    let encode_t_encode = &b.encode_t_encode;
+    let encode_name = encode_name(b, &en.name);
     let name = &v.name;
     let name_type = en.name.ty();
 
@@ -576,7 +629,7 @@ fn encode_tagged_variant(
             let #tag_encoder = #variant_encoder_t::encode_tag(#variant_encoder)?;
             static #name_static: #name_type = #name;
 
-            #encode_t_encode(#name_expr, #tag_encoder)?;
+            #encode_name(#name_expr, #tag_encoder)?;
 
             let #data_encoder = #variant_encoder_t::encode_data(#variant_encoder)?;
             #encode;
@@ -685,6 +738,7 @@ fn encode_internal_variant(
 
         let name = &v.name;
         let name_type = en.name.ty();
+        let insert_tag = insert_tag(b, encoder_var, tag, &tag_static, &en.name, &name_static);
 
         encode = quote! {{
             #build_hint
@@ -692,7 +746,7 @@ fn encode_internal_variant(
             #encoder_t::encode_map_fn(#encoder_var, #hint, move |#encoder_var| {
                 static #tag_static: #tag_type = #tag_value;
                 static #name_static: #name_type = #name;
-                #map_encoder_t::insert_entry(#encoder_var, #tag_static, #name_static)?;
+                #insert_tag
                 #inner_encode
                 #result::Ok(())
             })?
@@ -721,7 +775,7 @@ fn encode_adjacent_variant(
         ..
     } = b.tokens;
 
-    let encode_t_encode = &b.encode_t_encode;
+    let encode_content = encode_name(b, content);
 
     let name = &v.name;
     let name_type = en.name.ty();
@@ -742,6 +796,15 @@ fn encode_adjacent_variant(
 
     let inner_encode = encode_default(cx, b, &v.st)?;
 
+    let insert_tag = insert_tag(
+        b,
+        &adjacent_encoder_var,
+        tag,
+        &tag_static,
+        &en.name,
+        &name_static,
+    );
+
     let encode = quote! {{
         static #hint_static: usize = 2;
 
@@ -750,11 +813,11 @@ fn encode_adjacent_variant(
             static #content_static: #content_type = #content_value;
             static #name_static: #name_type = #name;
 
-            #map_encoder_t::insert_entry(#adjacent_encoder_var, #tag_static, #name_static)?;
+            #insert_tag
 
             #map_encoder_t::encode_entry_fn(#adjacent_encoder_var, move |#pair_encoder_var| {
                 let #content_tag = #entry_encoder_t::encode_key(#pair_encoder_var)?;
-                #encode_t_encode(#content_static_expr, #content_tag)?;
+                #encode_content(#content_static_expr, #content_tag)?;
 
                 let #encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
                 #inner_encode;
