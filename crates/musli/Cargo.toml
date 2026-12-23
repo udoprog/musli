@@ -35,6 +35,7 @@ csv = ["dep:itoa", "dep:ryu"]
 parse-full = []
 value = []
 serde = ["dep:serde"]
+allocator-api = []
 
 test = ["storage", "wire", "descriptive", "json", "sqlite-jsonb", "csv", "parse-full", "value", "serde"]
 
@@ -62,6 +63,10 @@ trybuild = "1.0.128"
 # tests open a connection per test and cargo runs them in parallel.
 sqll = { version = "0.17", default-features = false, features = ["std", "bundled", "threadsafe"] }
 bstr = "1.14.0"
+
+[[test]]
+name = "std_allocator"
+required-features = ["allocator-api", "std"]
 
 [[example]]
 name = "sqlite_jsonb"

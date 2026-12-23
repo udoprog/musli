@@ -5,6 +5,10 @@
 //! * The [`Slice`] allocator, which can allocate buffers from a fixed-size
 //!   slice.
 //!
+//! With the `allocator-api` feature, which requires Rust 1.100, the `Std` adapter
+//! can be used with any allocator which implements the standard
+//! [`Allocator`][core::alloc::Allocator] trait.
+//!
 //! The following types are also provided for convenience:
 //! * [`Vec`] which can be used as a vector of allocations.
 //! * [`String`] which can be used as a safe string container.
@@ -109,6 +113,15 @@ pub use self::disabled::Disabled;
 mod slice;
 #[doc(inline)]
 pub use self::slice::{Slice, SliceAlloc};
+
+// NB: The feature requires a newer version of Rust than the rest of the crate.
+#[cfg(feature = "allocator-api")]
+#[clippy::msrv = "1.100"]
+mod std_allocator;
+#[cfg(feature = "allocator-api")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "allocator-api")))]
+#[doc(inline)]
+pub use self::std_allocator::{Std, StdAlloc};
 
 mod array_buffer;
 pub use self::array_buffer::ArrayBuffer;
