@@ -1566,7 +1566,7 @@ pub trait Decoder<'de>: Sized {
     ///         D: Decoder<'de>,
     ///     {
     ///         decoder.decode_map(|map| {
-    ///             let mut data = HashMap::with_capacity(map.size_hint().or_default());
+    ///             let mut data = HashMap::with_capacity(map.size_hint().or_default().min(1024));
     ///
     ///             while let Some((key, value)) = map.entry()? {
     ///                 data.insert(key, value);

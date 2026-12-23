@@ -9,10 +9,27 @@ enum SizeHintKind {
     Exact(usize),
 }
 
-/// A length hint.
+/// The number of elements in something being decoded, if it is known.
+///
+/// Decoders return this to let a collection reserve space for its elements. The
+/// size usually comes from the input, so it can't be trusted. Put a limit on
+/// how much memory is reserved because of it.
+///
+/// # Examples
+///
+/// ```
+/// use musli::de::SizeHint;
+///
+/// fn with_capacity(hint: SizeHint) -> Vec<u32> {
+///     Vec::with_capacity(hint.or_default().min(1024))
+/// }
+///
+/// assert_eq!(with_capacity(SizeHint::any()).capacity(), 0);
+/// assert!(with_capacity(SizeHint::exact(16)).capacity() >= 16);
+/// assert!(with_capacity(SizeHint::exact(usize::MAX)).capacity() >= 1024);
+/// ```
 #[derive(Default, Debug, Clone, Copy)]
 #[non_exhaustive]
-#[doc(hidden)]
 pub struct SizeHint {
     kind: SizeHintKind,
 }
@@ -52,21 +69,39 @@ impl SizeHint {
         }
     }
 
-    /// Get a size hint or a default value.
+    /// Get the size, or `0` if it is unknown.
     ///
     /// # Examples
     ///
     /// ```
     /// use musli::de::SizeHint;
     ///
-    /// let hint = SizeHint::any();
-    /// assert_eq!(hint.or_default(), 0);
+    /// assert_eq!(SizeHint::any().or_default(), 0);
+    /// assert_eq!(SizeHint::exact(16).or_default(), 16);
     /// ```
     #[inline]
     pub fn or_default(self) -> usize {
         match self.kind {
             SizeHintKind::Any => 0,
             SizeHintKind::Exact(n) => n,
+        }
+    }
+
+    /// Get the size, or `None` if it is unknown.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli::de::SizeHint;
+    ///
+    /// assert_eq!(SizeHint::any().into_option(), None);
+    /// assert_eq!(SizeHint::exact(16).into_option(), Some(16));
+    /// ```
+    #[inline]
+    pub fn into_option(self) -> Option<usize> {
+        match self.kind {
+            SizeHintKind::Any => None,
+            SizeHintKind::Exact(n) => Some(n),
         }
     }
 }
@@ -89,17 +124,6 @@ impl fmt::Display for SizeHint {
         match self.kind {
             SizeHintKind::Any => write!(f, "unknown length"),
             SizeHintKind::Exact(length) => write!(f, "size {length}"),
-        }
-    }
-}
-
-impl SizeHint {
-    /// Coerce into an `Option`.
-    #[inline]
-    pub fn into_option(self) -> Option<usize> {
-        match self.kind {
-            SizeHintKind::Any => None,
-            SizeHintKind::Exact(len) => Some(len),
         }
     }
 }

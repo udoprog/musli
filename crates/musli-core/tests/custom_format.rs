@@ -15,13 +15,13 @@ use std::net::Ipv4Addr;
 
 use musli_core::alloc::Global;
 use musli_core::de::{
-    DecodeOwned, EntriesDecoder, EntryDecoder, MapDecoder, SequenceDecoder, UnsizedVisitor,
-    VariantDecoder,
+    DecodeOwned, EntriesDecoder, EntryDecoder, MapDecoder, SequenceDecoder, SizeHint,
+    UnsizedVisitor, VariantDecoder,
 };
 use musli_core::en::{EntryEncoder, MapEncoder, SequenceEncoder, VariantEncoder};
 use musli_core::hint::{MapHint, SequenceHint};
 use musli_core::mode::{Binary, Text};
-use musli_core::{Context, Decode, Decoder, Encode, Encoder};
+use musli_core::{Allocator, Context, Decode, Decoder, Encode, Encoder};
 
 const MAX_DEPTH: usize = 16;
 
@@ -751,6 +751,17 @@ where
         self.remaining = self.remaining.checked_sub(1)?;
         Some(self.decoder.reborrow())
     }
+
+    /// The length comes from the input, so it is only reported if the input has
+    /// at least one byte per element. Elements can be empty, so a larger length
+    /// is unknown rather than an error.
+    fn remaining_hint(&self) -> SizeHint {
+        if self.remaining > self.decoder.input.len() {
+            return SizeHint::any();
+        }
+
+        SizeHint::exact(self.remaining)
+    }
 }
 
 impl<'de, C, M> SequenceDecoder<'de> for CountedDecoder<'_, 'de, C, M>
@@ -769,6 +780,10 @@ where
 
     fn cx(&self) -> Self::Cx {
         self.decoder.cx
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.remaining_hint()
     }
 
     fn decode_next(&mut self) -> Result<Self::DecodeNext<'_>, Self::Error> {
@@ -802,6 +817,10 @@ where
 
     fn cx(&self) -> Self::Cx {
         self.decoder.cx
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.remaining_hint()
     }
 
     fn decode_entry(&mut self) -> Result<Option<Self::DecodeEntry<'_>>, Self::Error> {
@@ -838,6 +857,10 @@ where
 
     fn cx(&self) -> Self::Cx {
         self.decoder.cx
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.remaining_hint()
     }
 
     fn decode_entry_key(&mut self) -> Result<Option<Self::DecodeEntryKey<'_>>, Self::Error> {
@@ -899,6 +922,65 @@ struct Tree {
     children: Vec<Tree>,
 }
 
+/// The size hints of a sequence of bytes, before each element and at the end.
+struct SequenceHints(Vec<Option<usize>>);
+
+impl<'de, M, A> Decode<'de, M, A> for SequenceHints
+where
+    A: Allocator,
+{
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de>,
+    {
+        decoder.decode_sequence(|seq| {
+            let mut hints = vec![seq.size_hint().into_option()];
+
+            loop {
+                let Some(decoder) = seq.try_decode_next()? else {
+                    break;
+                };
+
+                decoder.decode_u8()?;
+                hints.push(seq.size_hint().into_option());
+            }
+
+            Ok(Self(hints))
+        })
+    }
+}
+
+/// The size hints of a map of bytes, as a map and as its remaining entries.
+struct MapHints(Option<usize>, Option<usize>);
+
+impl<'de, M, A> Decode<'de, M, A> for MapHints
+where
+    A: Allocator,
+{
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de>,
+    {
+        decoder.decode_map(|map| {
+            let map_hint = map.size_hint().into_option();
+            let mut entries = map.decode_remaining_entries()?;
+            let entries_hint = entries.size_hint().into_option();
+
+            loop {
+                let Some(key) = entries.decode_entry_key()? else {
+                    break;
+                };
+
+                key.decode_u8()?;
+                entries.decode_entry_value()?.decode_u8()?;
+            }
+
+            entries.end_entries()?;
+            Ok(Self(map_hint, entries_hint))
+        })
+    }
+}
+
 fn person() -> Person {
     Person {
         name: String::from("Aristotle"),
@@ -956,6 +1038,35 @@ fn maps() {
         roundtrip::<Binary, _>(map),
         [2, 0, 0, 0, 1, 1, 0, 0, 0, b'a', 2, 1, 0, 0, 0, b'b']
     );
+}
+
+#[test]
+fn size_hints() {
+    let bytes = to_vec::<Binary, _>(&vec![1u8, 2]).unwrap();
+    let SequenceHints(hints) = from_slice::<Binary, _>(&bytes).unwrap();
+    assert_eq!(hints, [Some(2), Some(1), Some(0)]);
+
+    let bytes = to_vec::<Binary, _>(&BTreeMap::from([(1u8, 2u8), (3, 4)])).unwrap();
+    let MapHints(map, entries) = from_slice::<Binary, _>(&bytes).unwrap();
+    assert_eq!((map, entries), (Some(2), Some(2)));
+}
+
+#[test]
+fn size_hints_are_bounded_by_the_input() {
+    let bytes = [255, 255, 255, 255, 1, 2];
+    let cx = FormatContext::default();
+
+    let hint = FormatDecoder::<_, Binary>::new(&cx, &mut &bytes[..]).decode_sequence(|seq| {
+        let hint = SequenceDecoder::size_hint(seq).into_option();
+        seq.remaining = 0;
+        Ok(hint)
+    });
+
+    assert_eq!(hint, Ok(None));
+    assert!(from_slice::<Binary, Vec<u8>>(&bytes).is_err());
+
+    // Empty elements can outnumber the bytes.
+    assert_eq!(roundtrip::<Binary, _>(vec![(); 3]), [3, 0, 0, 0]);
 }
 
 #[test]
