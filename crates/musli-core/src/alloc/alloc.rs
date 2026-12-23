@@ -8,20 +8,37 @@ use super::AllocError;
 ///
 /// This is not meant to be implemented outside of Müsli. Implementations are
 /// trusted by unsafe code even though implementing it does not require
-/// `unsafe`. The ones provided by Müsli are always safe to use. Passing any
-/// other implementation to [`try_merge`] is undefined behavior unless all of the
-/// following hold:
+/// `unsafe`. The ones provided by Müsli are always safe to use. Using any other
+/// implementation, which includes passing it to [`try_merge`], is undefined
+/// behavior unless all of the following hold:
 ///
-/// * [`as_ptr`] returns a pointer to the start of memory which is owned by the
-///   buffer, and by nothing else. It is used to recognize a buffer which comes
-///   from the same allocator, whose memory is then taken over.
-/// * [`capacity`] returns no more than the number of elements that memory has
-///   room for, and `0` if the buffer does not own any.
-/// * The buffer can be forgotten instead of dropped once its memory has been
-///   taken over.
+/// * [`as_ptr`] and [`as_mut_ptr`] return the same pointer, which is aligned and
+///   not null even if the buffer does not own any memory. It stays the same until
+///   the buffer is resized, merged or dropped, also if the buffer is moved.
+/// * [`capacity`] returns no more than the number of elements which that pointer
+///   is valid for reads and writes of, and `0` if the buffer does not own any
+///   memory. If `T` is zero-sized there is never any memory, and the capacity can
+///   be anything.
+/// * If [`capacity`] is not `0`, the pointer is to the start of an allocation
+///   which is owned by the buffer as a whole, and by nothing else.
+/// * Once [`resize`] has returned `Ok`, the buffer has room for `len` plus
+///   `additional` elements, and the first `len` are kept. If it returns an error
+///   the buffer keeps its pointer and all of its elements.
+/// * Once [`try_merge`] has returned `Ok`, the first `this_len` elements of the
+///   buffer are followed by the first `other_len` elements of the other one. If
+///   it returns an error, both buffers keep their pointers and elements.
+/// * Dropping the buffer does not drop any elements, since it does not know how
+///   many are initialized.
 ///
+/// An implementation of [`try_merge`] can use the pointer and [`capacity`] of the
+/// other buffer to recognize that it comes from the same allocator. It then takes
+/// over the whole allocation, and forgets the other buffer instead of dropping
+/// it.
+///
+/// [`as_mut_ptr`]: Alloc::as_mut_ptr
 /// [`as_ptr`]: Alloc::as_ptr
 /// [`capacity`]: Alloc::capacity
+/// [`resize`]: Alloc::resize
 /// [`try_merge`]: Alloc::try_merge
 ///
 /// ## Examples
@@ -129,6 +146,11 @@ pub trait Alloc<T>: Sized {
     ///
     /// The two length parameters refers to the initialized length of the two
     /// buffers.
+    ///
+    /// This might take over the memory which `other` claims to own, so see the
+    /// [safety section] for what its implementation is trusted with.
+    ///
+    /// [safety section]: Alloc#safety
     ///
     /// Returns `Err(B)` with the other buffer if merging was not possible, such
     /// as when a length is larger than the capacity of its buffer.

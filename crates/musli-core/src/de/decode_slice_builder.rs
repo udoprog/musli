@@ -10,18 +10,27 @@ use crate::{Allocator, Context};
 /// implementation does not uphold all of the following, decoding into it is
 /// undefined behavior:
 ///
+/// * Elements are stored one after another, starting at the pointer returned by
+///   [`as_mut_ptr`].
 /// * Once [`reserve`] has returned `Ok` for a `capacity`, the pointer returned
 ///   by [`as_mut_ptr`] is aligned and valid for writes of the current length
 ///   plus `capacity` elements, until the collection is modified in some other
 ///   way than through [`set_len`].
-/// * The current length is `0` for a new container, increases by one for each
-///   [`push`], and is otherwise what was last given to [`set_len`].
+/// * The current length is `0` for a new container, including one constructed
+///   through [`with_capacity`]. It increases by one for each [`push`], and is
+///   otherwise what was last given to [`set_len`].
 /// * Elements up to the current length are kept when [`reserve`] moves them.
+/// * Only elements up to the current length are read or dropped, since anything
+///   past it might not be initialized. This includes when the container is
+///   dropped because decoding failed.
+/// * If `T` is zero-sized, [`set_len`] can be called with any length without
+///   anything having been reserved.
 ///
 /// [`as_mut_ptr`]: DecodeSliceBuilder::as_mut_ptr
 /// [`push`]: DecodeSliceBuilder::push
 /// [`reserve`]: DecodeSliceBuilder::reserve
 /// [`set_len`]: DecodeSliceBuilder::set_len
+/// [`with_capacity`]: DecodeSliceBuilder::with_capacity
 pub trait DecodeSliceBuilder<T, A>: Sized
 where
     A: Allocator,
@@ -55,8 +64,11 @@ where
     ///
     /// # Safety
     ///
-    /// The caller must ensure that elements up from `old_len..len` have been
-    /// initialized.
+    /// The caller must ensure that elements in `old_len..len` have been
+    /// initialized, and that they have been reserved through [`reserve`] unless
+    /// `T` is zero-sized.
+    ///
+    /// [`reserve`]: DecodeSliceBuilder::reserve
     unsafe fn set_len(&mut self, len: usize);
 
     /// Get a mutable pointer to the first element in the collection.

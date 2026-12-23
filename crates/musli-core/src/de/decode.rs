@@ -83,6 +83,7 @@ where
     /// any padding, or it will decode into the wrong value.
     ///
     /// [`decode`]: Decode::decode
+    #[doc(hidden)]
     const IS_BITWISE_DECODE: bool = false;
 
     /// Decode the current value.

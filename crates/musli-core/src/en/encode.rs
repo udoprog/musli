@@ -60,16 +60,22 @@ pub trait Encode<M> {
     /// always safe. If it's set to `true` without all of the following being
     /// the case, encoding the type is undefined behavior:
     ///
-    /// * Every byte of [`Self::Encode`] is initialized for every value of it,
-    ///   so it has no padding between or after its fields.
-    /// * It has no interior mutability.
+    /// * Every byte of `Self` is initialized for every value of it, so it has no
+    ///   padding between or after its fields.
+    /// * `Self` has no interior mutability.
     ///
-    /// Its bytes must also be the same as what [`encode`] writes when numbers
-    /// have a fixed width and the native byte order, or it will not decode into
-    /// the same value.
+    /// This is about the bytes of `Self` and not those of [`Self::Encode`], since
+    /// slices, arrays and packed structs containing the type are copied as they
+    /// are, without calling [`as_encode`].
+    ///
+    /// The bytes must also be the same as what [`encode`] writes when numbers have
+    /// a fixed width and the native byte order, or it will not decode into the
+    /// same value.
     ///
     /// [`Self::Encode`]: Encode::Encode
+    /// [`as_encode`]: Encode::as_encode
     /// [`encode`]: Encode::encode
+    #[doc(hidden)]
     const IS_BITWISE_ENCODE: bool = false;
 
     /// The underlying type being encoded.
