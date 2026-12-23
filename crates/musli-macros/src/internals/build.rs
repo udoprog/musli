@@ -8,7 +8,7 @@ use syn::spanned::Spanned;
 
 use crate::expander::{
     self, Data, EnumData, Expander, FieldData, Name, NameMethod, StructData, StructKind,
-    UnsizedMethod, VariantData,
+    UnsizedMethod, VariantData, is_byte_slice,
 };
 
 use super::attr::{DefaultOrCustom, EnumTagging, FieldEncoding, ModeKind, MusliBound, Packing};
@@ -66,6 +66,7 @@ pub(crate) struct Build<'a> {
     pub(crate) data: BuildData<'a>,
     pub(crate) decode_t_decode: ImportedMethod<'a>,
     pub(crate) encode_t_encode: ImportedMethod<'a>,
+    pub(crate) encode_bytes_t_encode: ImportedMethod<'a>,
     pub(crate) enum_tag: Option<Span>,
     pub(crate) enum_content: Option<Span>,
     pub(crate) tokens: &'a Tokens<'a>,
@@ -571,6 +572,7 @@ pub(crate) fn setup<'a>(
 
     let decode_t_decode = mode.decode_t_decode(FieldEncoding::Default, &p.allocator);
     let encode_t_encode = mode.encode_t_encode(FieldEncoding::Default);
+    let encode_bytes_t_encode = mode.encode_t_encode(FieldEncoding::Bytes);
 
     let bounds = e.type_attr.bounds(&mode);
     let decode_bounds = e.type_attr.decode_bounds(&mode);
@@ -587,6 +589,7 @@ pub(crate) fn setup<'a>(
         data,
         decode_t_decode,
         encode_t_encode,
+        encode_bytes_t_encode,
         enum_tag,
         enum_content,
         tokens,
@@ -1012,17 +1015,12 @@ fn determine_name_method(ty: &syn::Type) -> (NameMethod, Option<NameAll>) {
                 Some(NameAll::Name),
             );
         }
-        syn::Type::Slice(syn::TypeSlice { elem, .. }) => match &**elem {
-            syn::Type::Path(syn::TypePath {
-                qself: None, path, ..
-            }) if path.is_ident("u8") => {
-                return (
-                    NameMethod::Unsized(UnsizedMethod::Bytes),
-                    Some(NameAll::Name),
-                );
-            }
-            _ => {}
-        },
+        ty if is_byte_slice(ty) => {
+            return (
+                NameMethod::Unsized(UnsizedMethod::Bytes),
+                Some(NameAll::Name),
+            );
+        }
         _ => {}
     }
 

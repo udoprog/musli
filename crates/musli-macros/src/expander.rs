@@ -25,6 +25,18 @@ impl UnsizedMethod {
     }
 }
 
+/// Test if the given type is `[u8]`.
+pub(crate) fn is_byte_slice(ty: &syn::Type) -> bool {
+    let syn::Type::Slice(syn::TypeSlice { elem, .. }) = ty else {
+        return false;
+    };
+
+    matches!(
+        &**elem,
+        syn::Type::Path(syn::TypePath { qself: None, path, .. }) if path.is_ident("u8")
+    )
+}
+
 pub(crate) struct Name<'a, T> {
     pub(crate) span: Option<Span>,
     pub(crate) value: &'a T,
@@ -49,6 +61,12 @@ impl<T> Name<'_, T> {
             }
             NameMethod::Sized => Cow::Borrowed(&self.ty),
         }
+    }
+
+    /// Test if this is a byte string, which is encoded and decoded as bytes
+    /// rather than as a sequence.
+    pub(crate) fn is_bytes(&self) -> bool {
+        matches!(self.method, NameMethod::Unsized(..)) && is_byte_slice(&self.ty)
     }
 
     pub(crate) fn name_format(&self, value: &syn::Ident) -> syn::Expr {

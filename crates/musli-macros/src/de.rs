@@ -1048,12 +1048,6 @@ fn decode_variant_name<'a>(
                 quote!(#output_type::#variant => #fmt::Debug::fmt(&#name, f))
             });
 
-            let fmt_display = variants.iter().map(|o| {
-                let variant = &o.variant;
-                let name = o.name;
-                quote!(#output_type::#variant => #fmt::Display::fmt(&#name, f))
-            });
-
             let variants = variants.iter().map(|o| &o.variant);
 
             output_enum = quote! {
@@ -1063,13 +1057,6 @@ fn decode_variant_name<'a>(
                     #[inline]
                     fn fmt(&self, f: &mut #fmt::Formatter<'_>) -> #fmt::Result {
                         match *self { #(#fmt_debug,)* }
-                    }
-                }
-
-                impl #fmt::Display for #output_type {
-                    #[inline]
-                    fn fmt(&self, f: &mut #fmt::Formatter<'_>) -> #fmt::Result {
-                        match *self { #(#fmt_display,)* }
                     }
                 }
             };
