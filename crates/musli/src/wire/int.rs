@@ -5,6 +5,43 @@ use crate::{Context, Options, Reader, Writer};
 
 use super::tag::{DATA_MASK, Kind, Tag};
 
+/// The tag of a `usize` or `isize` which is written with the fixed width of `T`.
+#[inline]
+const fn fixed_tag<T>() -> Tag
+where
+    T: Unsigned,
+{
+    const { Tag::new(Kind::Prefix, T::BYTES) }
+}
+
+/// Decode the tag of a `usize` or `isize` with the fixed width of `T`.
+///
+/// Older versions wrote a tag with twice the size of the value which followed.
+/// It is accepted so that what they stored can still be read, which is
+/// unambiguous since the width is known from the options. Skipping over a value
+/// only has the tag to go by, so it cannot support the old one.
+#[inline]
+fn decode_fixed_tag<'de, C, R, T>(cx: C, mut reader: R) -> Result<(), C::Error>
+where
+    C: Context,
+    R: Reader<'de>,
+    T: Unsigned,
+{
+    let expected = fixed_tag::<T>();
+    let old = const { Tag::new(Kind::Prefix, T::BYTES * 2) };
+
+    let tag = Tag::from_byte(reader.read_byte(cx)?);
+
+    if tag != expected && tag != old {
+        return Err(cx.message(format_args!(
+            "Expected fixed {} bytes prefix tag, but got {tag:?}",
+            T::BYTES
+        )));
+    }
+
+    Ok(())
+}
+
 /// Governs how usize lengths are encoded into a [`Writer`].
 #[inline]
 pub(crate) fn encode_length<C, W, const OPT: Options>(
@@ -27,8 +64,6 @@ where
         }
         width => {
             let bo = crate::options::byteorder::<OPT>();
-            let bytes = 1u8 << width as u8;
-            writer.write_byte(cx, Tag::new(Kind::Prefix, bytes).byte())?;
 
             macro_rules! fixed {
                 ($ty:ty) => {{
@@ -36,6 +71,7 @@ where
                         return Err(cx.message("Numerical value out of bounds for usize"));
                     };
 
+                    writer.write_byte(cx, fixed_tag::<$ty>().byte())?;
                     value.write_bytes(cx, writer, bo)
                 }};
             }
@@ -74,8 +110,6 @@ where
         }
         width => {
             let bo = crate::options::byteorder::<OPT>();
-            let bytes = 1u8 << width as u8;
-            writer.write_byte(cx, Tag::new(Kind::Prefix, bytes).byte())?;
 
             macro_rules! fixed {
                 ($signed:ty, $unsigned:ty) => {{
@@ -83,6 +117,7 @@ where
                         return Err(cx.message("Numerical value out of bounds for isize"));
                     };
 
+                    writer.write_byte(cx, fixed_tag::<$unsigned>().byte())?;
                     <$unsigned as UnsignedOps>::write_bytes(value as $unsigned, cx, writer, bo)
                 }};
             }
@@ -121,17 +156,9 @@ where
         width => {
             let bo = crate::options::byteorder::<OPT>();
 
-            let bytes = 1u8 << width as u8;
-            let tag = Tag::from_byte(reader.read_byte(cx)?);
-
-            if tag != Tag::new(Kind::Prefix, bytes) {
-                return Err(cx.message(format_args!(
-                    "Expected fixed {bytes} bytes prefix tag, but got {tag:?}"
-                )));
-            }
-
             macro_rules! fixed {
                 ($signed:ty, $unsigned:ty) => {{
+                    decode_fixed_tag::<_, _, $unsigned>(cx, reader.borrow_mut())?;
                     let value = <$unsigned as UnsignedOps>::read_bytes(cx, reader, bo)?;
 
                     // NB: sign extended through the signed type of the width.
@@ -176,17 +203,10 @@ where
         width => {
             let bo = crate::options::byteorder::<OPT>();
 
-            let bytes = 1u8 << width as u8;
-            let tag = Tag::from_byte(reader.read_byte(cx)?);
-
-            if tag != Tag::new(Kind::Prefix, bytes) {
-                return Err(cx.message(format_args!(
-                    "Expected fixed {bytes} bytes prefix tag, but got {tag:?}"
-                )));
-            }
-
             macro_rules! fixed {
                 ($ty:ty) => {{
+                    decode_fixed_tag::<_, _, $ty>(cx, reader.borrow_mut())?;
+
                     #[allow(irrefutable_let_patterns)]
                     let Ok(value) = usize::try_from(<$ty>::read_bytes(cx, reader, bo)?) else {
                         return Err(cx.message("Value type out of bounds for usize"));
