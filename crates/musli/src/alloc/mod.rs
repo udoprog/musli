@@ -87,16 +87,20 @@ mod default;
 #[doc(inline)]
 pub use self::default::{DEFAULT_ARRAY_BUFFER, DefaultAllocator};
 
+#[doc(hidden)]
+pub use musli_core::alloc::Alloc;
 #[doc(inline)]
 pub use musli_core::alloc::{
-    Alloc, AllocError, Allocator, Box, Disabled, FromAllocator, GlobalAllocator, String, ToOwned,
-    Vec,
+    AllocError, Allocator, Box, Disabled, FromAllocator, GlobalAllocator, String, ToOwned, Vec,
 };
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 #[doc(inline)]
-pub use musli_core::alloc::{Global, GlobalAlloc};
+pub use musli_core::alloc::Global;
+#[doc(hidden)]
+#[cfg(feature = "alloc")]
+pub use musli_core::alloc::GlobalAlloc;
 
 #[doc(hidden)]
 #[cfg(feature = "alloc")]

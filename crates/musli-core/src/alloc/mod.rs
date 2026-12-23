@@ -25,7 +25,10 @@ mod global;
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 #[doc(inline)]
-pub use self::global::{Global, GlobalAlloc};
+pub use self::global::Global;
+#[cfg(feature = "alloc")]
+#[doc(hidden)]
+pub use self::global::GlobalAlloc;
 
 mod string;
 pub(crate) use self::string::collect_string;
@@ -42,7 +45,7 @@ pub use self::boxed::Box;
 
 #[allow(clippy::module_inception)]
 mod alloc;
-#[doc(inline)]
+#[doc(hidden)]
 pub use self::alloc::Alloc;
 
 use core::fmt;

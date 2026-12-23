@@ -19,8 +19,9 @@ use super::AllocError;
 ///   is valid for reads and writes of, and `0` if the buffer does not own any
 ///   memory. If `T` is zero-sized there is never any memory, and the capacity can
 ///   be anything.
-/// * If [`capacity`] is not `0`, the pointer is to the start of an allocation
-///   which is owned by the buffer as a whole, and by nothing else.
+/// * If [`capacity`] is not `0` and `T` is not zero-sized, the pointer is to the
+///   start of an allocation which is owned by the buffer as a whole, and by
+///   nothing else.
 /// * Once [`resize`] has returned `Ok`, the buffer has room for `len` plus
 ///   `additional` elements, and the first `len` are kept. If it returns an error
 ///   the buffer keeps its pointer and all of its elements.
@@ -89,6 +90,7 @@ use super::AllocError;
 /// });
 /// # Ok::<_, AllocError>(())
 /// ```
+#[doc(hidden)]
 pub trait Alloc<T>: Sized {
     /// Get a pointer into the allocation.
     ///
