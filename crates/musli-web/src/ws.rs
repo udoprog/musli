@@ -1210,6 +1210,17 @@ where
     ///
     /// If this panics, the client is sent an error for the request and the
     /// connection stays up.
+    ///
+    /// The requests of one connection are handled concurrently, so they can
+    /// complete in a different order than they were sent. Setting
+    /// [`Connect::max_in_flight`] to 1 handles them one at a time, in order.
+    ///
+    /// # Cancellation
+    ///
+    /// Dropping the [`Server`] cancels this at any `.await`. That usually follows
+    /// the connection closing, which the client can cause at any time, since
+    /// [`Server::run`] does not wait for requests which are being handled. Work
+    /// which has to complete should be spawned as a task of its own.
     fn handle<'this>(
         &'this self,
         id: Self::Id,
@@ -2245,7 +2256,9 @@ where
     /// twice as long.
     ///
     /// Once the connection is closing, this also bounds how long the server
-    /// waits to send what it has left and for channel hooks to complete.
+    /// waits to send what it has left and for channel hooks to complete. The
+    /// server does not wait for requests which are being handled, see
+    /// [`Handler::handle`].
     ///
     /// By default, the timeout is 30 seconds.
     #[inline]
@@ -2794,14 +2807,17 @@ where
     /// This must be called to handle buffered outgoing and incoming messages.
     ///
     /// Before this returns it waits for the channel hooks which are pending to
-    /// complete, for at most [`Connect::close_timeout`].
+    /// complete, for at most [`Connect::close_timeout`]. It does not wait for
+    /// requests which are being handled. These are cancelled when the server is
+    /// dropped, see [`Handler::handle`].
     ///
     /// # Cancel safety
     ///
     /// This method is cancel safe. If it is used in a `tokio::select!` and some
     /// other branch completes first, nothing is lost and calling it again
     /// picks up where it left off. Requests which are being handled and channel
-    /// hooks which are pending keep running in the meantime.
+    /// hooks which are pending keep running in the meantime, for as long as the
+    /// server is not dropped.
     pub async fn run(&mut self) -> Result<(), Error> {
         // NB: `socket_flush` is part of this because `start_send` only hands a
         // message to the sink. Breaking as soon as the queues are empty leaves
