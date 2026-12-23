@@ -213,6 +213,13 @@ macro_rules! feature_matrix {
     };
 }
 
+/// Whether the given framework is known to decode some values into other ones
+/// than what was encoded.
+pub fn is_inexact(framework: &str) -> bool {
+    // Parses some floating point numbers to the one next to it.
+    matches!(framework, "miniserde")
+}
+
 /// Only expand `$block` if the given test is supported by this framework.
 #[macro_export]
 macro_rules! if_supported {

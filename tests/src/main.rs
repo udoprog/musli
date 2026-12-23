@@ -11,7 +11,7 @@ use std::fs;
 use std::hint::black_box;
 use std::io::{StdoutLock, Write};
 use std::mem::align_of;
-use std::mem::take;
+use std::mem::{replace, take};
 use std::path::PathBuf;
 use std::prelude::v1::*;
 use std::time::Instant;
@@ -366,6 +366,9 @@ fn main() -> Result<()> {
                         }
                     };
 
+                    let is_inexact = tests::is_inexact(stringify!($framework));
+                    let mut mismatch = false;
+
                     'outer:
                     for n in 0..$cx.iter {
                         if step == 0 || n % step == 0 {
@@ -428,14 +431,27 @@ fn main() -> Result<()> {
                             };
 
                             if !$compare(&actual, var) {
-                                $cx.failures += 1;
+                                if is_inexact {
+                                    // Only show the first one, and keep looking for errors.
+                                    if replace(&mut mismatch, true) {
+                                        continue;
+                                    }
+                                } else {
+                                    $cx.failures += 1;
+                                }
+
                                 write!($cx, "C")?;
                                 writeln!($cx)?;
                                 writeln!($cx, "{name}: model mismatch: {} struct {index}", stringify!($name))?;
                                 writeln!($cx, "  Actual: {actual:?}")?;
                                 writeln!($cx, "Expected: {var:?}")?;
                                 write_bytes($cx, out.as_bytes(), "error")?;
-                                break 'outer;
+
+                                if is_inexact {
+                                    writeln!($cx, "{name}: this is not a failure, since the framework is known to be inexact")?;
+                                } else {
+                                    break 'outer;
+                                }
                             }
                         }
                     }
