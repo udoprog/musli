@@ -6,7 +6,7 @@ use core::mem::size_of;
 use musli::alloc::Global;
 use musli::reader::{Reader, SliceReader};
 use musli::writer::{BufWriter, IntoWriter};
-use musli::{Context, Encode, Encoder, FixedBytes, Writer, context};
+use musli::{Context, Decode, Encode, Encoder, FixedBytes, Writer, context};
 
 /// The error message for an error which is raised at the given position.
 fn bad(at: usize) -> String {
@@ -62,6 +62,31 @@ fn readers() {
     read(&mut SliceReader::new(bytes));
     read(bytes.limit(9));
     read(SliceReader::new(bytes).limit(9));
+}
+
+#[test]
+fn slice_reader_as_input() {
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    struct Person {
+        name: String,
+        age: u32,
+    }
+
+    const ENCODING: musli::storage::Encoding = musli::storage::Encoding::new();
+
+    let person = Person {
+        name: String::from("Aristotle"),
+        age: 61,
+    };
+
+    let bytes = ENCODING.to_vec(&person).unwrap();
+
+    let actual: Person = ENCODING.decode(SliceReader::new(&bytes)).unwrap();
+    assert_eq!(actual, person);
+
+    let cx = context::new();
+    let actual: Person = ENCODING.decode_with(&cx, SliceReader::new(&bytes)).unwrap();
+    assert_eq!(actual, person);
 }
 
 #[test]
