@@ -624,9 +624,10 @@ pub use self::en::{Encode, Encoder};
 ///
 /// [not yet supported]: https://rust-lang.github.io/rfcs/2532-associated-type-defaults.html
 ///
-/// Note that if the `Cx` or `Mode` associated types are not specified, they
-/// will be defaulted to any type parameters which starts with the uppercase `C`
-/// or `M` respectively if the trait uses them.
+/// Associated types for what an implementation does not support are filled in
+/// with a type which can't be constructed, and `Error` and `Allocator` are the
+/// ones of the context. Everything else has to be specified, like `Cx` and
+/// `Mode` for an encoder or decoder.
 ///
 /// An item with a `#[cfg(..)]` attribute is defaulted in the configurations
 /// where it is not active.
@@ -653,6 +654,8 @@ pub use self::en::{Encode, Encoder};
 ///     C: Context,
 ///     M: 'static,
 /// {
+///     type Cx = C;
+///     type Mode = M;
 ///     type WithMode<N>
 ///         = MyDecoder<C, N>
 ///     where
@@ -667,6 +670,11 @@ pub use self::en::{Encode, Encoder};
 ///             cx: self.cx,
 ///             _marker: PhantomData,
 ///         }
+///     }
+///
+///     #[inline]
+///     fn cx(&self) -> Self::Cx {
+///         self.cx
 ///     }
 ///
 ///     #[inline]
@@ -750,6 +758,8 @@ pub use self::en::{Encode, Encoder};
 ///     C: Context,
 ///     M: 'static,
 /// {
+///     type Cx = C;
+///     type Mode = M;
 ///     type WithMode<N>
 ///         = MyEncoder<'a, C, N>
 ///     where
@@ -765,6 +775,11 @@ pub use self::en::{Encode, Encoder};
 ///             cx: self.cx,
 ///             _marker: PhantomData,
 ///         }
+///     }
+///
+///     #[inline]
+///     fn cx(&self) -> Self::Cx {
+///         self.cx
 ///     }
 ///
 ///     #[inline]

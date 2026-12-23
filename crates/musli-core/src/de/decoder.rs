@@ -134,6 +134,7 @@ pub trait Decoder<'de>: Sized {
     ///     M: 'static,
     /// {
     ///     type Cx = C;
+    ///     type Mode = M;
     ///     type WithMode<N>
     ///         = MyDecoder<C, N>
     ///     where
@@ -148,6 +149,11 @@ pub trait Decoder<'de>: Sized {
     ///             cx: self.cx,
     ///             _marker: PhantomData,
     ///         }
+    ///     }
+    ///
+    ///     #[inline]
+    ///     fn cx(&self) -> Self::Cx {
+    ///         self.cx
     ///     }
     ///
     ///     #[inline]

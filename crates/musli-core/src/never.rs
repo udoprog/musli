@@ -47,6 +47,8 @@ pub enum NeverMarker {}
 ///     C: Context,
 ///     M: 'static,
 /// {
+///     type Cx = C;
+///     type Mode = M;
 ///     type WithMode<N>
 ///         = MyDecoder<C, N>
 ///     where
@@ -62,6 +64,11 @@ pub enum NeverMarker {}
 ///             number: self.number,
 ///             _marker: PhantomData,
 ///         }
+///     }
+///
+///     #[inline]
+///     fn cx(&self) -> Self::Cx {
+///         self.cx
 ///     }
 ///
 ///     #[inline]

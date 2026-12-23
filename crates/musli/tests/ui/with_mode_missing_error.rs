@@ -14,6 +14,13 @@ where
     C: Context,
     M: 'static,
 {
+    type Cx = C;
+    type Mode = M;
+
+    fn cx(&self) -> Self::Cx {
+        self.cx
+    }
+
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "nothing")
     }
@@ -25,6 +32,13 @@ where
     C: Context,
     M: 'static,
 {
+    type Cx = C;
+    type Mode = M;
+
+    fn cx(&self) -> Self::Cx {
+        self.cx
+    }
+
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "nothing")
     }
