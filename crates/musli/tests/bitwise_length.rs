@@ -224,6 +224,95 @@ struct ContainerAs<T> {
     d: (),
 }
 
+/// Has the same bytes in every mode, but is only bitwise in `Alt`.
+#[derive(Debug, Encode, Decode)]
+#[musli(Binary, transparent)]
+#[musli(mode = Alt, packed)]
+#[repr(C)]
+struct AltBitwise {
+    a: u32,
+}
+
+/// Has the same bytes in every mode, but is only bitwise in `Binary`.
+#[derive(Debug, Encode, Decode)]
+#[musli(Binary, packed)]
+#[musli(mode = Alt, transparent)]
+#[repr(C)]
+struct BinaryBitwise {
+    a: u32,
+}
+
+/// Can only be encoded bitwise in `Alt` and decoded bitwise in `Binary`.
+#[derive(Debug, Encode, Decode)]
+#[musli(Binary, packed)]
+#[musli(mode = Alt, packed)]
+#[repr(C)]
+struct AltToBinary {
+    #[musli(Binary, encode_with = custom::encode)]
+    #[musli(mode = Alt, decode_with = custom::decode)]
+    a: u32,
+}
+
+/// Can only be decoded one by one in `Binary`.
+#[derive(Debug, Encode, Decode)]
+#[musli(Binary, packed)]
+#[musli(mode = Alt, packed)]
+#[repr(C)]
+struct BinaryDecodeWith {
+    #[musli(Binary, decode_with = custom::decode)]
+    a: u32,
+}
+
+#[derive(Debug, Encode, Decode)]
+#[musli(packed)]
+#[repr(C)]
+struct EncodeAs<T> {
+    a: [u32; 2],
+    #[musli(Binary, encode_only, as = Alt)]
+    b: T,
+}
+
+#[derive(Debug, Encode, Decode)]
+#[musli(packed)]
+#[repr(C)]
+struct DecodeAs<T> {
+    a: [u32; 2],
+    #[musli(Binary, decode_only, as = Alt)]
+    b: T,
+}
+
+#[derive(Debug, Encode, Decode)]
+#[musli(packed)]
+#[repr(C)]
+struct EncodeAsDefault<T> {
+    a: [u32; 2],
+    #[musli(Binary, encode_only, as = Alt)]
+    b: T,
+    #[musli(default)]
+    c: u32,
+}
+
+/// The mode differs for every field but the one which overrides it.
+#[derive(Debug, Encode, Decode)]
+#[musli(packed)]
+#[musli(Binary, encode_only, as = Alt)]
+#[repr(C)]
+struct ContainerEncodeAs {
+    a: [AltBitwise; 2],
+    #[musli(Binary, encode_only, as = Binary)]
+    b: [BinaryBitwise; 2],
+}
+
+#[derive(Debug, Encode, Decode)]
+#[musli(packed)]
+#[musli(Binary, decode_only, as = Alt)]
+#[repr(C)]
+struct ContainerDecodeAs {
+    a: [AltBitwise; 2],
+    #[musli(Binary, decode_only, as = Binary)]
+    b: [BinaryBitwise; 2],
+}
+
 /// A packed struct inside of a pack which is not bitwise itself.
 #[derive(Debug, Encode, Decode)]
 #[musli(packed)]
@@ -439,6 +528,41 @@ fn field_modes() {
     );
 }
 
+// A field can use another mode in one direction only.
+#[test]
+fn one_direction_modes() {
+    fn check<T>(new: impl Copy + Fn() -> T)
+    where
+        T: Type + Encode<Alt> + for<'de> Decode<'de, Alt, Global>,
+    {
+        let a = [1u32, 2];
+
+        containers(|| EncodeAs { a, b: new() });
+        containers(|| DecodeAs { a, b: new() });
+        containers(|| EncodeAsDefault { a, b: new(), c: 5 });
+    }
+
+    check(|| 3u32);
+    check(|| [3u32, 4]);
+    check(|| [true, false]);
+    check(|| AltBitwise { a: 3 });
+    check(|| [AltBitwise { a: 3 }, AltBitwise { a: 4 }]);
+    check(|| BinaryBitwise { a: 3 });
+    check(|| [BinaryBitwise { a: 3 }, BinaryBitwise { a: 4 }]);
+    check(|| AltToBinary { a: 3 });
+    check(|| [AltToBinary { a: 3 }, AltToBinary { a: 4 }]);
+
+    containers(|| ContainerEncodeAs {
+        a: [AltBitwise { a: 1 }, AltBitwise { a: 2 }],
+        b: [BinaryBitwise { a: 3 }, BinaryBitwise { a: 4 }],
+    });
+
+    containers(|| ContainerDecodeAs {
+        a: [AltBitwise { a: 1 }, AltBitwise { a: 2 }],
+        b: [BinaryBitwise { a: 3 }, BinaryBitwise { a: 4 }],
+    });
+}
+
 #[track_caller]
 fn bytes<T>(value: T, expected: &[&[u8]])
 where
@@ -478,6 +602,43 @@ fn copied_bytes() {
 
     let value = || WithDefault { a: [1u32, 2], b: 3 };
     bytes(vec![[value()], [value()]], &[&len, &a, &b, &c, &a, &b, &c]);
+}
+
+// A struct is only copied if every mode of its fields allows it.
+#[test]
+fn one_direction_bytes() {
+    let len = 2usize.to_ne_bytes();
+    let empty = 0usize.to_ne_bytes();
+    let [n1, n2, n3, n4] = [1u32, 2, 3, 4].map(u32::to_ne_bytes);
+
+    let copied: &[&[u8]] = &[&n1, &n2, &n3, &n4];
+    let one_by_one: &[&[u8]] = &[&len, &n1, &n2, &len, &n3, &n4];
+
+    let a = [1u32, 2];
+
+    bytes(EncodeAs { a, b: [3u32, 4] }, copied);
+    bytes(DecodeAs { a, b: [3u32, 4] }, copied);
+
+    let b = || [AltBitwise { a: 3 }, AltBitwise { a: 4 }];
+    bytes(EncodeAs { a, b: b() }, one_by_one);
+    bytes(DecodeAs { a, b: b() }, one_by_one);
+
+    let b = || [BinaryBitwise { a: 3 }, BinaryBitwise { a: 4 }];
+    bytes(EncodeAs { a, b: b() }, one_by_one);
+    bytes(DecodeAs { a, b: b() }, one_by_one);
+
+    // This is not copied even though the directions in use are bitwise.
+    let b = || [AltToBinary { a: 3 }, AltToBinary { a: 4 }];
+    bytes(EncodeAs { a, b: b() }, one_by_one);
+    bytes(DecodeAs { a, b: b() }, one_by_one);
+
+    // Empty arrays don't prevent the struct from being copied.
+    let b: [BinaryDecodeWith; 0] = [];
+    bytes(DecodeAs { a, b }, &[&n1, &n2]);
+    let b: [bool; 0] = [];
+    bytes(EncodeAs { a, b }, &[&n1, &n2]);
+    let b: [Vec<u32>; 0] = [];
+    bytes(EncodeAs { a, b }, &[&len, &n1, &n2, &empty]);
 }
 
 // While it is present for ones which are not.
