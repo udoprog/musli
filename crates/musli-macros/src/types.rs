@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use proc_macro2::{Group, Span, TokenStream};
+use proc_macro2::{Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::Token;
 use syn::parse::{Parse, ParseStream};
@@ -154,6 +154,94 @@ impl ToTokens for Item {
     }
 }
 
+/// An associated item which is not implemented in every configuration.
+struct MissingItem {
+    extra: Extra,
+    /// The predicates of the implementations which were found.
+    predicates: Vec<TokenStream>,
+}
+
+impl MissingItem {
+    /// Test if the item is implemented in some configurations.
+    fn is_conditional(&self) -> bool {
+        !self.predicates.is_empty()
+    }
+
+    /// Build the `cfg` attribute for when none of the implementations which
+    /// were found are active.
+    fn fallback_cfg(&self) -> Option<syn::Attribute> {
+        match &self.predicates[..] {
+            [] => None,
+            [predicate] => Some(syn::parse_quote!(#[cfg(not(#predicate))])),
+            predicates => Some(syn::parse_quote!(#[cfg(not(any(#(#predicates),*)))])),
+        }
+    }
+}
+
+/// The associated items which need a default implementation.
+struct Missing {
+    items: BTreeMap<syn::Ident, MissingItem>,
+}
+
+impl Missing {
+    fn new(types: &[(&str, Extra)]) -> Self {
+        let items = types.iter().map(|&(ident, extra)| {
+            let item = MissingItem {
+                extra,
+                predicates: Vec::new(),
+            };
+
+            (syn::Ident::new(ident, Span::call_site()), item)
+        });
+
+        Self {
+            items: items.collect(),
+        }
+    }
+
+    /// Indicate that an implementation of `ident` with the given attributes
+    /// was found.
+    fn found(&mut self, ident: &syn::Ident, attrs: &[syn::Attribute]) {
+        match cfg_predicate(attrs) {
+            Some(predicate) => {
+                if let Some(item) = self.items.get_mut(ident) {
+                    item.predicates.push(predicate);
+                }
+            }
+            None => {
+                self.items.remove(ident);
+            }
+        }
+    }
+}
+
+/// Get the predicate under which something with the given attributes is
+/// active, or `None` if it always is.
+fn cfg_predicate(attrs: &[syn::Attribute]) -> Option<TokenStream> {
+    let mut predicates = attrs.iter().filter_map(|attr| match &attr.meta {
+        syn::Meta::List(meta) if meta.path.is_ident("cfg") => {
+            let mut tokens = meta.tokens.clone().into_iter().collect::<Vec<_>>();
+
+            // The predicate might be followed by a comma.
+            if matches!(tokens.last(), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
+                tokens.pop();
+            }
+
+            Some(tokens.into_iter().collect::<TokenStream>())
+        }
+        _ => None,
+    });
+
+    let first = predicates.next()?;
+    let rest = predicates.collect::<Vec<_>>();
+
+    if rest.is_empty() {
+        return Some(first);
+    }
+
+    Some(quote!(all(#first, #(#rest),*)))
+}
+
 pub(super) struct Types {
     attrs: Vec<syn::Attribute>,
     impl_token: Token![impl],
@@ -222,10 +310,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         ));
     };
 
-    let mut missing = types
-        .iter()
-        .map(|(ident, extra)| (syn::Ident::new(ident, Span::call_site()), *extra))
-        .collect::<BTreeMap<_, _>>();
+    let mut missing = Missing::new(types);
 
     let mut items = Vec::new();
 
@@ -238,78 +323,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         if content.peek(Token![type]) {
             let impl_type = content.parse::<syn::ImplItemType>()?;
 
-            let Some(extra) = missing.remove(&impl_type.ident) else {
-                items.push(Item {
-                    attrs,
-                    kind: ItemKind::Type(impl_type),
-                });
-
-                continue;
-            };
-
-            let mut has_cfg = false;
-
-            for attr in &attrs {
-                if !attr.path().is_ident("cfg") {
-                    continue;
-                }
-
-                if has_cfg {
-                    return Err(syn::Error::new_spanned(
-                        attr,
-                        format_args!(
-                            "#[{default_crate}::trait_defaults]: only one cfg attribute is supported"
-                        ),
-                    ));
-                }
-
-                has_cfg = true;
-            }
-
-            // Since the associated type has a `cfg` statement it can be
-            // configured out, if it is it needs to be replaced with a default
-            // value.
-            if has_cfg {
-                let mut attrs = attrs.clone();
-
-                for attr in &mut attrs {
-                    if !attr.path().is_ident("cfg") {
-                        continue;
-                    }
-
-                    if let syn::Meta::List(m) = &mut attr.meta {
-                        let tokens = syn::Meta::List(syn::MetaList {
-                            path: ident_path(syn::Ident::new("not", Span::call_site())),
-                            delimiter: syn::MacroDelimiter::Paren(syn::token::Paren::default()),
-                            tokens: m.tokens.clone(),
-                        });
-
-                        m.tokens = tokens.into_token_stream();
-                    }
-                }
-
-                let impl_type = syn::ImplItemType {
-                    attrs: impl_type.attrs.clone(),
-                    vis: impl_type.vis.clone(),
-                    modifiers: impl_type.modifiers.clone(),
-                    type_token: impl_type.type_token,
-                    ident: impl_type.ident.clone(),
-                    generics: impl_type.generics.clone(),
-                    eq_token: impl_type.eq_token,
-                    ty: syn::Type::Path(syn::TypePath {
-                        attrs: Vec::new(),
-                        qself: None,
-                        path: never_type(&crate_path, extra)?,
-                    }),
-                    semi_token: impl_type.semi_token,
-                };
-
-                items.push(Item {
-                    attrs,
-                    kind: ItemKind::Type(impl_type),
-                });
-            }
-
+            missing.found(&impl_type.ident, &attrs);
             items.push(Item {
                 attrs,
                 kind: ItemKind::Type(impl_type),
@@ -320,7 +334,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         if content.peek(Token![fn]) {
             let sig = content.parse::<syn::Signature>()?;
             let body = content.parse::<Group>()?;
-            missing.remove(&sig.ident);
+            missing.found(&sig.ident, &attrs);
             items.push(Item {
                 attrs,
                 kind: ItemKind::Fn(sig, body),
@@ -349,10 +363,13 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         }
     }
 
+    // If `Cx` is only missing in some configurations, `Self::Cx` is what refers
+    // to the right context in all of them.
     let maker_kind = missing
-        .iter()
-        .find_map(|(_, extra)| match extra {
-            Extra::Cx => Some(Kind::GenericCx),
+        .items
+        .values()
+        .find_map(|item| match item.extra {
+            Extra::Cx if !item.is_conditional() => Some(Kind::GenericCx),
             _ => None,
         })
         .unwrap_or(kind);
@@ -368,8 +385,10 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         stored_mode: None,
     };
 
-    for (ident, extra) in missing {
-        let stream = match extra {
+    for (ident, item) in missing.items {
+        let conditional = item.is_conditional();
+
+        let stream = match item.extra {
             Extra::CxFn => {
                 quote! {
                     #[inline]
@@ -386,45 +405,34 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
                     }
                 }
             }
-            Extra::Cx => {
-                let value = maker.make_cx();
+            extra => {
+                let ty = match extra {
+                    Extra::Cx => maker
+                        .make_generic_cx(conditional)
+                        .map(|value| quote!(#value)),
+                    Extra::Mode => maker.make_mode(conditional).map(|value| quote!(#value)),
+                    Extra::Allocator => maker
+                        .make_cx(conditional)
+                        .map(|value| quote!(<#value as #crate_path::Context>::Allocator)),
+                    Extra::Error => maker
+                        .make_cx(conditional)
+                        .map(|value| quote!(<#value as #crate_path::Context>::Error)),
+                    _ => None,
+                };
+
+                let ty = match ty {
+                    Some(ty) => ty,
+                    None => never_type(&crate_path, extra)?.into_token_stream(),
+                };
 
                 quote! {
-                    type #ident = #value;
-                }
-            }
-            Extra::Mode => {
-                let value = maker.make_mode();
-
-                quote! {
-                    type #ident = #value;
-                }
-            }
-            Extra::Allocator => {
-                let value = maker.make_cx();
-
-                quote! {
-                    type #ident = <#value as #crate_path::Context>::Allocator;
-                }
-            }
-            Extra::Error => {
-                let value = maker.make_cx();
-
-                quote! {
-                    type #ident = <#value as #crate_path::Context>::Error;
-                }
-            }
-            _ => {
-                let never_type = never_type(&crate_path, extra)?;
-
-                quote! {
-                    type #ident = #never_type;
+                    type #ident = #ty;
                 }
             }
         };
 
         items.push(Item {
-            attrs: Vec::new(),
+            attrs: item.fallback_cfg().into_iter().collect(),
             kind: ItemKind::Verbatim(stream),
         });
     }
@@ -533,58 +541,75 @@ struct Maker<'a> {
 }
 
 impl Maker<'_> {
-    fn make_cx(&mut self) -> syn::Path {
-        if let Some(cx) = self.stored_cx.clone() {
-            return cx;
-        }
-
+    /// Make a path to the context.
+    ///
+    /// See [`Maker::make_generic_cx`] for when this is `None`.
+    fn make_cx(&mut self, conditional: bool) -> Option<syn::Path> {
         match self.kind {
-            Kind::SelfCx => {
-                let parsed: syn::Path = syn::parse_quote!(Self::Cx);
-                self.stored_cx = Some(parsed.clone());
-                parsed
-            }
-            Kind::GenericCx => {
-                if let Some(found) = self.found_cx.take() {
-                    let found = syn::Path::from(found.clone());
-                    self.stored_cx = Some(found.clone());
-                    return found;
-                }
-
-                let type_param = syn::Ident::new("__C", Span::call_site());
-
-                self.generics
-                    .params
-                    .push(syn::GenericParam::Type(syn::TypeParam::from(
-                        type_param.clone(),
-                    )));
-
-                let crate_path = self.crate_path;
-
-                self.where_clause
-                    .get_or_insert_with(|| syn::WhereClause {
-                        where_token: Token![where](Span::call_site()),
-                        predicates: Punctuated::new(),
-                    })
-                    .predicates
-                    .push(syn::parse_quote!(#type_param: #crate_path::Context));
-
-                let c = syn::Path::from(type_param);
-                self.stored_cx = Some(c.clone());
-                c
-            }
+            Kind::SelfCx => Some(syn::parse_quote!(Self::Cx)),
+            Kind::GenericCx => self.make_generic_cx(conditional),
         }
     }
 
-    // Make mode and make sure it's part of generics.
-    fn make_mode(&mut self) -> syn::Ident {
-        if let Some(mode) = self.stored_mode.clone() {
-            return mode;
+    /// Make a path to the type parameter for the context and make sure it's
+    /// part of generics.
+    ///
+    /// This is `None` if there is no such parameter and it's for an item which
+    /// is `conditional`, since a parameter which is added would be there even
+    /// if the item is not.
+    fn make_generic_cx(&mut self, conditional: bool) -> Option<syn::Path> {
+        if let Some(cx) = &self.stored_cx {
+            return Some(cx.clone());
+        }
+
+        if let Some(found) = self.found_cx.take() {
+            let found = syn::Path::from(found);
+            self.stored_cx = Some(found.clone());
+            return Some(found);
+        }
+
+        if conditional {
+            return None;
+        }
+
+        let type_param = syn::Ident::new("__C", Span::call_site());
+
+        self.generics
+            .params
+            .push(syn::GenericParam::Type(syn::TypeParam::from(
+                type_param.clone(),
+            )));
+
+        let crate_path = self.crate_path;
+
+        self.where_clause
+            .get_or_insert_with(|| syn::WhereClause {
+                where_token: Token![where](Span::call_site()),
+                predicates: Punctuated::new(),
+            })
+            .predicates
+            .push(syn::parse_quote!(#type_param: #crate_path::Context));
+
+        let c = syn::Path::from(type_param);
+        self.stored_cx = Some(c.clone());
+        Some(c)
+    }
+
+    /// Make mode and make sure it's part of generics.
+    ///
+    /// See [`Maker::make_generic_cx`] for when this is `None`.
+    fn make_mode(&mut self, conditional: bool) -> Option<syn::Ident> {
+        if let Some(mode) = &self.stored_mode {
+            return Some(mode.clone());
         }
 
         if let Some(found) = self.found_mode.take() {
             self.stored_mode = Some(found.clone());
-            return found;
+            return Some(found);
+        }
+
+        if conditional {
+            return None;
         }
 
         let m = syn::Ident::new("__M", Span::call_site());
@@ -594,6 +619,6 @@ impl Maker<'_> {
             .push(syn::GenericParam::Type(syn::TypeParam::from(m.clone())));
 
         self.stored_mode = Some(m.clone());
-        m
+        Some(m)
     }
 }
