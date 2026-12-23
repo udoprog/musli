@@ -79,15 +79,15 @@ where
     type EncodeMapVariant = JsonObjectEncoder<W, C, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(JsonEncoder {
+        JsonEncoder {
             cx: self.cx,
             writer: self.writer,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

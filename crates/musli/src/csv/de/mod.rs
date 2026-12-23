@@ -354,16 +354,16 @@ where
     type DecodeVariant = RecordVariantDecoder<P, C, M, DocState<C::Allocator>>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(CsvDecoder {
+        CsvDecoder {
             cx: self.cx,
             parser: self.parser,
             cfg: self.cfg,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

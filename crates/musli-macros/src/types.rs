@@ -26,8 +26,6 @@ pub(super) enum Extra {
     Error,
     /// `type Mode = M;`
     Mode,
-    /// `type WithMode<N> = Never;`
-    WithMode,
     /// `fn try_clone(&self) -> Option<Self::TryClone>`.
     TryCloneFn,
     /// `type Allocator = <Self::Cx as Context>::Allocator;`
@@ -41,7 +39,6 @@ pub(super) const ENCODER_TYPES: &[(&str, Extra)] = &[
     ("cx", Extra::CxFn),
     ("Error", Extra::Error),
     ("Mode", Extra::Mode),
-    ("WithMode", Extra::WithMode),
     ("EncodeSome", Extra::None),
     ("EncodePack", Extra::None),
     ("EncodeSequence", Extra::None),
@@ -57,7 +54,6 @@ pub(super) const DECODER_TYPES: &[(&str, Extra)] = &[
     ("cx", Extra::CxFn),
     ("Error", Extra::Error),
     ("Mode", Extra::Mode),
-    ("WithMode", Extra::WithMode),
     ("TryClone", Extra::None),
     ("try_clone", Extra::TryCloneFn),
     ("Allocator", Extra::Allocator),
@@ -399,13 +395,6 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
                     fn cx(&self) -> Self::Cx {
                         self.cx
                     }
-                }
-            }
-            Extra::WithMode => {
-                quote! {
-                    type WithMode<__N> = #crate_path::__priv::Never<(Self::Cx, __N)>
-                    where
-                        __N: 'static;
                 }
             }
             Extra::TryCloneFn => {

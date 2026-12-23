@@ -231,15 +231,15 @@ where
     type DecodeVariant = JsonbVariantDecoder<SliceCursor<'de>, C, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(JsonbDecoder {
+        JsonbDecoder {
             cx: self.cx,
             cursor: self.cursor,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

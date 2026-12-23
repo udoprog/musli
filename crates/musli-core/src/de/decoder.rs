@@ -134,6 +134,21 @@ pub trait Decoder<'de>: Sized {
     ///     M: 'static,
     /// {
     ///     type Cx = C;
+    ///     type WithMode<N>
+    ///         = MyDecoder<C, N>
+    ///     where
+    ///         N: 'static;
+    ///
+    ///     #[inline]
+    ///     fn with_mode<N>(self) -> Self::WithMode<N>
+    ///     where
+    ///         N: 'static,
+    ///     {
+    ///         MyDecoder {
+    ///             cx: self.cx,
+    ///             _marker: PhantomData,
+    ///         }
+    ///     }
     ///
     ///     #[inline]
     ///     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -153,9 +168,6 @@ pub trait Decoder<'de>: Sized {
     /// This only affects which implementation of [`Decode`] is used. It is what
     /// `#[musli(as = <path>)]` uses, and is how a type with a custom mode can
     /// contain types which do not support it.
-    ///
-    /// The default implementation returns an error. To support it, implement
-    /// both this and [`Decoder::WithMode`].
     ///
     /// # Examples
     ///
@@ -180,21 +192,14 @@ pub trait Decoder<'de>: Sized {
     ///         D: Decoder<'de, Mode = Packed, Allocator = A>,
     ///     {
     ///         Ok(Self {
-    ///             addr: decoder.with_mode::<Binary>()?.decode()?,
+    ///             addr: decoder.with_mode::<Binary>().decode()?,
     ///         })
     ///     }
     /// }
     /// ```
-    #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
-        N: 'static,
-    {
-        Err(self.cx().message(format_args!(
-            "Changing the mode is not supported, expected {}",
-            ExpectingWrapper::new(&self).format()
-        )))
-    }
+        N: 'static;
 
     /// Attempt to clone the decoder so that it can be used multiple times.
     #[inline]

@@ -116,16 +116,16 @@ where
     type EncodeMapVariant = VariantStructEncoder<'out, OPT, O, C, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(ValueEncoder {
+        ValueEncoder {
             cx: self.cx,
             some: self.some,
             output: self.output,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

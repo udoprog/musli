@@ -214,15 +214,15 @@ where
     type DecodeVariant = JsonVariantDecoder<P, C, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(JsonDecoder {
+        JsonDecoder {
             cx: self.cx,
             parser: self.parser,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

@@ -47,6 +47,23 @@ pub enum NeverMarker {}
 ///     C: Context,
 ///     M: 'static,
 /// {
+///     type WithMode<N>
+///         = MyDecoder<C, N>
+///     where
+///         N: 'static;
+///
+///     #[inline]
+///     fn with_mode<N>(self) -> Self::WithMode<N>
+///     where
+///         N: 'static,
+///     {
+///         MyDecoder {
+///             cx: self.cx,
+///             number: self.number,
+///             _marker: PhantomData,
+///         }
+///     }
+///
 ///     #[inline]
 ///     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 ///         write!(f, "32-bit unsigned integers")
@@ -97,7 +114,7 @@ where
     }
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
@@ -364,7 +381,7 @@ where
     }
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
