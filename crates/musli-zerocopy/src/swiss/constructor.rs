@@ -59,17 +59,19 @@ where
         ctrl_ptr: usize,
         base_ptr: usize,
         buckets: usize,
-    ) -> Self {
-        debug_assert!(buckets.is_power_of_two());
+    ) -> Result<Self, Error> {
+        let (true, Some(bucket_mask)) = (buckets.is_power_of_two(), buckets.checked_sub(1)) else {
+            return Err(broken());
+        };
 
-        Self {
+        Ok(Self {
             buf,
-            bucket_mask: buckets - 1,
+            bucket_mask,
             ctrl_ptr,
             base_ptr,
-            growth_left: bucket_mask_to_capacity(buckets - 1),
+            growth_left: bucket_mask_to_capacity(bucket_mask),
             _marker: PhantomData,
-        }
+        })
     }
 
     /// Access the underlying buffer.
@@ -83,17 +85,13 @@ where
     }
 
     /// Get the length of the table.
-    pub(crate) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> Result<usize, Error> {
         // NB: `growth_left` starts out at the effective capacity of the table
         // rather than at the number of buckets, since a portion of the buckets
         // is reserved to always stay empty.
-        bucket_mask_to_capacity(self.bucket_mask) - self.growth_left
-    }
-
-    /// Returns the number of buckets in the table.
-    #[inline]
-    pub(crate) fn buckets(&self) -> usize {
-        self.bucket_mask + 1
+        bucket_mask_to_capacity(self.bucket_mask)
+            .checked_sub(self.growth_left)
+            .ok_or_else(broken)
     }
 
     /// Insert the given zero copy value into the table.
@@ -108,59 +106,56 @@ where
 
         // We can avoid growing the table once we have reached our load factor if we are replacing
         // a tombstone. This works since the number of EMPTY slots does not change in this case.
-        //
-        // SAFETY: The function is guaranteed to return [`InsertSlot`] that contains an index
-        // in the range `0..=self.buckets()`.
-        let old_ctrl = *self.ctrl(slot.index);
+        let old_ctrl = *self.ctrl(slot.index)?;
 
         if unlikely(self.growth_left == 0 && special_is_empty(old_ctrl)) {
             return Err(Error::new(ErrorKind::CapacityError));
         }
 
-        Ok(self.insert_in_slot(hash, slot, value))
+        self.insert_in_slot(hash, slot, value)
     }
 
     /// Inserts a new element into the table in the given slot, and returns its
     /// raw bucket.
     #[inline]
-    pub fn insert_in_slot(&mut self, hash: u64, slot: InsertSlot, value: &T) -> Bucket<'_, T>
+    pub fn insert_in_slot(
+        &mut self,
+        hash: u64,
+        slot: InsertSlot,
+        value: &T,
+    ) -> Result<Bucket<'_, T>, Error>
     where
         T: ZeroCopy,
     {
-        let old_ctrl = *self.ctrl(slot.index);
-        self.record_item_insert_at(slot.index, old_ctrl, hash);
-        let bucket = self.bucket(slot.index);
+        let old_ctrl = *self.ctrl(slot.index)?;
+        self.record_item_insert_at(slot.index, old_ctrl, hash)?;
+        let bucket = self.bucket(slot.index)?;
         bucket.write(value);
-        bucket
+        Ok(bucket)
     }
 
     /// Returns a pointer to an element in the table.
     #[inline]
-    pub fn bucket(&mut self, index: usize) -> Bucket<'_, T> {
-        debug_assert_ne!(self.bucket_mask, 0);
-        debug_assert!(index < self.buckets());
+    pub fn bucket(&mut self, index: usize) -> Result<Bucket<'_, T>, Error> {
+        if index > self.bucket_mask {
+            return Err(broken());
+        }
 
-        let Some(index) = index.checked_mul(size_of::<T>()) else {
-            panic!("Index `{index}` out of bounds");
-        };
+        let start = index
+            .checked_mul(size_of::<T>())
+            .and_then(|offset| self.base_ptr.checked_add(offset))
+            .ok_or_else(broken)?;
 
-        let Some(start) = self.base_ptr.checked_add(index) else {
-            panic!("Start `{index}` out of bounds");
-        };
-
-        let end = start + size_of::<T>();
+        let end = start.checked_add(size_of::<T>()).ok_or_else(broken)?;
 
         // SAFETY: The accessed data is a slice of u8's, which cannot be
         // incorrectly initialized locally.
         let slice = unsafe { self.buf.get_mut(start..end) };
-
-        let Some(slice) = slice else {
-            panic!("Missing bucket at range {start}..{end}");
-        };
+        let slice = slice.ok_or_else(broken)?;
 
         // SAFETY: We've ensure that the bucket is appropriately sized just
         // above.
-        unsafe { Bucket::from_slice(slice) }
+        Ok(unsafe { Bucket::from_slice(slice) })
     }
 
     /// Finds the position to insert something in a group.
@@ -176,13 +171,22 @@ where
 
         // This is the same as `(probe_seq.pos + bit) % self.buckets()` because the number
         // of buckets is a power of two, and `self.bucket_mask = self.buckets() - 1`.
-        Some((probe_seq.pos + bit) & self.bucket_mask)
+        Some(probe_seq.pos.wrapping_add(bit) & self.bucket_mask)
     }
 
     #[inline]
-    fn record_item_insert_at(&mut self, index: usize, old_ctrl: u8, hash: u64) {
-        self.growth_left -= usize::from(special_is_empty(old_ctrl));
-        self.set_ctrl_h2(index, hash);
+    fn record_item_insert_at(
+        &mut self,
+        index: usize,
+        old_ctrl: u8,
+        hash: u64,
+    ) -> Result<(), Error> {
+        self.growth_left = self
+            .growth_left
+            .checked_sub(usize::from(special_is_empty(old_ctrl)))
+            .ok_or_else(broken)?;
+
+        self.set_ctrl_h2(index, hash)
     }
 
     /// Searches for an empty or deleted bucket which is suitable for inserting
@@ -192,10 +196,10 @@ where
         let mut probe_seq = probe_seq(self.bucket_mask, hash);
 
         loop {
-            let group = unsafe { Group::load(self.ctrl_group(probe_seq.pos).as_ptr()) };
+            let group = unsafe { Group::load(self.ctrl_group(probe_seq.pos)?.as_ptr()) };
 
             if let Some(index) = self.find_insert_slot_in_group(&group, &probe_seq) {
-                return Ok(self.fix_insert_slot(index));
+                return self.fix_insert_slot(index);
             };
 
             probe_seq.move_next(self.bucket_mask)?;
@@ -258,11 +262,8 @@ where
     /// [`find_insert_slot_in_group`]: Self::find_insert_slot_in_group
     /// [`undefined behavior`]: https://doc.rust-lang.org/reference/behavior-considered-undefined.html
     #[inline]
-    fn fix_insert_slot(&mut self, mut index: usize) -> InsertSlot {
-        // SAFETY: The caller of this function ensures that `index` is in the range `0..=self.bucket_mask`.
-        if unlikely(self.is_bucket_full(index)) {
-            debug_assert!(self.bucket_mask < Group::WIDTH);
-
+    fn fix_insert_slot(&mut self, mut index: usize) -> Result<InsertSlot, Error> {
+        if unlikely(self.is_bucket_full(index)?) {
             // SAFETY:
             //
             // * Since the caller of this function ensures that the control bytes are properly
@@ -275,20 +276,19 @@ where
             //   `self.find_insert_slot_in_group()` function, so for for tables larger than the
             //   group width (self.buckets() >= Group::WIDTH), we will never end up in the given
             //   branch, since `(probe_seq.pos + bit) & self.bucket_mask` in `find_insert_slot_in_group`
-            //   cannot return a full bucket index. For tables smaller than the group width, calling
-            //   the `unwrap_unchecked` function is also safe, as the trailing control bytes outside
-            //   the range of the table are filled with EMPTY bytes (and we know for sure that there
-            //   is at least one FULL bucket), so this second scan either finds an empty slot (due to
-            //   the load factor) or hits the trailing control bytes (containing EMPTY).
+            //   cannot return a full bucket index. For tables smaller than the group width, the
+            //   trailing control bytes outside the range of the table are filled with EMPTY
+            //   bytes, so this second scan either finds an empty slot (due to the load factor)
+            //   or hits the trailing control bytes.
             index = unsafe {
-                Group::load_aligned(self.ctrl_group(0).as_ptr())
+                Group::load_aligned(self.ctrl_group(0)?.as_ptr())
                     .match_empty_or_deleted()
                     .lowest_set_bit()
-                    .unwrap_unchecked()
+                    .ok_or_else(broken)?
             };
         }
 
-        InsertSlot { index }
+        Ok(InsertSlot { index })
     }
 
     /// Sets a control byte to the hash, and possibly also the replicated control byte at
@@ -296,13 +296,9 @@ where
     ///
     /// This function does not make any changes to the `data` parts of the table,
     /// or any changes to the the `items` or `growth_left` field of the table.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that the `index` is not out of bounds of the control allocation.
     #[inline]
-    fn set_ctrl_h2(&mut self, index: usize, hash: u64) {
-        self.set_ctrl(index, h2(hash));
+    fn set_ctrl_h2(&mut self, index: usize, hash: u64) -> Result<(), Error> {
+        self.set_ctrl(index, h2(hash))
     }
 
     /// Sets a control byte, and possibly also the replicated control byte at
@@ -310,13 +306,8 @@ where
     ///
     /// This function does not make any changes to the `data` parts of the table,
     /// or any changes to the the `items` or `growth_left` field of the table.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that `index` is not out of bounds of the control
-    /// allocation.
     #[inline]
-    fn set_ctrl(&mut self, index: usize, ctrl: u8) {
+    fn set_ctrl(&mut self, index: usize, ctrl: u8) -> Result<(), Error> {
         // Replicate the first Group::WIDTH control bytes at the end of
         // the array without using a branch. If the tables smaller than
         // the group width (self.buckets() < Group::WIDTH),
@@ -341,72 +332,42 @@ where
 
         // This is the same as `(index.wrapping_sub(Group::WIDTH)) % self.buckets() + Group::WIDTH`
         // because the number of buckets is a power of two, and `self.bucket_mask = self.buckets() - 1`.
-        let index2 = ((index.wrapping_sub(Group::WIDTH)) & self.bucket_mask) + Group::WIDTH;
+        let index2 = (index.wrapping_sub(Group::WIDTH) & self.bucket_mask)
+            .checked_add(Group::WIDTH)
+            .ok_or_else(broken)?;
 
-        // SAFETY: The caller must uphold the safety rules for the
-        // `Constructor::set_ctrl`.
-        *self.ctrl_mut(index) = ctrl;
-        *self.ctrl_mut(index2) = ctrl;
+        *self.ctrl_mut(index)? = ctrl;
+        *self.ctrl_mut(index2)? = ctrl;
+        Ok(())
     }
 
     /// Checks whether the bucket at `index` is full.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure `index` is less than the number of buckets.
     #[inline]
-    fn is_bucket_full(&self, index: usize) -> bool {
-        debug_assert!(index < self.buckets());
-        is_full(*self.ctrl(index))
+    fn is_bucket_full(&self, index: usize) -> Result<bool, Error> {
+        Ok(is_full(*self.ctrl(index)?))
     }
 
     #[inline]
-    fn ctrl_mut(&mut self, index: usize) -> &mut u8 {
-        debug_assert!(index < self.num_ctrl_bytes());
-
-        let offset = self.ctrl_ptr + index;
+    fn ctrl_mut(&mut self, index: usize) -> Result<&mut u8, Error> {
+        let offset = self.ctrl_ptr.checked_add(index).ok_or_else(broken)?;
 
         // SAFETY: The control bytes are u8's, which cannot be incorrectly
         // initialized.
         let ctrl = unsafe { self.buf.get_mut(offset) };
-
-        let Some(ctrl) = ctrl else {
-            panic!("Missing control byte at {offset}");
-        };
-
-        ctrl
+        ctrl.ok_or_else(broken)
     }
 
     #[inline]
-    fn ctrl(&self, index: usize) -> &u8 {
-        debug_assert!(index < self.num_ctrl_bytes());
-
-        let offset = self.ctrl_ptr + index;
-
-        let Some(ctrl) = self.buf.get(offset) else {
-            panic!("Missing control byte at {offset}");
-        };
-
-        ctrl
+    fn ctrl(&self, index: usize) -> Result<&u8, Error> {
+        let offset = self.ctrl_ptr.checked_add(index).ok_or_else(broken)?;
+        self.buf.get(offset).ok_or_else(broken)
     }
 
     #[inline]
-    fn ctrl_group(&self, index: usize) -> &[u8] {
-        debug_assert!(index < self.num_ctrl_bytes());
-
-        let start = self.ctrl_ptr + index;
-        let end = start + Group::WIDTH;
-
-        let Some(ctrl) = self.buf.get(start..end) else {
-            panic!("Missing control byte at range {start}..{end}");
-        };
-
-        ctrl
-    }
-
-    #[inline]
-    fn num_ctrl_bytes(&self) -> usize {
-        self.bucket_mask + 1 + Group::WIDTH
+    fn ctrl_group(&self, index: usize) -> Result<&[u8], Error> {
+        let start = self.ctrl_ptr.checked_add(index).ok_or_else(broken)?;
+        let end = start.checked_add(Group::WIDTH).ok_or_else(broken)?;
+        self.buf.get(start..end).ok_or_else(broken)
     }
 }
 
@@ -428,8 +389,6 @@ impl<'a, T> Bucket<'a, T> {
     /// Caller must ensure that the slice is sized for `T`.
     #[inline]
     unsafe fn from_slice(data: &'a mut [u8]) -> Self {
-        debug_assert!(data.len() == size_of::<T>());
-
         Self {
             data: unsafe { NonNull::new_unchecked(data.as_mut_ptr()) },
             _marker: PhantomData,
@@ -466,6 +425,12 @@ fn bucket_mask_to_capacity(bucket_mask: usize) -> usize {
         bucket_mask
     } else {
         // For larger tables we reserve 12.5% of the slots as empty.
-        ((bucket_mask + 1) / 8) * 7
+        (bucket_mask.saturating_add(1) / 8).saturating_mul(7)
     }
+}
+
+/// The table being constructed doesn't fit the buffer it's written into.
+#[cold]
+fn broken() -> Error {
+    Error::new(ErrorKind::TableConstruction)
 }

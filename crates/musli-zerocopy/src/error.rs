@@ -338,6 +338,8 @@ pub(crate) enum ErrorKind {
     FailedPhf,
     #[cfg(feature = "alloc")]
     DuplicatePhfKey,
+    #[cfg(feature = "alloc")]
+    TableConstruction,
 }
 
 impl fmt::Display for ErrorKind {
@@ -417,6 +419,10 @@ impl fmt::Display for ErrorKind {
             #[cfg(feature = "alloc")]
             ErrorKind::DuplicatePhfKey => {
                 write!(f, "Cannot construct a perfect hash with duplicate keys")
+            }
+            #[cfg(feature = "alloc")]
+            ErrorKind::TableConstruction => {
+                write!(f, "Table under construction is out of bounds of its buffer")
             }
         }
     }

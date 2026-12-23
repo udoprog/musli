@@ -256,8 +256,6 @@ where
     let base_len = size_of::<U>().checked_mul(buckets).ok_or_else(overflow)?;
     let ctrl_align = raw::Group::WIDTH;
 
-    debug_assert!(ctrl_align.is_power_of_two());
-
     buf.next_offset_with_and_reserve(ctrl_align, ctrl_len)?;
     let ctrl_ptr = buf.len();
 
@@ -270,7 +268,7 @@ where
 
     let (bucket_mask, len) = {
         buf.align_in_place()?;
-        let mut table = Constructor::<U, _>::with_buf(buf, ctrl_ptr, base_ptr, buckets);
+        let mut table = Constructor::<U, _>::with_buf(buf, ctrl_ptr, base_ptr, buckets)?;
 
         for v in entries {
             let mut hasher = SipHasher13::new_with_keys(0, key);
@@ -279,7 +277,7 @@ where
             table.insert(hash, &v)?;
         }
 
-        (table.bucket_mask(), table.len())
+        (table.bucket_mask(), table.len()?)
     };
 
     let ctrl = Ref::try_with_metadata(ctrl_ptr, ctrl_len)?;
