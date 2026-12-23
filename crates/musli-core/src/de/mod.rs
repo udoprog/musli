@@ -49,7 +49,11 @@
 pub use musli_macros::MusliCoreDecode as Decode;
 
 #[doc(inline)]
-pub use self::__traits::*;
+pub use self::__traits::{
+    AsDecoder, Decode, DecodeBytes, DecodeOwned, DecodePacked, DecodeSliceBuilder, DecodeTrace,
+    DecodeUnsized, DecodeUnsizedBytes, Decoder, EntriesDecoder, EntryDecoder, MapDecoder,
+    SequenceDecoder, SizeHint, Skip, TryFastDecode, UnsizedVisitor, VariantDecoder, Visitor,
+};
 
 mod as_decoder;
 mod decode;

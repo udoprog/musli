@@ -60,7 +60,10 @@
 pub use musli_macros::MusliCoreEncode as Encode;
 
 #[doc(inline)]
-pub use self::__traits::*;
+pub use self::__traits::{
+    Encode, EncodeBytes, EncodePacked, EncodeTrace, Encoder, EntriesEncoder, EntryEncoder,
+    MapEncoder, SequenceEncoder, TryFastEncode, VariantEncoder,
+};
 
 mod encode;
 mod encode_bytes;
