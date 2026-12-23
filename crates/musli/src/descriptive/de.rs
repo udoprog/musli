@@ -16,7 +16,9 @@ use crate::storage::de::StorageDecoder;
 use crate::value::{IntoValueDecoder, Value};
 use crate::{Options, Reader};
 
-use super::integer_encoding::{decode_typed_signed, decode_typed_unsigned};
+use super::integer_encoding::{
+    decode_typed_f32, decode_typed_f64, decode_typed_signed, decode_typed_unsigned,
+};
 use super::tag::{F32, F64, I8, I16, I32, I64, I128, Kind, Mark, Tag, U8, U16, U32, U64, U128};
 
 const BUFFER_OPTIONS: Options = options::new().build();
@@ -216,7 +218,7 @@ where
 
     #[inline]
     fn skip_sequence_remaining(mut self) -> Result<(), C::Error> {
-        if let Some(item) = self.try_decode_next()? {
+        while let Some(item) = self.try_decode_next()? {
             item.skip()?;
         }
 
@@ -387,61 +389,67 @@ where
         V: Visitor<'de, C, Error = Self::Error, Allocator = Self::Allocator>,
     {
         let cx = self.cx;
-        let tag = Tag::from_byte(self.reader.read_byte(cx)?);
 
-        match tag.kind() {
-            Kind::Number => match tag.data() {
-                Some(U8) => {
-                    let value = self.decode_u8()?;
-                    visitor.visit_u8(cx, value)
-                }
-                Some(U16) => {
-                    let value = self.decode_u16()?;
-                    visitor.visit_u16(cx, value)
-                }
-                Some(U32) => {
-                    let value = self.decode_u32()?;
-                    visitor.visit_u32(cx, value)
-                }
-                Some(U64) => {
-                    let value = self.decode_u64()?;
-                    visitor.visit_u64(cx, value)
-                }
-                Some(U128) => {
-                    let value = self.decode_u128()?;
-                    visitor.visit_u128(cx, value)
-                }
-                Some(I8) => {
-                    let value = self.decode_i8()?;
-                    visitor.visit_i8(cx, value)
-                }
-                Some(I16) => {
-                    let value = self.decode_i16()?;
-                    visitor.visit_i16(cx, value)
-                }
-                Some(I32) => {
-                    let value = self.decode_i32()?;
-                    visitor.visit_i32(cx, value)
-                }
-                Some(I64) => {
-                    let value = self.decode_i64()?;
-                    visitor.visit_i64(cx, value)
-                }
-                Some(I128) => {
-                    let value = self.decode_i128()?;
-                    visitor.visit_i128(cx, value)
-                }
-                Some(F32) => {
-                    let value = self.decode_f32()?;
-                    visitor.visit_f32(cx, value)
-                }
-                Some(F64) => {
-                    let value = self.decode_f64()?;
-                    visitor.visit_f64(cx, value)
-                }
-                _ => Err(cx.message(format_args!("Unsupported number tag, got {tag:?}"))),
-            },
-            _ => Err(cx.message(format_args!("Expected number, but got {tag:?}"))),
+        // The tag is only peeked, since it is read again when decoding the
+        // number itself.
+        let Some(tag) = self.reader.peek().map(Tag::from_byte) else {
+            return Err(cx.message("Expected number in input"));
+        };
+
+        if tag.kind() != Kind::Number {
+            return Err(cx.message(format_args!("Expected number, but got {tag:?}")));
+        }
+
+        match tag.data() {
+            Some(U8) => {
+                let value = self.decode_u8()?;
+                visitor.visit_u8(cx, value)
+            }
+            Some(U16) => {
+                let value = self.decode_u16()?;
+                visitor.visit_u16(cx, value)
+            }
+            Some(U32) => {
+                let value = self.decode_u32()?;
+                visitor.visit_u32(cx, value)
+            }
+            Some(U64) => {
+                let value = self.decode_u64()?;
+                visitor.visit_u64(cx, value)
+            }
+            Some(U128) => {
+                let value = self.decode_u128()?;
+                visitor.visit_u128(cx, value)
+            }
+            Some(I8) => {
+                let value = self.decode_i8()?;
+                visitor.visit_i8(cx, value)
+            }
+            Some(I16) => {
+                let value = self.decode_i16()?;
+                visitor.visit_i16(cx, value)
+            }
+            Some(I32) => {
+                let value = self.decode_i32()?;
+                visitor.visit_i32(cx, value)
+            }
+            Some(I64) => {
+                let value = self.decode_i64()?;
+                visitor.visit_i64(cx, value)
+            }
+            Some(I128) => {
+                let value = self.decode_i128()?;
+                visitor.visit_i128(cx, value)
+            }
+            Some(F32) => {
+                let value = self.decode_f32()?;
+                visitor.visit_f32(cx, value)
+            }
+            Some(F64) => {
+                let value = self.decode_f64()?;
+                visitor.visit_f64(cx, value)
+            }
+            _ => Err(cx.message(format_args!("Unsupported number tag, got {tag:?}"))),
         }
     }
 
@@ -533,20 +541,14 @@ where
         decode_typed_signed(self.cx, self.reader)
     }
 
-    /// Decode a 32-bit floating point value by reading the 32-bit in-memory
-    /// IEEE 754 encoding byte-by-byte.
     #[inline]
     fn decode_f32(self) -> Result<f32, Self::Error> {
-        let bits = self.decode_u32()?;
-        Ok(f32::from_bits(bits))
+        decode_typed_f32(self.cx, self.reader)
     }
 
-    /// Decode a 64-bit floating point value by reading the 64-bit in-memory
-    /// IEEE 754 encoding byte-by-byte.
     #[inline]
     fn decode_f64(self) -> Result<f64, Self::Error> {
-        let bits = self.decode_u64()?;
-        Ok(f64::from_bits(bits))
+        decode_typed_f64(self.cx, self.reader)
     }
 
     #[inline]
@@ -645,63 +647,7 @@ where
         };
 
         match tag.kind() {
-            Kind::Number => {
-                let Some(data) = tag.data() else {
-                    return Err(cx.message("Expected number with data"));
-                };
-
-                match data {
-                    U8 => {
-                        let value = self.decode_u8()?;
-                        visitor.visit_u8(cx, value)
-                    }
-                    U16 => {
-                        let value = self.decode_u16()?;
-                        visitor.visit_u16(cx, value)
-                    }
-                    U32 => {
-                        let value = self.decode_u32()?;
-                        visitor.visit_u32(cx, value)
-                    }
-                    U64 => {
-                        let value = self.decode_u64()?;
-                        visitor.visit_u64(cx, value)
-                    }
-                    U128 => {
-                        let value = self.decode_u128()?;
-                        visitor.visit_u128(cx, value)
-                    }
-                    I8 => {
-                        let value = self.decode_i8()?;
-                        visitor.visit_i8(cx, value)
-                    }
-                    I16 => {
-                        let value = self.decode_i16()?;
-                        visitor.visit_i16(cx, value)
-                    }
-                    I32 => {
-                        let value = self.decode_i32()?;
-                        visitor.visit_i32(cx, value)
-                    }
-                    I64 => {
-                        let value = self.decode_i64()?;
-                        visitor.visit_i64(cx, value)
-                    }
-                    I128 => {
-                        let value = self.decode_i128()?;
-                        visitor.visit_i128(cx, value)
-                    }
-                    F32 => {
-                        let value = self.decode_f32()?;
-                        visitor.visit_f32(cx, value)
-                    }
-                    F64 => {
-                        let value = self.decode_f64()?;
-                        visitor.visit_f64(cx, value)
-                    }
-                    data => Err(cx.message(format_args!("Unsupported number data {data:?}"))),
-                }
-            }
+            Kind::Number => self.decode_number(visitor),
             Kind::Sequence => {
                 let mut sequence = self.shared_decode_sequence()?;
                 let output = nested(cx, || visitor.visit_sequence(&mut sequence))?;

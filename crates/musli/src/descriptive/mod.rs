@@ -7,9 +7,10 @@
 //! * ✔ Can skip over unknown fields.
 //! * ✔ Can be fully converted back and forth between dynamic containers such as
 //!   the [`Value`] type.
-//! * ✔ Can handle coercion from different types of primitive types, such as
-//!   signed to unsigned integers. So primitive field types can be assuming they
-//!   only inhabit compatible values.
+//! * ✔ Can handle coercion between different types of numbers, such as signed to
+//!   unsigned integers or integers to floats. So the type of a numerical field
+//!   can be changed as long as it only inhabits values which the new type can
+//!   represent exactly. Any other value is an error.
 //!
 //! [Müsli]: https://docs.rs/musli
 //! [`Value`]: crate::value
