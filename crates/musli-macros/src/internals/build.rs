@@ -106,20 +106,15 @@ impl<'a> Build<'a> {
         modes
     }
 
-    /// Validate encode attributes.
-    pub(crate) fn validate_encode(&self) -> Result<()> {
-        self.validate(Only::Encode)
-    }
-
-    /// Validate decode attribute.
-    pub(crate) fn validate_decode(&self) -> Result<()> {
-        self.validate(Only::Decode)
-    }
-
-    fn validate(&self, only: Only) -> Result<()> {
-        self.data
-            .validate(only, self.cx, &self.mode, self.enum_tag, self.enum_content);
-        Ok(())
+    /// Validate attributes.
+    pub(crate) fn validate(&self) {
+        self.data.validate(
+            self.mode.only,
+            self.cx,
+            &self.mode,
+            self.enum_tag,
+            self.enum_content,
+        );
     }
 }
 
@@ -141,20 +136,18 @@ impl BuildData<'_> {
         match self {
             BuildData::Struct(body) => {
                 if let Some(span) = enum_tag {
-                    cx.error_span(
+                    cx.mode_error(
+                        mode,
                         span,
-                        format_args!(
-                            "In {mode} the #[{ATTR}(tag)] attribute is only supported on enums"
-                        ),
+                        format_args!("the #[{ATTR}(tag)] attribute is only supported on enums"),
                     );
                 }
 
                 if let Some(span) = enum_content {
-                    cx.error_span(
+                    cx.mode_error(
+                        mode,
                         span,
-                        format_args!(
-                            "In {mode} the #[{ATTR}(content)] attribute is only supported on enums"
-                        ),
+                        format_args!("the #[{ATTR}(content)] attribute is only supported on enums"),
                     );
                 }
 
@@ -163,37 +156,47 @@ impl BuildData<'_> {
             BuildData::Enum(en) => {
                 match en.packing {
                     (span, Packing::Transparent) => {
-                        cx.error_span(
+                        cx.mode_error(
+                            mode,
                             span,
-                            format_args!("In {mode} an enum cannot be #[{ATTR}(transparent)]"),
+                            format_args!("an enum cannot be #[{ATTR}(transparent)]"),
                         );
                     }
                     (span, Packing::Packed) => {
-                        cx.error_span(
+                        cx.mode_error(
+                            mode,
                             span,
-                            format_args!("In {mode} an enum cannot be #[{ATTR}(packed)]"),
+                            format_args!("an enum cannot be #[{ATTR}(packed)]"),
                         );
                     }
                     (_, Packing::Untagged) => {
                         if let Some(span) = enum_tag {
-                            cx.error_span(
+                            cx.mode_error(
+                                mode,
                                 span,
                                 format_args!(
-                                    "In {mode} a #[{ATTR}(untagged)] enum cannot use #[{ATTR}(tag)]"
+                                    "a #[{ATTR}(untagged)] enum cannot use #[{ATTR}(tag)]"
                                 ),
                             );
                         }
 
                         if let Some(span) = enum_content {
-                            cx.error_span(span, format_args!("In {mode} a #[{ATTR}(untagged)] enum cannot use #[{ATTR}(content)]"));
+                            cx.mode_error(
+                                mode,
+                                span,
+                                format_args!(
+                                    "a #[{ATTR}(untagged)] enum cannot use #[{ATTR}(content)]"
+                                ),
+                            );
                         }
                     }
                     (_, Packing::Tagged) => {
                         if let (None, Some(span)) = (enum_tag, enum_content) {
-                            cx.error_span(
+                            cx.mode_error(
+                                mode,
                                 span,
                                 format_args!(
-                                    "In {mode} the #[{ATTR}(content)] attribute requires #[{ATTR}(tag)] to be specified"
+                                    "the #[{ATTR}(content)] attribute requires #[{ATTR}(tag)] to be specified"
                                 ),
                             );
                         }
@@ -206,10 +209,11 @@ impl BuildData<'_> {
                     v.st.validate(only, cx, mode, "variant", "variants");
 
                     if let ((_, Packing::Packed), Some(span)) = (v.st.packing, enum_tag) {
-                        cx.error_span(
+                        cx.mode_error(
+                            mode,
                             span,
                             format_args!(
-                                "In {mode} a #[{ATTR}(packed)] variant cannot be used in an enum using #[{ATTR}(tag)]"
+                                "a #[{ATTR}(packed)] variant cannot be used in an enum using #[{ATTR}(tag)]"
                             ),
                         );
                     }
@@ -302,11 +306,12 @@ impl<'a> Body<'a> {
             let others = names.entry(name).or_insert(None);
 
             if matches!(*others, Some(others) if !(shared && others)) {
-                cx.error_span(
+                cx.mode_error(
+                    mode,
                     f.name_span.unwrap_or(f.span),
                     format_args!(
-                        "In {mode} the {singular} has more than one field with the name {}",
-                        f.name.to_token_stream()
+                        "the {singular} has more than one field with the name {}",
+                        display_name(&f.name)
                     ),
                 );
             }
@@ -336,10 +341,11 @@ impl<'a> Body<'a> {
                             SkipEncodingIf::Default(..) => "skip_default",
                         };
 
-                        cx.error_span(
+                        cx.mode_error(
+                            mode,
                             *span,
                             format_args!(
-                                "In {mode} #[{ATTR}({name})] cannot be used in a #[{ATTR}(packed)] {singular}, since packed fields are identified by their position"
+                                "#[{ATTR}({name})] cannot be used in a #[{ATTR}(packed)] {singular}, since packed fields are identified by their position"
                             ),
                         );
                     }
@@ -357,11 +363,10 @@ impl<'a> Body<'a> {
                 }
 
                 if let Some(span) = self.name.span {
-                    cx.error_span(
+                    cx.mode_error(
+                        mode,
                         span,
-                        format_args!(
-                            "In {mode} a #[{ATTR}(packed)] {singular} cannot have named fields"
-                        ),
+                        format_args!("a #[{ATTR}(packed)] {singular} cannot have named fields"),
                     );
                 }
             }
@@ -398,9 +403,10 @@ impl<'a> Body<'a> {
                 };
             }
             (span, Packing::Untagged) => {
-                cx.error_span(
+                cx.mode_error(
+                    mode,
                     span,
-                    format_args!("In {mode} a {singular} cannot be #[{ATTR}(untagged)]"),
+                    format_args!("a {singular} cannot be #[{ATTR}(untagged)]"),
                 );
             }
             _ => {}
@@ -475,11 +481,12 @@ impl Enum<'_> {
             };
 
             if !names.insert(name) {
-                cx.error_span(
+                cx.mode_error(
+                    mode,
                     v.name_span.unwrap_or(v.span),
                     format_args!(
-                        "In {mode} the enum has more than one variant with the name {}",
-                        v.name.to_token_stream()
+                        "the enum has more than one variant with the name {}",
+                        display_name(&v.name)
                     ),
                 );
             }
@@ -515,6 +522,23 @@ impl LiteralName {
             _ => return None,
         })
     }
+}
+
+/// Format a name without the suffix of integers, which is added to indexes.
+fn display_name(expr: &syn::Expr) -> String {
+    let string = expr.to_token_stream().to_string();
+
+    if let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Int(lit),
+        ..
+    }) = expr
+    {
+        if let Some(string) = string.strip_suffix(lit.suffix()) {
+            return string.to_owned();
+        }
+    }
+
+    string
 }
 
 pub(crate) struct Variant<'a> {
@@ -619,10 +643,6 @@ pub(crate) fn setup<'a>(
             return Err(());
         }
     };
-
-    if e.cx.has_errors() {
-        return Err(());
-    }
 
     let decode_t_decode = mode.decode_t_decode(FieldEncoding::Default, &p.allocator);
     let encode_t_encode = mode.encode_t_encode(FieldEncoding::Default);
@@ -800,14 +820,16 @@ fn setup_variant<'a>(
 
     if let Some(&(span, _)) = data.attr.default_variant(mode) {
         if !data.fields.is_empty() {
-            e.cx.error_span(
+            e.cx.mode_error(
+                mode,
                 span,
-                format_args!("In {mode} the #[{ATTR}(default)] variant must be empty"),
+                format_args!("the #[{ATTR}(default)] variant must be empty"),
             );
         } else if fallback.is_some() {
-            e.cx.error_span(
+            e.cx.mode_error(
+                mode,
                 span,
-                format_args!("In {mode} only one #[{ATTR}(default)] variant is supported"),
+                format_args!("only one #[{ATTR}(default)] variant is supported"),
             );
         } else {
             *fallback = Some(data.ident);

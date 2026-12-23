@@ -304,6 +304,19 @@ impl<'a> Expander<'a> {
             )?);
         }
 
+        if self.cx.has_errors() {
+            return Err(());
+        }
+
+        // Every mode is validated, so that errors name all modes they apply to.
+        for build in &builds {
+            build.validate();
+        }
+
+        if self.cx.has_errors() {
+            return Err(());
+        }
+
         Ok(builds)
     }
 

@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::Token;
 
@@ -174,12 +174,85 @@ impl<'a> Mode<'a> {
     }
 }
 
-impl fmt::Display for Mode<'_> {
-    #[inline]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.mode_path {
-            ModePath::Ident(..) => write!(f, "#[{ATTR}(mode = <path>, ..)]"),
-            ModePath::Musli(..) => write!(f, "#[{ATTR}(Binary | Text, ..)]"),
+/// Format the attributes which select the given modes.
+pub(crate) struct DisplayModes<'a>(pub(crate) &'a [ModeKind]);
+
+impl fmt::Display for DisplayModes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let binary = self.0.contains(&ModeKind::Binary);
+        let text = self.0.contains(&ModeKind::Text);
+
+        let default = match (binary, text) {
+            (true, true) => Some("Binary | Text"),
+            (true, false) => Some("Binary"),
+            (false, true) => Some("Text"),
+            (false, false) => None,
+        };
+
+        let custom = self.0.iter().filter_map(|kind| match kind {
+            ModeKind::Custom(path) => Some(display_tokens(path.to_token_stream())),
+            _ => None,
+        });
+
+        let mut it = default
+            .map(String::from)
+            .into_iter()
+            .chain(custom.map(|path| format!("mode = {path}")))
+            .peekable();
+
+        let mut separator = "";
+
+        while let Some(mode) = it.next() {
+            if it.peek().is_none() && !separator.is_empty() {
+                separator = " and ";
+            }
+
+            write!(f, "{separator}#[{ATTR}({mode}, ..)]")?;
+            separator = ", ";
+        }
+
+        Ok(())
+    }
+}
+
+/// Format the tokens of a path the way it is usually written, rather than with
+/// spaces between all of its tokens.
+fn display_tokens(tokens: TokenStream) -> String {
+    let mut out = String::new();
+    let mut last_word = false;
+
+    for tt in tokens {
+        let word = matches!(tt, TokenTree::Ident(..) | TokenTree::Literal(..));
+
+        if word && last_word {
+            out.push(' ');
+        }
+
+        last_word = word;
+
+        match tt {
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => ("(", ")"),
+                    Delimiter::Brace => ("{", "}"),
+                    Delimiter::Bracket => ("[", "]"),
+                    Delimiter::None => ("", ""),
+                };
+
+                out.push_str(open);
+                out.push_str(&display_tokens(group.stream()));
+                out.push_str(close);
+            }
+            TokenTree::Punct(punct) => {
+                out.push(punct.as_char());
+
+                if matches!(punct.as_char(), ',' | ';') {
+                    out.push(' ');
+                }
+            }
+            tt => out.push_str(&tt.to_string()),
         }
     }
+
+    out
 }

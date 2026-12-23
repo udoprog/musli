@@ -25,7 +25,6 @@ impl<'a> Ctxt<'a> {
 }
 
 pub(crate) fn expand_encode_entry(b: &Build<'_>) -> Result<TokenStream> {
-    b.validate_encode()?;
     b.cx.reset();
 
     let type_ident = &b.input.ident;

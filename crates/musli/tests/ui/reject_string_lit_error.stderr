@@ -33,3 +33,21 @@ error: #[musli(deserialize_with = "..")] does not exist, you might be looking fo
    |
 35 |     #[musli(deserialize_with = "deserialize_with")]
    |             ^^^^^^^^^^^^^^^^
+
+error: #[musli(mode = ..)] expected a path, found a string literal
+  --> tests/ui/reject_string_lit_error.rs:41:20
+   |
+41 |     #[musli(mode = "Binary", name = 1)]
+   |                    ^^^^^^^^
+
+error: #[musli(as = ..)] expected a path, found a string literal
+  --> tests/ui/reject_string_lit_error.rs:47:18
+   |
+47 |     #[musli(as = "Binary")]
+   |                  ^^^^^^^^
+
+error: #[musli(mode = ..)] expected a path, found a string literal
+  --> tests/ui/reject_string_lit_error.rs:52:16
+   |
+52 | #[musli(mode = "Binary", packed)]
+   |                ^^^^^^^^

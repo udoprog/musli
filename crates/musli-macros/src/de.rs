@@ -18,7 +18,6 @@ struct Ctxt<'a> {
 }
 
 pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
-    b.validate_decode()?;
     b.cx.reset();
 
     let ctx_var = b.cx.ident("ctx");

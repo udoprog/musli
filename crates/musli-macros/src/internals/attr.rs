@@ -458,7 +458,7 @@ pub(crate) fn type_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> TypeAttr {
         let result = a.parse_nested_meta(|meta| {
             if meta.path.is_ident("mode") {
                 meta.input.parse::<Token![=]>()?;
-                mode = Some(parse_mode(&meta)?);
+                mode = Some(parse_mode(&meta, "mode")?);
                 return Ok(());
             }
 
@@ -759,7 +759,7 @@ pub(crate) fn variant_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> VariantAttr 
         let result = a.parse_nested_meta(|meta| {
             if meta.path.is_ident("mode") {
                 meta.input.parse::<Token![=]>()?;
-                mode = Some(parse_mode(&meta)?);
+                mode = Some(parse_mode(&meta, "mode")?);
                 return Ok(());
             }
 
@@ -1017,7 +1017,7 @@ pub(crate) fn field_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> Field {
         let result = a.parse_nested_meta(|meta| {
             if meta.path.is_ident("mode") {
                 meta.input.parse::<Token![=]>()?;
-                mode = Some(parse_mode(&meta)?);
+                mode = Some(parse_mode(&meta, "mode")?);
                 return Ok(());
             }
 
@@ -1033,7 +1033,7 @@ pub(crate) fn field_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> Field {
 
             if meta.path.is_ident("as") {
                 meta.input.parse::<Token![=]>()?;
-                new.as_mode.push((meta.path.span(), parse_mode(&meta)?));
+                new.as_mode.push((meta.path.span(), parse_mode(&meta, "as")?));
                 return Ok(());
             }
 
@@ -1221,7 +1221,8 @@ fn reject_string_lit(input: &ParseBuffer<'_>, name: &str) -> syn::Result<()> {
     Ok(())
 }
 
-fn parse_mode(meta: &ParseNestedMeta<'_>) -> syn::Result<ModeIdent> {
+fn parse_mode(meta: &ParseNestedMeta<'_>, name: &str) -> syn::Result<ModeIdent> {
+    reject_string_lit(meta.input, name)?;
     let path: syn::Path = meta.input.parse()?;
 
     if let Some(mode) = default_mode(&path) {
