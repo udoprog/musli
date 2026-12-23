@@ -183,6 +183,28 @@ struct WithDecodeAndUnit<T> {
     c: (),
 }
 
+#[derive(Debug, Encode, Decode)]
+#[musli(packed)]
+#[repr(C)]
+struct WithDecodeAndDefault<T, U: Default> {
+    a: T,
+    #[musli(decode_with = custom::decode)]
+    b: u32,
+    #[musli(default)]
+    c: U,
+}
+
+#[derive(Debug, Encode, Decode)]
+#[musli(packed)]
+#[repr(C)]
+struct WithDecodeArrayAndDefault {
+    a: u32,
+    #[musli(decode_with = custom::decode_array)]
+    b: [u32; 2],
+    #[musli(default)]
+    c: (),
+}
+
 enum Alt {}
 
 /// Arrays of these are only bitwise in the mode `Alt`.
@@ -349,6 +371,13 @@ mod custom {
     }
 
     pub(super) fn decode<'de, D>(decoder: D) -> Result<u32, D::Error>
+    where
+        D: Decoder<'de>,
+    {
+        decoder.decode()
+    }
+
+    pub(super) fn decode_array<'de, D>(decoder: D) -> Result<[u32; 2], D::Error>
     where
         D: Decoder<'de>,
     {
@@ -801,6 +830,68 @@ fn absent_default() {
     let actual = musli::packed::from_slice::<WithDefault<[u32; 2]>>(&bytes).unwrap();
     assert_eq!(actual.a, [1, 2]);
     assert_eq!(actual.b, 0);
+}
+
+// Decoding can't determine that the struct was copied if a field uses a custom
+// path, so an empty field with a default value has to be encoded.
+#[test]
+fn custom_decode_and_default() {
+    /// Only `packed`, since the other formats use the same bytes for the struct.
+    fn check<T>(value: T)
+    where
+        T: Type,
+    {
+        let bytes = musli::packed::to_vec(&value).unwrap();
+        let actual = musli::packed::from_slice::<T>(&bytes).unwrap();
+        assert_eq!(format!("{actual:?}"), format!("{value:?}"));
+    }
+
+    fn value<T, U>(a: T, b: u32) -> WithDecodeAndDefault<T, U>
+    where
+        U: Default,
+    {
+        WithDecodeAndDefault {
+            a,
+            b,
+            c: U::default(),
+        }
+    }
+
+    round_trip(vec![value::<_, ()>(1u32, 1), value(2, 2)]);
+    // This used to be decoded into the wrong value.
+    round_trip((vec![value::<_, ()>(0u32, 0), value(0, 0)], vec![0u64, 0]));
+
+    check(vec![One {
+        a: [value::<_, ()>(1u32, 1), value(2, 2)],
+    }]);
+    check(vec![value::<_, ()>([1u32, 2], 1), value([3, 4], 2)]);
+    check(vec![value::<_, PhantomData<u8>>(1u32, 1), value(2, 2)]);
+    check(vec![value::<_, [u32; 0]>(1u32, 1), value(2, 2)]);
+
+    let [a, b, c] = [1u32, 2, 3].map(u32::to_ne_bytes);
+    let empty = 0usize.to_ne_bytes();
+
+    let value = WithDecodeAndDefault {
+        a: 1u32,
+        b: 2,
+        c: (),
+    };
+    bytes(value, &[&a, &b, &empty]);
+
+    // The empty field may be absent at the end of the input.
+    let bytes_without = [a, b].concat();
+    let actual =
+        musli::packed::from_slice::<WithDecodeAndDefault<u32, ()>>(&bytes_without).unwrap();
+    assert_eq!((actual.a, actual.b), (1, 2));
+
+    // What the custom path decodes would have its length encoded if this was not
+    // copied.
+    let value = WithDecodeArrayAndDefault {
+        a: 1,
+        b: [2, 3],
+        c: (),
+    };
+    bytes(value, &[&a, &b, &c]);
 }
 
 #[test]

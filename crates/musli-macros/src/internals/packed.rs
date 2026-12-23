@@ -117,6 +117,24 @@ pub(crate) fn packed<'a>(e: &Build<'a>, st: &Body<'a>) -> TokenStream {
         quote!(true #(&& #fields)*)
     };
 
+    // Whether copying the struct can leave out an empty field with a default value.
+    //
+    // If a field has a custom path, `Decode` can't determine that the struct was
+    // copied. It expects the empty field to be encoded, and only uses the default
+    // value at the end of the input. The struct still has to be copied if that
+    // changes the bytes which are read by the custom path.
+    let leave_out_empty = if st.uses_traits(Only::Decode) {
+        quote!(true)
+    } else {
+        let custom = st
+            .all_fields
+            .iter()
+            .filter(|f| f.decode_kind == FieldKind::Custom)
+            .map(|f| field_const(f, Only::Encode, &quote!(IS_ENCODE_VERBATIM)));
+
+        quote!(!(true #(&& #custom)*))
+    };
+
     // Whether every field is encoded into the same bytes if the struct is not
     // bitwise.
     let verbatim = |only: Only, name: TokenStream| {
@@ -138,7 +156,10 @@ pub(crate) fn packed<'a>(e: &Build<'a>, st: &Body<'a>) -> TokenStream {
             // its default value.
             if matches!(only, Only::Encode) && f.decode_optional {
                 let ty = f.ty;
-                return Some(quote!(&& (#verbatim || #size_of::<#ty>() == 0)));
+
+                return Some(quote! {
+                    && (#verbatim || (#size_of::<#ty>() == 0 && #leave_out_empty))
+                });
             }
 
             Some(quote!(&& #verbatim))

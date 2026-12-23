@@ -489,6 +489,10 @@ Bitwise optimizations are disabled if:
 * If the type implements `Drop`.
 * Any field uses [`#[musli(skip)]`](#musliskip), or when decoding,
   [`#[musli(default)]`](#muslidefault--path).
+* When encoding, a field uses [`#[musli(decode_with = <path>)]`](#muslidecode_with--path)
+  while another one is empty, such as `()`, and uses
+  [`#[musli(default)]`](#muslidefault--path). This does not apply if the type of
+  a field using `decode_with` is an array or empty.
 * Any field uses different modes for encoding and decoding, and is not bitwise in
   both of them.
 
