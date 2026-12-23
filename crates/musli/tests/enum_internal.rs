@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashMap};
+
 use musli::compat::Bytes;
 use musli::en::MapEncoder;
 use musli::mode::{Binary, Text};
@@ -266,6 +268,59 @@ fn json_mutable_string_cursor_decodes_unit() {
     let realtime: JsonRealtime = musli::json::decode(&mut string).unwrap();
     assert_eq!(realtime, JsonRealtime::Rtkit);
     assert_eq!(string, " suffix");
+}
+
+/// The number of entries of a map is known, even if it's behind a pointer.
+#[test]
+fn transparent_map() {
+    #[allow(clippy::box_collection)]
+    #[derive(Debug, PartialEq, Encode)]
+    #[musli(tag = "type")]
+    enum Enum {
+        #[musli(transparent)]
+        BTree(BTreeMap<String, String>),
+        #[musli(transparent)]
+        Hash(HashMap<String, String>),
+        #[musli(transparent)]
+        Boxed(Box<BTreeMap<String, String>>),
+    }
+
+    macro_rules! test {
+        ($variant:ident, $map:expr) => {{
+            let value = Enum::$variant($map);
+
+            let expected = BTreeMap::from([
+                (String::from("type"), String::from(stringify!($variant))),
+                (String::from("a"), String::from("b")),
+            ]);
+
+            let json = musli::json::to_string(&value).unwrap();
+            assert_eq!(
+                json,
+                format!(r#"{{"type":"{}","a":"b"}}"#, stringify!($variant))
+            );
+
+            // The name of a variant is a string in text mode.
+            macro_rules! format {
+                ($format:ident) => {{
+                    let encoding = musli::$format::Encoding::new().with_mode::<Text>();
+                    let bytes = encoding.to_vec(&value).unwrap();
+                    let actual: BTreeMap<String, String> = encoding.from_slice(&bytes).unwrap();
+                    assert_eq!(actual, expected);
+                }};
+            }
+
+            format!(storage);
+            format!(wire);
+            format!(descriptive);
+        }};
+    }
+
+    let entries = [(String::from("a"), String::from("b"))];
+
+    test!(BTree, BTreeMap::from(entries.clone()));
+    test!(Hash, HashMap::from(entries.clone()));
+    test!(Boxed, Box::new(BTreeMap::from(entries.clone())));
 }
 
 /// In binary mode fields are named by index, while the tag is still a string.

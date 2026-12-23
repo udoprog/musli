@@ -1,5 +1,6 @@
 use core::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};
 
+use crate::de::SequenceDecoder;
 use crate::en::SequenceEncoder;
 use crate::{Allocator, Decode, Decoder, Encode, Encoder};
 
@@ -39,12 +40,15 @@ macro_rules! implement {
             const IS_BITWISE_DECODE: bool = false;
 
             #[inline]
+            #[allow(unused)]
             fn decode<D>(decoder: D) -> Result<Self, D::Error>
             where
                 D: Decoder<'de, Mode = M, Allocator = A>,
             {
-                let ($($field,)*) = decoder.decode()?;
-                Ok($ty { $($field,)* })
+                decoder.decode_sequence_hint($count, |tuple| {
+                    $(let $field = tuple.next()?;)*
+                    Ok($ty { $($field,)* })
+                })
             }
         }
     }

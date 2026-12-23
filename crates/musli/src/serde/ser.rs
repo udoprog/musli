@@ -1,9 +1,9 @@
 use core::any::TypeId;
 use core::fmt;
 
+use crate::Encoder;
 use crate::en::{EntriesEncoder, EntryEncoder, MapEncoder, SequenceEncoder, VariantEncoder};
 use crate::mode::Text;
-use crate::{Context, Encoder};
 
 use super::error::{SerdeError, err};
 
@@ -214,14 +214,6 @@ where
 
     #[inline]
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
-        let cx = self.encoder.cx();
-
-        let Some(len) = len else {
-            return Err(SerdeError::from(
-                cx.message("Can only serialize maps with known lengths"),
-            ));
-        };
-
         let encoder = self.encoder.encode_map_entries(len)?;
         Ok(SerializeMap::new(encoder))
     }
