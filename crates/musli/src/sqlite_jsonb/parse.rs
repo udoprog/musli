@@ -177,6 +177,14 @@ where
                 start = index;
                 continue;
             }
+            // U+2028 and U+2029 are line terminators too.
+            0xe2 if json5 && matches!(bytes.get(index..), Some([0x80, 0xa8 | 0xa9, ..])) => {
+                it.next();
+                it.next();
+                index = index.saturating_add(2);
+                start = index;
+                continue;
+            }
             // JSON5 permits escaping a character which needs no escaping, in
             // which case it stands for itself. A multi-byte character is
             // covered by this too, since only its leading byte is escaped and

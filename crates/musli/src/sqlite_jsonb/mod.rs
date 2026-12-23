@@ -67,6 +67,10 @@
 //! # Ok::<_, musli::sqlite_jsonb::Error>(())
 //! ```
 //!
+//! The exception is a document containing a NaN, which SQLite does not support.
+//! It can be read back by this module, but the `json` functions refuse it as
+//! malformed.
+//!
 //! A blob goes into a column as it is, so a document can be written by this
 //! encoder, queried and edited in SQL, and decoded again without ever being
 //! rendered as text. The [`sqlite_jsonb` example] does all of that against an
@@ -92,7 +96,8 @@
 //! document. Integers use the `INT` type. Floats use the `FLOAT` type, where
 //! infinities are spelled the way SQLite does, as `9e999` and `-9e999`. NaN has
 //! no canonical JSON representation and is stored as the JSON5 `FLOAT5` value
-//! `NaN`.
+//! `NaN`. SQLite refuses a blob containing it as malformed, but it is decoded
+//! as NaN by this module.
 //!
 //! Strings are stored without delimiters. A string which needs no escaping to
 //! be rendered as JSON uses the `TEXT` type, one which does uses `TEXTRAW`,
