@@ -1346,7 +1346,7 @@ where
 
     #[inline]
     fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "bytes")
+        write!(f, "string")
     }
 
     #[inline]
@@ -1487,6 +1487,7 @@ where
 {
     cx: C,
     value: &'de Value<A>,
+    map_key: bool,
     _marker: PhantomData<M>,
 }
 
@@ -1515,9 +1516,15 @@ where
     /// ```
     #[inline]
     pub fn new(cx: C, value: &'de Value<A>) -> Self {
+        Self::with_map_key(cx, value, false)
+    }
+
+    #[inline]
+    pub(super) fn with_map_key(cx: C, value: &'de Value<A>, map_key: bool) -> Self {
         Self {
             cx,
             value,
+            map_key,
             _marker: PhantomData,
         }
     }
@@ -1540,7 +1547,11 @@ where
 
     #[inline]
     fn as_decoder(&self) -> Result<Self::Decoder<'_>, Self::Error> {
-        Ok(self.value.decoder(self.cx))
+        if self.map_key {
+            Ok(ValueDecoder::with_map_key(self.cx, self.value))
+        } else {
+            Ok(ValueDecoder::new(self.cx, self.value))
+        }
     }
 }
 
