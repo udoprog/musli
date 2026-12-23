@@ -1620,6 +1620,33 @@ and [`Decode`].
 These traits contained implementations which are biased towards encoding the
 field as an array of bytes.
 
+A borrowed `&'de [u8]` is always decoded as bytes, but is only encoded as such
+with this attribute. Formats which tell bytes from a sequence, such as
+[`descriptive`] and [`wire`], can't decode the field without it:
+
+```rust
+use musli::{Decode, Encode};
+
+#[derive(Debug, PartialEq, Decode, Encode)]
+struct Sequence<'de> {
+    data: &'de [u8],
+}
+
+#[derive(Debug, PartialEq, Decode, Encode)]
+struct Bytes<'de> {
+    #[musli(bytes)]
+    data: &'de [u8],
+}
+
+let out = musli::wire::to_vec(&Sequence { data: b"abc" })?;
+let error = musli::wire::from_slice::<Sequence>(&out).unwrap_err();
+assert!(error.to_string().contains("Expected length prefix for bytes, but got Sequence"));
+
+let out = musli::wire::to_vec(&Bytes { data: b"abc" })?;
+assert_eq!(musli::wire::from_slice::<Bytes>(&out)?, Bytes { data: b"abc" });
+# Ok::<_, musli::wire::Error>(())
+```
+
 <br>
 
 ##### Examples
@@ -2190,6 +2217,7 @@ which decoder implementation to call.
 [`Decoder::try_clone`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html#method.try_clone>
 [`Decoder`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html>
 [`DecodeTrace`]: <https://docs.rs/musli/latest/musli/trait.DecodeTrace.html>
+[`descriptive`]: <https://docs.rs/musli/latest/musli/descriptive/index.html>
 [`Display`]: <https://doc.rust-lang.org/core/fmt/trait.Display.html>
 [`Drop`]: <https://doc.rust-lang.org/std/ops/trait.Drop.html>
 [`Encode`]: <https://docs.rs/musli/latest/musli/trait.Encode.html>
@@ -2211,6 +2239,7 @@ which decoder implementation to call.
 [`Text`]: <https://docs.rs/musli/latest/musli/mode/enum.Text.html>
 [`Value<Global>`]: <https://docs.rs/musli/latest/musli/value/struct.Value.html>
 [`Vec<T, Global>`]: <https://docs.rs/musli/latest/musli/alloc/struct.Vec.html>
+[`wire`]: <https://docs.rs/musli/latest/musli/wire/index.html>
 [default mode]: <https://docs.rs/musli/latest/musli/mode/enum.Binary.html>
 [skip-if]: #musliskip_encoding_if--path
 [repr-rust]: <https://doc.rust-lang.org/nomicon/repr-rust.html>
