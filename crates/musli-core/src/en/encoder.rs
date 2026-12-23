@@ -128,7 +128,7 @@ pub trait Encoder: Sized {
     {
         match self.try_fast_encode(value)? {
             TryFastEncode::Ok => Ok(()),
-            TryFastEncode::Unsupported(value, this) => value.encode(this),
+            TryFastEncode::Unsupported(value, this) => value.encode_nested(this),
         }
     }
 

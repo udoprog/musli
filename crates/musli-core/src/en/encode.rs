@@ -1,4 +1,4 @@
-use crate::en::Encoder;
+use crate::en::{Encoder, TryFastEncode};
 
 /// Trait governing how types are encoded.
 ///
@@ -106,6 +106,23 @@ pub trait Encode<M> {
     where
         E: Encoder<Mode = M>;
 
+    /// Encode something which is nested in another value, when the encoder could
+    /// not bitwise encode `Self`.
+    ///
+    /// This is the same as [`encode`], except that a reference bitwise encodes
+    /// what it refers to if possible. This can't be done in [`encode`], since it
+    /// is also used where the bytes are never copied.
+    ///
+    /// [`encode`]: Encode::encode
+    #[doc(hidden)]
+    #[inline]
+    fn encode_nested<E>(&self, encoder: E) -> Result<(), E::Error>
+    where
+        E: Encoder<Mode = M>,
+    {
+        self.encode(encoder)
+    }
+
     /// The number of fields in the type.
     #[inline]
     fn size_hint(&self) -> Option<usize> {
@@ -130,6 +147,14 @@ where
         E: Encoder<Mode = M>,
     {
         (**self).encode(encoder)
+    }
+
+    #[inline]
+    fn encode_nested<E>(&self, encoder: E) -> Result<(), E::Error>
+    where
+        E: Encoder<Mode = M>,
+    {
+        encode_pointee(&**self, encoder)
     }
 
     #[inline]
@@ -160,6 +185,14 @@ where
     }
 
     #[inline]
+    fn encode_nested<E>(&self, encoder: E) -> Result<(), E::Error>
+    where
+        E: Encoder<Mode = M>,
+    {
+        encode_pointee(&**self, encoder)
+    }
+
+    #[inline]
     fn size_hint(&self) -> Option<usize> {
         (**self).size_hint()
     }
@@ -167,5 +200,17 @@ where
     #[inline]
     fn as_encode(&self) -> &Self::Encode {
         self
+    }
+}
+
+#[inline]
+fn encode_pointee<T, E>(value: &T, encoder: E) -> Result<(), E::Error>
+where
+    T: ?Sized + Encode<E::Mode>,
+    E: Encoder,
+{
+    match encoder.try_fast_encode(value)? {
+        TryFastEncode::Ok => Ok(()),
+        TryFastEncode::Unsupported(value, encoder) => T::encode_nested(value, encoder),
     }
 }
