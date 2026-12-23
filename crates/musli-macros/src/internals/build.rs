@@ -566,7 +566,7 @@ impl Field<'_> {
         let Tokens { encoder_t, .. } = tokens;
 
         match self.as_mode {
-            Some(mode) => quote!(#encoder_t::with_mode::<#mode>(#encoder)?),
+            Some(mode) => quote!(#encoder_t::with_mode::<#mode>(#encoder)),
             None => quote!(#encoder),
         }
     }
@@ -576,7 +576,7 @@ impl Field<'_> {
         let Tokens { decoder_t, .. } = tokens;
 
         match self.as_mode {
-            Some(mode) => quote!(#decoder_t::with_mode::<#mode>(#decoder)?),
+            Some(mode) => quote!(#decoder_t::with_mode::<#mode>(#decoder)),
             None => quote!(#decoder),
         }
     }

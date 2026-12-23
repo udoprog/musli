@@ -1,15 +1,12 @@
 //! Tests for `#[musli(as = <path>)]`.
 
-use core::fmt;
-use core::marker::PhantomData;
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 use anyhow::Result;
 use musli::alloc::Global;
-use musli::mode::{Binary, Text};
-use musli::{Context, Decode, Decoder, Encode, Encoder};
+use musli::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
 enum Packed {}
@@ -537,60 +534,4 @@ fn csv_header() -> Result<()> {
     let string = encoding.to_string(&Record(foreign()))?;
     assert_eq!(string.lines().next(), Some("id,name"));
     Ok(())
-}
-
-/// Encoders and decoders which use `trait_defaults` do not have to support it.
-#[test]
-fn unsupported_by_default() {
-    struct Empty<C, M> {
-        cx: C,
-        _marker: PhantomData<M>,
-    }
-
-    #[musli::trait_defaults]
-    impl<'de, C, M> Decoder<'de> for Empty<C, M>
-    where
-        C: Context,
-        M: 'static,
-    {
-        #[inline]
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(f, "nothing")
-        }
-    }
-
-    #[musli::trait_defaults]
-    impl<C, M> Encoder for Empty<C, M>
-    where
-        C: Context,
-        M: 'static,
-    {
-        #[inline]
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(f, "nothing")
-        }
-
-        #[inline]
-        fn encode_u32(self, _: u32) -> Result<(), Self::Error> {
-            Ok(())
-        }
-    }
-
-    #[derive(Encode)]
-    #[musli(transparent)]
-    struct Value(#[musli(as = Text)] u32);
-
-    fn empty<C>(cx: C) -> Empty<C, Text> {
-        Empty {
-            cx,
-            _marker: PhantomData,
-        }
-    }
-
-    let cx = &musli::context::new_in(Global::new());
-    assert!(Decoder::with_mode::<Binary>(empty(cx)).is_err());
-    assert!(Encoder::with_mode::<Binary>(empty(cx)).is_err());
-
-    // The mode is already the one which is specified.
-    assert!(Encode::<Text>::encode(&Value(42), empty(cx)).is_ok());
 }

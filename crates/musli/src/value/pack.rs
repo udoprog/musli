@@ -101,11 +101,11 @@ where
     type DecodeVariant = PackVariantDecoder<'de, OPT, R, C, A, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(either_as!(self, PackValueDecoder, de => de.with_mode()?))
+        either_as!(self, PackValueDecoder, de => de.with_mode())
     }
 
     #[inline]

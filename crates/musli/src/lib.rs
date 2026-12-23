@@ -653,6 +653,22 @@ pub use self::en::{Encode, Encoder};
 ///     C: Context,
 ///     M: 'static,
 /// {
+///     type WithMode<N>
+///         = MyDecoder<C, N>
+///     where
+///         N: 'static;
+///
+///     #[inline]
+///     fn with_mode<N>(self) -> Self::WithMode<N>
+///     where
+///         N: 'static,
+///     {
+///         MyDecoder {
+///             cx: self.cx,
+///             _marker: PhantomData,
+///         }
+///     }
+///
 ///     #[inline]
 ///     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 ///         write!(f, "32-bit unsigned integers")
@@ -729,11 +745,28 @@ pub use self::en::{Encode, Encoder};
 /// }
 ///
 /// #[musli::trait_defaults]
-/// impl<C, M> Encoder for MyEncoder<'_, C, M>
+/// impl<'a, C, M> Encoder for MyEncoder<'a, C, M>
 /// where
 ///     C: Context,
 ///     M: 'static,
 /// {
+///     type WithMode<N>
+///         = MyEncoder<'a, C, N>
+///     where
+///         N: 'static;
+///
+///     #[inline]
+///     fn with_mode<N>(self) -> Self::WithMode<N>
+///     where
+///         N: 'static,
+///     {
+///         MyEncoder {
+///             value: self.value,
+///             cx: self.cx,
+///             _marker: PhantomData,
+///         }
+///     }
+///
 ///     #[inline]
 ///     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 ///         write!(f, "32-bit unsigned integers")

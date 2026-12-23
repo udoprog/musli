@@ -70,9 +70,6 @@ pub trait Encoder: Sized {
     /// `#[musli(as = <path>)]` uses, and is how a type with a custom mode can
     /// contain types which do not support it.
     ///
-    /// The default implementation returns an error. To support it, implement
-    /// both this and [`Encoder::WithMode`].
-    ///
     /// # Examples
     ///
     /// ```
@@ -94,7 +91,7 @@ pub trait Encoder: Sized {
     ///     where
     ///         E: Encoder<Mode = Packed>,
     ///     {
-    ///         encoder.with_mode::<Binary>()?.encode(self.addr)
+    ///         encoder.with_mode::<Binary>().encode(self.addr)
     ///     }
     ///
     ///     fn as_encode(&self) -> &Self::Encode {
@@ -102,16 +99,9 @@ pub trait Encoder: Sized {
     ///     }
     /// }
     /// ```
-    #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
-        N: 'static,
-    {
-        Err(self.cx().message(format_args!(
-            "Changing the mode is not supported, expected {}",
-            ExpectingWrapper::new(&self).format()
-        )))
-    }
+        N: 'static;
 
     /// Try to quickly encode the specified value.
     ///

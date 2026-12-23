@@ -240,17 +240,17 @@ where
     type EncodeVariant = FieldVariantEncoder<Sink<W>, C, M, EndRecord<EncState>>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(CsvEncoder {
+        CsvEncoder {
             cx: self.cx,
             writer: self.writer,
             cfg: self.cfg,
             value: self.value,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]
@@ -627,11 +627,11 @@ where
     type EncodeVariant = FieldVariantEncoder<Sink<W>, C, M, EndRecord<S>>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(RecordEncoder {
+        RecordEncoder {
             cx: self.cx,
             writer: self.writer,
             cfg: self.cfg,
@@ -639,7 +639,7 @@ where
             value: self.value,
             pass: self.pass,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

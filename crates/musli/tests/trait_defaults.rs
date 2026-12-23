@@ -17,6 +17,22 @@ where
     C: Context,
     M: 'static,
 {
+    type WithMode<N>
+        = MyDecoder<C, N>
+    where
+        N: 'static;
+
+    #[inline]
+    fn with_mode<N>(self) -> Self::WithMode<N>
+    where
+        N: 'static,
+    {
+        MyDecoder {
+            cx: self.cx,
+            _marker: PhantomData,
+        }
+    }
+
     #[inline]
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "32-bit unsigned integers")
@@ -43,6 +59,22 @@ where
     C: Context,
     M: 'static,
 {
+    type WithMode<N>
+        = DocumentedDecoder<C, N>
+    where
+        N: 'static;
+
+    #[inline]
+    fn with_mode<N>(self) -> Self::WithMode<N>
+    where
+        N: 'static,
+    {
+        DocumentedDecoder {
+            cx: self.cx,
+            _marker: PhantomData,
+        }
+    }
+
     #[inline]
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "nothing")
@@ -57,6 +89,22 @@ where
     C: Context,
     M: 'static,
 {
+    type WithMode<N>
+        = DocumentedDecoder<C, N>
+    where
+        N: 'static;
+
+    #[inline]
+    fn with_mode<N>(self) -> Self::WithMode<N>
+    where
+        N: 'static,
+    {
+        DocumentedDecoder {
+            cx: self.cx,
+            _marker: PhantomData,
+        }
+    }
+
     #[inline]
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "nothing")
@@ -85,6 +133,22 @@ macro_rules! decoder {
             C: Context,
             M: 'static,
         {
+            type WithMode<N>
+                = $name<C, N>
+            where
+                N: 'static;
+
+            #[inline]
+            fn with_mode<N>(self) -> Self::WithMode<N>
+            where
+                N: 'static,
+            {
+                $name {
+                    cx: self.cx,
+                    _marker: PhantomData,
+                }
+            }
+
             $($tt)*
 
             #[inline]
@@ -252,6 +316,22 @@ fn cfg_without_mode_parameter() {
     where
         C: Context,
     {
+        type WithMode<N>
+            = MyDecoder<C, N>
+        where
+            N: 'static;
+
+        #[inline]
+        fn with_mode<N>(self) -> Self::WithMode<N>
+        where
+            N: 'static,
+        {
+            MyDecoder {
+                cx: self.cx,
+                _marker: PhantomData,
+            }
+        }
+
         #[cfg(test)]
         type Mode = Binary;
 

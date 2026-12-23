@@ -85,14 +85,14 @@ where
     type EncodeMap = AsEncoderEncodeMap<'a, E>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(AsEncoderWithMode {
+        AsEncoderWithMode {
             encoder: self.encoder,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]
@@ -173,14 +173,14 @@ where
     type EncodeMap = Self;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(AsEncoderWithMode {
+        AsEncoderWithMode {
             encoder: self.encoder,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]
@@ -261,12 +261,12 @@ where
 
     #[inline]
     fn encode_key(&mut self) -> Result<Self::EncodeKey<'_>, Self::Error> {
-        self.encoder.encode_key()?.with_mode()
+        Ok(self.encoder.encode_key()?.with_mode())
     }
 
     #[inline]
     fn encode_value(&mut self) -> Result<Self::EncodeValue<'_>, Self::Error> {
-        self.encoder.encode_value()?.with_mode()
+        Ok(self.encoder.encode_value()?.with_mode())
     }
 
     #[inline]

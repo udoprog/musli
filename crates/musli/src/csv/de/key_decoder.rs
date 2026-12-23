@@ -72,15 +72,15 @@ where
         N: 'static;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(KeyDecoder {
+        KeyDecoder {
             cx: self.cx,
             key: self.key,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

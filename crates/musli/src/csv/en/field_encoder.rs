@@ -134,17 +134,17 @@ where
     type EncodeVariant = FieldVariantEncoder<W, C, M, E>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(FieldEncoder {
+        FieldEncoder {
             cx: self.cx,
             writer: self.writer,
             cfg: self.cfg,
             end: self.end,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]
@@ -433,14 +433,14 @@ where
     type EncodeMapEntries = EmptyEncoder<C, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(EmptyEncoder {
+        EmptyEncoder {
             cx: self.cx,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

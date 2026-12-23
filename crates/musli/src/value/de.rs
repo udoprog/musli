@@ -194,16 +194,16 @@ where
     type DecodeVariant = IterValueVariantDecoder<'de, OPT, C, A, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(ValueDecoder {
+        ValueDecoder {
             cx: self.cx,
             value: self.value,
             map_key: self.map_key,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

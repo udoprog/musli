@@ -102,16 +102,16 @@ where
     type DecodeVariant = FieldVariantDecoder<P, C, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(FieldDecoder {
+        FieldDecoder {
             cx: self.cx,
             parser: self.parser,
             cfg: self.cfg,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]
@@ -453,14 +453,14 @@ where
     type DecodeMapEntries = Self;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(EmptyDecoder {
+        EmptyDecoder {
             cx: self.cx,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

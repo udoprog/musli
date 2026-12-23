@@ -95,15 +95,15 @@ where
     type DecodeVariant = Self;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(StorageDecoder {
+        StorageDecoder {
             cx: self.cx,
             reader: self.reader,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

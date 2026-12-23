@@ -160,18 +160,18 @@ where
     type DecodeVariant = RecordVariantDecoder<P, C, M, S>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(RecordDecoder {
+        RecordDecoder {
             cx: self.cx,
             parser: self.parser,
             cfg: self.cfg,
             doc: self.doc,
             started: self.started,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]

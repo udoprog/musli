@@ -1,0 +1,23 @@
+error[E0046]: not all trait items implemented, missing: `WithMode`, `with_mode`
+  --> tests/ui/with_mode_missing_error.rs:12:1
+   |
+12 | / impl<'de, C, M> Decoder<'de> for Empty<C, M>
+13 | | where
+14 | |     C: Context,
+15 | |     M: 'static,
+   | |_______________^ missing `WithMode`, `with_mode` in implementation
+   |
+   = help: implement the missing item: `type WithMode<N> = /* Type */;`
+   = help: implement the missing item: `fn with_mode<N>(self) -> <Self as Decoder<'de>>::WithMode<N> { todo!() }`
+
+error[E0046]: not all trait items implemented, missing: `WithMode`, `with_mode`
+  --> tests/ui/with_mode_missing_error.rs:23:1
+   |
+23 | / impl<C, M> Encoder for Empty<C, M>
+24 | | where
+25 | |     C: Context,
+26 | |     M: 'static,
+   | |_______________^ missing `WithMode`, `with_mode` in implementation
+   |
+   = help: implement the missing item: `type WithMode<N> = /* Type */;`
+   = help: implement the missing item: `fn with_mode<N>(self) -> <Self as Encoder>::WithMode<N> { todo!() }`

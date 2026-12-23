@@ -61,15 +61,15 @@ where
     type TryClone = JsonbKeyDecoder<P::TryClone, C, M>;
 
     #[inline]
-    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    fn with_mode<N>(self) -> Self::WithMode<N>
     where
         N: 'static,
     {
-        Ok(JsonbKeyDecoder {
+        JsonbKeyDecoder {
             cx: self.cx,
             cursor: self.cursor,
             _marker: PhantomData,
-        })
+        }
     }
 
     #[inline]
