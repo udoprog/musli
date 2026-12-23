@@ -77,6 +77,10 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = Never<(C, N)>
+    where
+        N: 'static;
     type TryClone = Self;
     type DecodeBuffer = Self;
     type DecodePack = Self;
@@ -89,6 +93,14 @@ where
 
     #[inline]
     fn cx(&self) -> Self::Cx {
+        match self._never {}
+    }
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
         match self._never {}
     }
 
@@ -332,6 +344,10 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = Never<(C, N)>
+    where
+        N: 'static;
     type EncodePack = Self;
     type EncodeSome = Self;
     type EncodeSequence = Self;
@@ -344,6 +360,14 @@ where
 
     #[inline]
     fn cx(&self) -> Self::Cx {
+        match self._never {}
+    }
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
         match self._never {}
     }
 

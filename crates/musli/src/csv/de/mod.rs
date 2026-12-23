@@ -342,12 +342,29 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = CsvDecoder<P, C, N>
+    where
+        N: 'static;
     type DecodePack = DocumentDecoder<P, C, M>;
     type DecodeSequence = DocumentDecoder<P, C, M>;
     type DecodeMap = FieldsDecoder<P, C, M, DocState<C::Allocator>>;
     type DecodeMapEntries = FieldsDecoder<P, C, M, DocState<C::Allocator>>;
     type DecodeSome = Self;
     type DecodeVariant = RecordVariantDecoder<P, C, M, DocState<C::Allocator>>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(CsvDecoder {
+            cx: self.cx,
+            parser: self.parser,
+            cfg: self.cfg,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

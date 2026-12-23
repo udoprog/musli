@@ -1696,6 +1696,55 @@ struct Container<'de> {
 
 <br>
 
+#### `#[musli(as = <path>)]`
+
+Encode and decode the field in the mode `<path>`, instead of the mode of the
+container.
+
+This is needed in a [custom mode](#modes) when the type of the field does not
+support it. Every type should support [`Binary`] and [`Text`], so using either
+of them always works. Combine it with `#[musli(mode = <path>)]` to only change
+the mode of the field in the custom mode.
+
+The mode also applies to everything inside of the field, and to the functions
+used by `#[musli(with = <path>)]` and similar. If the field uses a type
+parameter, the parameter has to support the mode which is specified instead of
+the mode of the container. For generic types which contain each other, this might
+have to be specified with `#[musli(bound = {..})]`.
+
+<br>
+
+##### Examples
+
+```rust
+use std::net::Ipv4Addr;
+
+use musli::{Decode, Encode};
+
+enum Packed {}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(mode = Packed, packed)]
+struct Peer {
+    #[musli(mode = Packed, as = Binary)]
+    addr: Ipv4Addr,
+    port: u16,
+}
+
+let encoding = musli::storage::Encoding::new().with_mode::<Packed>();
+
+let peer = Peer {
+    addr: Ipv4Addr::LOCALHOST,
+    port: 8080,
+};
+
+let data = encoding.to_vec(&peer)?;
+assert_eq!(encoding.from_slice::<Peer>(&data)?, peer);
+# Ok::<_, musli::storage::Error>(())
+```
+
+<br>
+
 #### `#[musli(with = <path>)]`
 
 This specifies the path to a module to use instead of the fields default
@@ -2134,6 +2183,29 @@ Ok::<_, musli::json::Error>(())
 So the `#[musli(mode)]` attribute is supported in any position. And any of its
 sibling attributes will be added to the given *alternative* mode, rather the
 [default mode].
+
+Every type should support [`Binary`] and [`Text`]. A custom mode is only
+supported by types which mention it, and by containers like `Vec<T>` which pass
+it on to what they contain. To use any other type in a custom mode, specify which
+mode to use instead with [`#[musli(as = <path>)]`](#muslias--path):
+
+```rust
+use std::net::Ipv4Addr;
+
+use musli::{Decode, Encode};
+
+enum Packed {}
+
+#[derive(Encode, Decode)]
+#[musli(mode = Packed, packed)]
+struct Peer {
+    #[musli(mode = Packed, as = Binary)]
+    addr: Ipv4Addr,
+}
+```
+
+Apart from types defined in other crates, this is needed for network addresses,
+paths, OS strings, `Result<T, U>`, and fields using `musli::serde`.
 
 <br>
 

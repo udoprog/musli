@@ -82,6 +82,10 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = StorageDecoder<OPT, PACK, R, C, N>
+    where
+        N: 'static;
     type TryClone = StorageDecoder<OPT, PACK, R::TryClone, C, M>;
     type DecodePack = StorageDecoder<OPT, true, R, C, M>;
     type DecodeSome = Self;
@@ -89,6 +93,18 @@ where
     type DecodeMap = LimitedStorageDecoder<OPT, PACK, R, C, M>;
     type DecodeMapEntries = LimitedStorageDecoder<OPT, PACK, R, C, M>;
     type DecodeVariant = Self;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(StorageDecoder {
+            cx: self.cx,
+            reader: self.reader,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

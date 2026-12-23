@@ -1,6 +1,4 @@
-use core::any::TypeId;
-
-use crate::mode::Text;
+use crate::mode::{Binary, Text};
 use crate::{Allocator, Context, Decode, Decoder, Encode, Encoder};
 
 /// Platform tag used by certain platform-specific implementations.
@@ -10,34 +8,20 @@ pub(super) enum PlatformTag {
     Windows = 1,
 }
 
-impl<M> Encode<M> for PlatformTag
-where
-    M: 'static,
-{
+impl Encode<Binary> for PlatformTag {
     type Encode = Self;
 
-    /// Can't be bitwise encoded since TypeId cannot be const compiled.
     const IS_BITWISE_ENCODE: bool = false;
 
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
     where
-        E: Encoder<Mode = M>,
+        E: Encoder<Mode = Binary>,
     {
-        if TypeId::of::<M>() == TypeId::of::<Text>() {
-            match self {
-                PlatformTag::Unix => encoder.encode("unix"),
-                PlatformTag::Windows => encoder.encode("windows"),
-            }
-        } else {
-            // For binary encoding, we use the tag as a single byte.
-            let tag = match self {
-                PlatformTag::Unix => 0,
-                PlatformTag::Windows => 1,
-            };
-
-            encoder.encode_u8(tag)
-        }
+        encoder.encode_u8(match self {
+            PlatformTag::Unix => 0,
+            PlatformTag::Windows => 1,
+        })
     }
 
     #[inline]
@@ -46,34 +30,67 @@ where
     }
 }
 
-impl<'de, M, A> Decode<'de, M, A> for PlatformTag
+impl Encode<Text> for PlatformTag {
+    type Encode = Self;
+
+    const IS_BITWISE_ENCODE: bool = false;
+
+    #[inline]
+    fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
+    where
+        E: Encoder<Mode = Text>,
+    {
+        encoder.encode(match self {
+            PlatformTag::Unix => "unix",
+            PlatformTag::Windows => "windows",
+        })
+    }
+
+    #[inline]
+    fn as_encode(&self) -> &Self::Encode {
+        self
+    }
+}
+
+impl<'de, A> Decode<'de, Binary, A> for PlatformTag
 where
-    M: 'static,
     A: Allocator,
 {
-    /// This will always be false since platform tag cannot inhabit all possible
-    /// u8 bit patterns even when in binary mode.
+    /// The tag cannot inhabit all possible bit patterns of a `u8`.
     const IS_BITWISE_DECODE: bool = false;
 
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
     where
-        D: Decoder<'de, Allocator = A>,
+        D: Decoder<'de, Mode = Binary, Allocator = A>,
     {
         let cx = decoder.cx();
 
-        if TypeId::of::<M>() == TypeId::of::<Text>() {
-            decoder.decode_unsized(|value: &str| match value {
-                "unix" => Ok(PlatformTag::Unix),
-                "windows" => Ok(PlatformTag::Windows),
-                _ => Err(cx.message(format_args!("Unsupported platform tag `{value}`",))),
-            })
-        } else {
-            match decoder.decode_u8()? {
-                0 => Ok(PlatformTag::Unix),
-                1 => Ok(PlatformTag::Windows),
-                _ => Err(cx.message("Unsupported platform tag")),
-            }
+        match decoder.decode_u8()? {
+            0 => Ok(PlatformTag::Unix),
+            1 => Ok(PlatformTag::Windows),
+            _ => Err(cx.message("Unsupported platform tag")),
         }
+    }
+}
+
+impl<'de, A> Decode<'de, Text, A> for PlatformTag
+where
+    A: Allocator,
+{
+    const IS_BITWISE_DECODE: bool = false;
+
+    #[inline]
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de, Mode = Text, Allocator = A>,
+    {
+        let cx = decoder.cx();
+
+        decoder.decode_unsized(|value: &str| match value {
+            "unix" => Ok(PlatformTag::Unix),
+            "windows" => Ok(PlatformTag::Windows),
+            _ => Err(cx.message(format_args!("Unsupported platform tag `{value}`"))),
+        })
     }
 }

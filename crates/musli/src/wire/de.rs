@@ -240,6 +240,10 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = WireDecoder<OPT, R, C, N>
+    where
+        N: 'static;
     type TryClone = WireDecoder<OPT, R::TryClone, C, M>;
     type DecodePack = WireDecoder<OPT, Limit<R>, C, M>;
     type DecodeSome = Self;
@@ -247,6 +251,18 @@ where
     type DecodeMap = RemainingWireDecoder<OPT, R, C, M>;
     type DecodeMapEntries = RemainingWireDecoder<OPT, R, C, M>;
     type DecodeVariant = Self;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(WireDecoder {
+            cx: self.cx,
+            reader: self.reader,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

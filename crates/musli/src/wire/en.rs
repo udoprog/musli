@@ -109,6 +109,10 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = WireEncoder<OPT, W, C, N>
+    where
+        N: 'static;
     type EncodePack = WirePackEncoder<OPT, W, C, M>;
     type EncodeSome = Self;
     type EncodeSequence = Self;
@@ -117,6 +121,18 @@ where
     type EncodeVariant = Self;
     type EncodeSequenceVariant = Self;
     type EncodeMapVariant = Self;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(WireEncoder {
+            cx: self.cx,
+            writer: self.writer,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

@@ -31,6 +31,10 @@ pub trait Encoder: Sized {
     type Error;
     /// Mode associated with encoding.
     type Mode: 'static;
+    /// The encoder returned by [`Encoder::with_mode`].
+    type WithMode<N>: Encoder<Cx = Self::Cx, Error = Self::Error, Mode = N>
+    where
+        N: 'static;
     /// A simple pack that packs a sequence of elements.
     type EncodePack: SequenceEncoder<Cx = Self::Cx, Error = Self::Error, Mode = Self::Mode>;
     /// Encoder returned when encoding an optional value which is present.
@@ -59,6 +63,55 @@ pub trait Encoder: Sized {
     /// An expectation error. Every other implementation defers to this to
     /// report that something unexpected happened.
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+
+    /// Change the mode of the encoder to `N`.
+    ///
+    /// This only affects which implementation of [`Encode`] is used. It is what
+    /// `#[musli(as = <path>)]` uses, and is how a type with a custom mode can
+    /// contain types which do not support it.
+    ///
+    /// The default implementation returns an error. To support it, implement
+    /// both this and [`Encoder::WithMode`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::net::Ipv4Addr;
+    ///
+    /// use musli::mode::Binary;
+    /// use musli::{Encode, Encoder};
+    ///
+    /// enum Packed {}
+    ///
+    /// struct Peer {
+    ///     addr: Ipv4Addr,
+    /// }
+    ///
+    /// impl Encode<Packed> for Peer {
+    ///     type Encode = Self;
+    ///
+    ///     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
+    ///     where
+    ///         E: Encoder<Mode = Packed>,
+    ///     {
+    ///         encoder.with_mode::<Binary>()?.encode(self.addr)
+    ///     }
+    ///
+    ///     fn as_encode(&self) -> &Self::Encode {
+    ///         self
+    ///     }
+    /// }
+    /// ```
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Err(self.cx().message(format_args!(
+            "Changing the mode is not supported, expected {}",
+            ExpectingWrapper::new(&self).format()
+        )))
+    }
 
     /// Try to quickly encode the specified value.
     ///

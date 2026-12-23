@@ -87,6 +87,10 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = PackValueDecoder<'de, OPT, R, C, A, N>
+    where
+        N: 'static;
     type TryClone = PackValueDecoder<'de, OPT, R::TryClone, C, A, M>;
     type DecodeBuffer = AsValueDecoder<'de, OPT, C, A, M>;
     type DecodeSome = PackValueDecoder<'de, OPT, R, C, A, M>;
@@ -95,6 +99,14 @@ where
     type DecodeMap = PackMapDecoder<'de, OPT, R, C, A, M>;
     type DecodeMapEntries = PackMapDecoder<'de, OPT, R, C, A, M>;
     type DecodeVariant = PackVariantDecoder<'de, OPT, R, C, A, M>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(either_as!(self, PackValueDecoder, de => de.with_mode()?))
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

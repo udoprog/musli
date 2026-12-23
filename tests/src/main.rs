@@ -532,16 +532,20 @@ fn main() -> Result<()> {
 
         macro_rules! decode_inner {
             ($ident:ident, $ty:ty, $compare:path, $framework:ident) => {
-                if stringify!($ident) == what
-                    && utils::$framework::is_enabled()
-                    && cx.condition(stringify!($framework))
-                {
-                    match utils::$framework::decode::<$ty>(contents.as_slice()) {
-                        Ok(value) => {
-                            writeln!(cx, "{value:?}")?;
-                        }
-                        Err(error) => {
-                            writeln!(cx, "error during decode: {error}")?;
+                tests::if_supported! {
+                    $framework, $ident, {
+                        if stringify!($ident) == what
+                            && utils::$framework::is_enabled()
+                            && cx.condition(stringify!($framework))
+                        {
+                            match utils::$framework::decode::<$ty>(contents.as_slice()) {
+                                Ok(value) => {
+                                    writeln!(cx, "{value:?}")?;
+                                }
+                                Err(error) => {
+                                    writeln!(cx, "error during decode: {error}")?;
+                                }
+                            }
                         }
                     }
                 }

@@ -43,6 +43,10 @@ use crate::en::Encoder;
 ///     }
 /// }
 /// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be encoded in the mode `{M}`",
+    note = "if `{M}` is a custom mode, the type has to mention it, or the field has to use `#[musli(mode = {M}, as = Binary)]` to encode it in another mode"
+)]
 pub trait Encode<M> {
     /// Whether the type is packed. Packed types can be bitwise copied if the
     /// representation of the serialization format is identical to the memory

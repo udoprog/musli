@@ -345,6 +345,9 @@
 //! encoding which uses either of them should always work. A custom mode is only
 //! implemented if it is specified in at least one attribute of the model.
 //!
+//! A field which uses a type that does not implement the custom mode has to specify
+//! which mode to use instead, like `#[musli(mode = Alt, as = Binary)]`.
+//!
 //! For more information on how to configure modes, see [`derives`].
 //!
 //! Below is a simple example of how we can use two modes to provide two

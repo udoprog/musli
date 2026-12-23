@@ -1,5 +1,5 @@
-use core::any::TypeId;
 use core::fmt;
+use core::marker::PhantomData;
 
 use serde::de;
 
@@ -10,23 +10,28 @@ use crate::de::{
     Decoder, EntriesDecoder, MapDecoder, SequenceDecoder, SizeHint, UnsizedVisitor, VariantDecoder,
     Visitor,
 };
-use crate::mode::Text;
+use crate::mode::DefaultMode;
 
 use super::error::{SerdeError, err};
 
-pub(super) struct Deserializer<D> {
+pub(super) struct Deserializer<M, D> {
     decoder: D,
+    _marker: PhantomData<M>,
 }
 
-impl<D> Deserializer<D> {
+impl<M, D> Deserializer<M, D> {
     #[inline]
     pub(super) fn new(decoder: D) -> Self {
-        Self { decoder }
+        Self {
+            decoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<'de, D> de::Deserializer<'de> for Deserializer<D>
+impl<'de, M, D> de::Deserializer<'de> for Deserializer<M, D>
 where
+    M: DefaultMode,
     D: Decoder<'de>,
 {
     type Error = SerdeError<D::Error>;
@@ -36,7 +41,7 @@ where
     where
         V: de::Visitor<'de>,
     {
-        Ok(self.decoder.decode_any(AnyVisitor::new(visitor))?)
+        Ok(self.decoder.decode_any(AnyVisitor::<M, _>::new(visitor))?)
     }
 
     #[inline]
@@ -207,7 +212,7 @@ where
             Some(decoder) => {
                 // A present optional value counts as one level of nesting.
                 cx.enter_nesting()?;
-                let result = visitor.visit_some(Deserializer::new(decoder));
+                let result = visitor.visit_some(Deserializer::<M, _>::new(decoder));
                 cx.leave_nesting();
                 result
             }
@@ -246,7 +251,7 @@ where
     where
         V: de::Visitor<'de>,
     {
-        visitor.visit_newtype_struct(Deserializer::new(self.decoder))
+        visitor.visit_newtype_struct(Deserializer::<M, _>::new(self.decoder))
     }
 
     #[inline]
@@ -254,9 +259,11 @@ where
     where
         V: de::Visitor<'de>,
     {
-        let ok = self
-            .decoder
-            .decode_sequence(|d| visitor.visit_seq(SeqAccess::new(d)).map_err(err(d.cx())))?;
+        let ok = self.decoder.decode_sequence(|d| {
+            visitor
+                .visit_seq(SeqAccess::<M, _>::new(d))
+                .map_err(err(d.cx()))
+        })?;
 
         Ok(ok)
     }
@@ -268,7 +275,7 @@ where
     {
         let ok = self.decoder.decode_sequence_hint(len, |d| {
             visitor
-                .visit_seq(SequenceAccess::new(d))
+                .visit_seq(SequenceAccess::<M, _>::new(d))
                 .map_err(err(d.cx()))
         })?;
 
@@ -293,9 +300,11 @@ where
     where
         V: de::Visitor<'de>,
     {
-        let ok = self
-            .decoder
-            .decode_map_entries(|d| visitor.visit_map(MapAccess::new(d)).map_err(err(d.cx())))?;
+        let ok = self.decoder.decode_map_entries(|d| {
+            visitor
+                .visit_map(MapAccess::<M, _>::new(d))
+                .map_err(err(d.cx()))
+        })?;
 
         Ok(ok)
     }
@@ -310,9 +319,11 @@ where
     where
         V: de::Visitor<'de>,
     {
-        let ok = self
-            .decoder
-            .decode_map_entries(|d| visitor.visit_map(StructAccess::new(d)).map_err(err(d.cx())))?;
+        let ok = self.decoder.decode_map_entries(|d| {
+            visitor
+                .visit_map(StructAccess::<M, _>::new(d))
+                .map_err(err(d.cx()))
+        })?;
 
         Ok(ok)
     }
@@ -327,9 +338,11 @@ where
     where
         V: de::Visitor<'de>,
     {
-        let ok = self
-            .decoder
-            .decode_variant(|d| visitor.visit_enum(EnumAccess::new(d)).map_err(err(d.cx())))?;
+        let ok = self.decoder.decode_variant(|d| {
+            visitor
+                .visit_enum(EnumAccess::<M, _>::new(d))
+                .map_err(err(d.cx()))
+        })?;
 
         Ok(ok)
     }
@@ -353,29 +366,34 @@ where
 
     #[inline]
     fn is_human_readable(&self) -> bool {
-        TypeId::of::<D::Mode>() == TypeId::of::<Text>()
+        M::IS_TEXT
     }
 }
 
-struct SequenceAccess<'a, D>
+struct SequenceAccess<'a, M, D>
 where
     D: ?Sized,
 {
     decoder: &'a mut D,
+    _marker: PhantomData<M>,
 }
 
-impl<'a, D> SequenceAccess<'a, D>
+impl<'a, M, D> SequenceAccess<'a, M, D>
 where
     D: ?Sized,
 {
     #[inline]
     fn new(decoder: &'a mut D) -> Self {
-        SequenceAccess { decoder }
+        Self {
+            decoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<'de, D> de::SeqAccess<'de> for SequenceAccess<'_, D>
+impl<'de, M, D> de::SeqAccess<'de> for SequenceAccess<'_, M, D>
 where
+    M: DefaultMode,
     D: SequenceDecoder<'de>,
 {
     type Error = SerdeError<D::Error>;
@@ -389,7 +407,7 @@ where
             return Ok(None);
         };
 
-        let output = seed.deserialize(Deserializer::new(decoder))?;
+        let output = seed.deserialize(Deserializer::<M, _>::new(decoder))?;
         Ok(Some(output))
     }
 
@@ -398,25 +416,30 @@ where
         self.decoder.size_hint().into_option()
     }
 }
-struct StructAccess<'a, D>
+struct StructAccess<'a, M, D>
 where
     D: ?Sized,
 {
     decoder: &'a mut D,
+    _marker: PhantomData<M>,
 }
 
-impl<'a, D> StructAccess<'a, D>
+impl<'a, M, D> StructAccess<'a, M, D>
 where
     D: ?Sized,
 {
     #[inline]
     fn new(decoder: &'a mut D) -> Self {
-        StructAccess { decoder }
+        Self {
+            decoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<'de, D> de::MapAccess<'de> for StructAccess<'_, D>
+impl<'de, M, D> de::MapAccess<'de> for StructAccess<'_, M, D>
 where
+    M: DefaultMode,
     D: ?Sized + EntriesDecoder<'de>,
 {
     type Error = SerdeError<D::Error>;
@@ -430,7 +453,7 @@ where
             return Ok(None);
         };
 
-        let output = seed.deserialize(Deserializer::new(decoder))?;
+        let output = seed.deserialize(Deserializer::<M, _>::new(decoder))?;
         Ok(Some(output))
     }
 
@@ -440,7 +463,7 @@ where
         V: de::DeserializeSeed<'de>,
     {
         let decoder = self.decoder.decode_entry_value()?;
-        let output = seed.deserialize(Deserializer::new(decoder))?;
+        let output = seed.deserialize(Deserializer::<M, _>::new(decoder))?;
         Ok(output)
     }
 
@@ -494,25 +517,30 @@ where
     }
 }
 
-struct SeqAccess<'a, D>
+struct SeqAccess<'a, M, D>
 where
     D: ?Sized,
 {
     decoder: &'a mut D,
+    _marker: PhantomData<M>,
 }
 
-impl<'a, D> SeqAccess<'a, D>
+impl<'a, M, D> SeqAccess<'a, M, D>
 where
     D: ?Sized,
 {
     #[inline]
     fn new(decoder: &'a mut D) -> Self {
-        Self { decoder }
+        Self {
+            decoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<'de, D> de::SeqAccess<'de> for SeqAccess<'_, D>
+impl<'de, M, D> de::SeqAccess<'de> for SeqAccess<'_, M, D>
 where
+    M: DefaultMode,
     D: ?Sized + SequenceDecoder<'de>,
 {
     type Error = SerdeError<D::Error>;
@@ -526,7 +554,7 @@ where
             return Ok(None);
         };
 
-        let output = seed.deserialize(Deserializer::new(decoder))?;
+        let output = seed.deserialize(Deserializer::<M, _>::new(decoder))?;
         Ok(Some(output))
     }
 
@@ -536,25 +564,30 @@ where
     }
 }
 
-struct MapAccess<'a, D>
+struct MapAccess<'a, M, D>
 where
     D: ?Sized,
 {
     decoder: &'a mut D,
+    _marker: PhantomData<M>,
 }
 
-impl<'a, D> MapAccess<'a, D>
+impl<'a, M, D> MapAccess<'a, M, D>
 where
     D: ?Sized,
 {
     #[inline]
     fn new(decoder: &'a mut D) -> Self {
-        Self { decoder }
+        Self {
+            decoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<'de, D> de::MapAccess<'de> for MapAccess<'_, D>
+impl<'de, M, D> de::MapAccess<'de> for MapAccess<'_, M, D>
 where
+    M: DefaultMode,
     D: ?Sized + EntriesDecoder<'de>,
 {
     type Error = SerdeError<D::Error>;
@@ -568,7 +601,7 @@ where
             return Ok(None);
         };
 
-        let output = seed.deserialize(Deserializer::new(decoder))?;
+        let output = seed.deserialize(Deserializer::<M, _>::new(decoder))?;
         Ok(Some(output))
     }
 
@@ -578,7 +611,7 @@ where
         V: de::DeserializeSeed<'de>,
     {
         let decoder = self.decoder.decode_entry_value()?;
-        let output = seed.deserialize(Deserializer::new(decoder))?;
+        let output = seed.deserialize(Deserializer::<M, _>::new(decoder))?;
         Ok(output)
     }
 }
@@ -627,25 +660,30 @@ where
     }
 }
 
-struct EnumAccess<'a, D>
+struct EnumAccess<'a, M, D>
 where
     D: ?Sized,
 {
     decoder: &'a mut D,
+    _marker: PhantomData<M>,
 }
 
-impl<'a, D> EnumAccess<'a, D>
+impl<'a, M, D> EnumAccess<'a, M, D>
 where
     D: ?Sized,
 {
     #[inline]
     fn new(decoder: &'a mut D) -> Self {
-        Self { decoder }
+        Self {
+            decoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<'de, D> de::VariantAccess<'de> for EnumAccess<'_, D>
+impl<'de, M, D> de::VariantAccess<'de> for EnumAccess<'_, M, D>
 where
+    M: DefaultMode,
     D: ?Sized + VariantDecoder<'de>,
 {
     type Error = SerdeError<D::Error>;
@@ -660,7 +698,7 @@ where
     where
         T: de::DeserializeSeed<'de>,
     {
-        seed.deserialize(Deserializer::new(self.decoder.decode_value()?))
+        seed.deserialize(Deserializer::<M, _>::new(self.decoder.decode_value()?))
     }
 
     #[inline]
@@ -673,7 +711,7 @@ where
             .decode_value()?
             .decode_sequence_hint(len, |d| {
                 visitor
-                    .visit_seq(SequenceAccess::new(d))
+                    .visit_seq(SequenceAccess::<M, _>::new(d))
                     .map_err(err(d.cx()))
             })?;
 
@@ -689,17 +727,19 @@ where
     where
         V: de::Visitor<'de>,
     {
-        let ok = self
-            .decoder
-            .decode_value()?
-            .decode_map_entries(|d| visitor.visit_map(StructAccess::new(d)).map_err(err(d.cx())))?;
+        let ok = self.decoder.decode_value()?.decode_map_entries(|d| {
+            visitor
+                .visit_map(StructAccess::<M, _>::new(d))
+                .map_err(err(d.cx()))
+        })?;
 
         Ok(ok)
     }
 }
 
-impl<'de, D> de::EnumAccess<'de> for EnumAccess<'_, D>
+impl<'de, M, D> de::EnumAccess<'de> for EnumAccess<'_, M, D>
 where
+    M: DefaultMode,
     D: VariantDecoder<'de>,
 {
     type Error = SerdeError<D::Error>;
@@ -711,25 +751,30 @@ where
         V: de::DeserializeSeed<'de>,
     {
         let tag = self.decoder.decode_tag()?;
-        let value = seed.deserialize(Deserializer::new(tag))?;
+        let value = seed.deserialize(Deserializer::<M, _>::new(tag))?;
         Ok((value, self))
     }
 }
 
-struct AnyVisitor<V> {
+struct AnyVisitor<M, V> {
     visitor: V,
+    _marker: PhantomData<M>,
 }
 
-impl<V> AnyVisitor<V> {
+impl<M, V> AnyVisitor<M, V> {
     #[inline]
     fn new(visitor: V) -> Self {
-        Self { visitor }
+        Self {
+            visitor,
+            _marker: PhantomData,
+        }
     }
 }
 
 #[crate::trait_defaults(crate)]
-impl<'de, C, V> Visitor<'de, C> for AnyVisitor<V>
+impl<'de, C, M, V> Visitor<'de, C> for AnyVisitor<M, V>
 where
+    M: DefaultMode,
     C: Context,
     V: de::Visitor<'de>,
 {
@@ -852,7 +897,7 @@ where
         let cx = decoder.cx();
 
         self.visitor
-            .visit_some(Deserializer::new(decoder))
+            .visit_some(Deserializer::<M, _>::new(decoder))
             .map_err(err(cx))
     }
 
@@ -864,7 +909,7 @@ where
         let cx = decoder.cx();
 
         self.visitor
-            .visit_seq(SeqAccess::new(decoder))
+            .visit_seq(SeqAccess::<M, _>::new(decoder))
             .map_err(err(cx))
     }
 
@@ -876,7 +921,7 @@ where
         let mut decoder = decoder.decode_remaining_entries()?;
         let value = self
             .visitor
-            .visit_map(MapAccess::new(&mut decoder))
+            .visit_map(MapAccess::<M, _>::new(&mut decoder))
             .map_err(err(decoder.cx()))?;
         decoder.end_entries()?;
         Ok(value)

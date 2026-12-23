@@ -51,6 +51,10 @@ use super::Decoder;
 /// documentation for how to use it.
 ///
 /// [`DecodeOwned`]: crate::de::DecodeOwned
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be decoded in the mode `{M}` with the allocator `{A}`",
+    note = "if `{M}` is a custom mode, the type has to mention it, or the field has to use `#[musli(mode = {M}, as = Binary)]` to decode it in another mode"
+)]
 pub trait Decode<'de, M, A>: Sized
 where
     A: Allocator,

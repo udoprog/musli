@@ -57,7 +57,7 @@ where
 }
 
 #[crate::trait_defaults(crate)]
-impl<'de, C, M> Decoder<'de> for KeyDecoder<'_, C, M>
+impl<'de, 'a, C, M> Decoder<'de> for KeyDecoder<'a, C, M>
 where
     C: Context,
     M: 'static,
@@ -66,6 +66,22 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = KeyDecoder<'a, C, N>
+    where
+        N: 'static;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(KeyDecoder {
+            cx: self.cx,
+            key: self.key,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

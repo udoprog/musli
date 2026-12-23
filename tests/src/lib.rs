@@ -218,6 +218,16 @@ macro_rules! feature_matrix {
 macro_rules! if_supported {
     (musli_value, decode_bytes, $($tt:tt)*) => {};
 
+    // These do not support custom modes.
+    (musli_packed, path, $($tt:tt)*) => {};
+    (musli_packed, box_path, $($tt:tt)*) => {};
+    (musli_packed, rc_path, $($tt:tt)*) => {};
+    (musli_packed, arc_path, $($tt:tt)*) => {};
+    (musli_packed, os_string, $($tt:tt)*) => {};
+    (musli_packed, box_osstr, $($tt:tt)*) => {};
+    (musli_packed, rc_osstr, $($tt:tt)*) => {};
+    (musli_packed, arc_osstr, $($tt:tt)*) => {};
+
     (musli_zerocopy, large, $($tt:tt)*) => {};
     (musli_zerocopy, allocated, $($tt:tt)*) => {};
     (musli_zerocopy, full_enum, $($tt:tt)*) => {};

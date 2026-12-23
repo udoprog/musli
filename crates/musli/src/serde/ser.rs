@@ -1,39 +1,44 @@
-use core::any::TypeId;
 use core::fmt;
+use core::marker::PhantomData;
 
 use crate::Encoder;
 use crate::en::{EntriesEncoder, EntryEncoder, MapEncoder, SequenceEncoder, VariantEncoder};
-use crate::mode::Text;
+use crate::mode::DefaultMode;
 
 use super::error::{SerdeError, err};
 
 use serde::ser::{self, Serialize};
 
-pub(super) struct Serializer<E> {
+pub(super) struct Serializer<M, E> {
     encoder: E,
+    _marker: PhantomData<M>,
 }
 
-impl<E> Serializer<E> {
+impl<M, E> Serializer<M, E> {
     #[inline]
     pub(super) fn new(encoder: E) -> Self {
-        Self { encoder }
+        Self {
+            encoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<E> ser::Serializer for Serializer<E>
+impl<M, E> ser::Serializer for Serializer<M, E>
 where
+    M: DefaultMode,
     E: Encoder,
 {
     type Ok = ();
     type Error = SerdeError<E::Error>;
 
-    type SerializeSeq = SerializeSeq<E::EncodeSequence>;
-    type SerializeTuple = SerializeSeq<E::EncodeSequence>;
-    type SerializeTupleStruct = SerializeSeq<E::EncodeSequence>;
-    type SerializeTupleVariant = SerializeSeq<E::EncodeSequenceVariant>;
-    type SerializeMap = SerializeMap<E::EncodeMapEntries>;
-    type SerializeStruct = SerializeStruct<E::EncodeMap>;
-    type SerializeStructVariant = SerializeStructVariant<E::EncodeMapVariant>;
+    type SerializeSeq = SerializeSeq<M, E::EncodeSequence>;
+    type SerializeTuple = SerializeSeq<M, E::EncodeSequence>;
+    type SerializeTupleStruct = SerializeSeq<M, E::EncodeSequence>;
+    type SerializeTupleVariant = SerializeSeq<M, E::EncodeSequenceVariant>;
+    type SerializeMap = SerializeMap<M, E::EncodeMapEntries>;
+    type SerializeStruct = SerializeStruct<M, E::EncodeMap>;
+    type SerializeStructVariant = SerializeStructVariant<M, E::EncodeMapVariant>;
 
     #[inline]
     fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
@@ -126,7 +131,7 @@ where
         T: ?Sized + ser::Serialize,
     {
         let encoder = self.encoder.encode_some()?;
-        value.serialize(Serializer::new(encoder))
+        value.serialize(Serializer::<M, _>::new(encoder))
     }
 
     #[inline]
@@ -146,7 +151,9 @@ where
         _: u32,
         variant_name: &'static str,
     ) -> Result<Self::Ok, Self::Error> {
-        encode_variant(self.encoder, variant_name, |encoder| encoder.encode_empty())
+        encode_variant::<M, _, _, _, _>(self.encoder, variant_name, |encoder| {
+            encoder.encode_empty()
+        })
     }
 
     #[inline]
@@ -158,7 +165,7 @@ where
     where
         T: ?Sized + ser::Serialize,
     {
-        value.serialize(Serializer::new(self.encoder))
+        value.serialize(Serializer::<M, _>::new(self.encoder))
     }
 
     #[inline]
@@ -172,22 +179,24 @@ where
     where
         T: ?Sized + ser::Serialize,
     {
-        encode_variant(self.encoder, variant_name, move |encoder| {
+        encode_variant::<M, _, _, _, _>(self.encoder, variant_name, move |encoder| {
             let err = err(encoder.cx());
-            value.serialize(Serializer::new(encoder)).map_err(err)
+            value
+                .serialize(Serializer::<M, _>::new(encoder))
+                .map_err(err)
         })
     }
 
     #[inline]
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
         let encoder = self.encoder.encode_sequence(len)?;
-        Ok(SerializeSeq::new(encoder))
+        Ok(SerializeSeq::<M, _>::new(encoder))
     }
 
     #[inline]
     fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
         let encoder = self.encoder.encode_sequence(len)?;
-        Ok(SerializeSeq::new(encoder))
+        Ok(SerializeSeq::<M, _>::new(encoder))
     }
 
     #[inline]
@@ -197,7 +206,7 @@ where
         len: usize,
     ) -> Result<Self::SerializeTupleStruct, Self::Error> {
         let encoder = self.encoder.encode_sequence(len)?;
-        Ok(SerializeSeq::new(encoder))
+        Ok(SerializeSeq::<M, _>::new(encoder))
     }
 
     #[inline]
@@ -209,13 +218,13 @@ where
         len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
         let encoder = self.encoder.encode_sequence_variant(variant_name, len)?;
-        Ok(SerializeSeq::new(encoder))
+        Ok(SerializeSeq::<M, _>::new(encoder))
     }
 
     #[inline]
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
         let encoder = self.encoder.encode_map_entries(len)?;
-        Ok(SerializeMap::new(encoder))
+        Ok(SerializeMap::<M, _>::new(encoder))
     }
 
     #[inline]
@@ -225,7 +234,7 @@ where
         len: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
         let encoder = self.encoder.encode_map(len)?;
-        Ok(SerializeStruct::new(encoder))
+        Ok(SerializeStruct::<M, _>::new(encoder))
     }
 
     #[inline]
@@ -237,7 +246,7 @@ where
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
         let encoder = self.encoder.encode_map_variant(variant_name, len)?;
-        Ok(SerializeStructVariant::new(encoder))
+        Ok(SerializeStructVariant::<M, _>::new(encoder))
     }
 
     #[inline]
@@ -250,37 +259,47 @@ where
 
     #[inline]
     fn is_human_readable(&self) -> bool {
-        TypeId::of::<E::Mode>() == TypeId::of::<Text>()
+        M::IS_TEXT
     }
 }
 
 #[inline]
-fn encode_variant<E, T, F, O>(encoder: E, variant_tag: &T, f: F) -> Result<O, SerdeError<E::Error>>
+fn encode_variant<M, E, T, F, O>(
+    encoder: E,
+    variant_tag: &T,
+    f: F,
+) -> Result<O, SerdeError<E::Error>>
 where
+    M: DefaultMode,
     E: Encoder,
     T: ?Sized + Serialize,
     F: FnOnce(<E::EncodeVariant as VariantEncoder>::EncodeData<'_>) -> Result<O, E::Error>,
 {
     let mut variant = encoder.encode_variant()?;
-    variant_tag.serialize(Serializer::new(variant.encode_tag()?))?;
+    variant_tag.serialize(Serializer::<M, _>::new(variant.encode_tag()?))?;
     let output = f(variant.encode_data()?)?;
     variant.finish_variant()?;
     Ok(output)
 }
 
-pub(super) struct SerializeSeq<E> {
+pub(super) struct SerializeSeq<M, E> {
     encoder: E,
+    _marker: PhantomData<M>,
 }
 
-impl<E> SerializeSeq<E> {
+impl<M, E> SerializeSeq<M, E> {
     #[inline]
     fn new(encoder: E) -> Self {
-        Self { encoder }
+        Self {
+            encoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<E> ser::SerializeSeq for SerializeSeq<E>
+impl<M, E> ser::SerializeSeq for SerializeSeq<M, E>
 where
+    M: DefaultMode,
     E: SequenceEncoder,
 {
     type Ok = ();
@@ -292,7 +311,7 @@ where
         T: ?Sized + ser::Serialize,
     {
         let encoder = self.encoder.encode_next()?;
-        value.serialize(Serializer::new(encoder))?;
+        value.serialize(Serializer::<M, _>::new(encoder))?;
         Ok(())
     }
 
@@ -302,8 +321,9 @@ where
     }
 }
 
-impl<E> ser::SerializeTupleStruct for SerializeSeq<E>
+impl<M, E> ser::SerializeTupleStruct for SerializeSeq<M, E>
 where
+    M: DefaultMode,
     E: SequenceEncoder,
 {
     type Ok = ();
@@ -323,8 +343,9 @@ where
     }
 }
 
-impl<E> ser::SerializeTuple for SerializeSeq<E>
+impl<M, E> ser::SerializeTuple for SerializeSeq<M, E>
 where
+    M: DefaultMode,
     E: SequenceEncoder,
 {
     type Ok = ();
@@ -344,8 +365,9 @@ where
     }
 }
 
-impl<E> ser::SerializeTupleVariant for SerializeSeq<E>
+impl<M, E> ser::SerializeTupleVariant for SerializeSeq<M, E>
 where
+    M: DefaultMode,
     E: SequenceEncoder,
 {
     type Ok = ();
@@ -365,19 +387,24 @@ where
     }
 }
 
-pub(super) struct SerializeMap<E> {
+pub(super) struct SerializeMap<M, E> {
     encoder: E,
+    _marker: PhantomData<M>,
 }
 
-impl<E> SerializeMap<E> {
+impl<M, E> SerializeMap<M, E> {
     #[inline]
     fn new(encoder: E) -> Self {
-        Self { encoder }
+        Self {
+            encoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<E> ser::SerializeMap for SerializeMap<E>
+impl<M, E> ser::SerializeMap for SerializeMap<M, E>
 where
+    M: DefaultMode,
     E: EntriesEncoder,
 {
     type Ok = ();
@@ -389,7 +416,7 @@ where
         T: ?Sized + ser::Serialize,
     {
         let encoder = self.encoder.encode_entry_key()?;
-        key.serialize(Serializer::new(encoder))?;
+        key.serialize(Serializer::<M, _>::new(encoder))?;
         Ok(())
     }
 
@@ -399,7 +426,7 @@ where
         T: ?Sized + ser::Serialize,
     {
         let encoder = self.encoder.encode_entry_value()?;
-        value.serialize(Serializer::new(encoder))?;
+        value.serialize(Serializer::<M, _>::new(encoder))?;
         Ok(())
     }
 
@@ -409,19 +436,24 @@ where
     }
 }
 
-pub(super) struct SerializeStruct<E> {
+pub(super) struct SerializeStruct<M, E> {
     encoder: E,
+    _marker: PhantomData<M>,
 }
 
-impl<E> SerializeStruct<E> {
+impl<M, E> SerializeStruct<M, E> {
     #[inline]
     fn new(encoder: E) -> Self {
-        Self { encoder }
+        Self {
+            encoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<E> ser::SerializeStruct for SerializeStruct<E>
+impl<M, E> ser::SerializeStruct for SerializeStruct<M, E>
 where
+    M: DefaultMode,
     E: MapEncoder,
 {
     type Ok = ();
@@ -434,7 +466,7 @@ where
     {
         let mut field = self.encoder.encode_entry()?;
         field.encode_key()?.encode(key)?;
-        value.serialize(Serializer::new(field.encode_value()?))?;
+        value.serialize(Serializer::<M, _>::new(field.encode_value()?))?;
         field.finish_entry()?;
         Ok(())
     }
@@ -445,19 +477,24 @@ where
     }
 }
 
-pub(super) struct SerializeStructVariant<E> {
+pub(super) struct SerializeStructVariant<M, E> {
     encoder: E,
+    _marker: PhantomData<M>,
 }
 
-impl<E> SerializeStructVariant<E> {
+impl<M, E> SerializeStructVariant<M, E> {
     #[inline]
     fn new(encoder: E) -> Self {
-        Self { encoder }
+        Self {
+            encoder,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<E> ser::SerializeStructVariant for SerializeStructVariant<E>
+impl<M, E> ser::SerializeStructVariant for SerializeStructVariant<M, E>
 where
+    M: DefaultMode,
     E: MapEncoder,
 {
     type Ok = ();
@@ -472,7 +509,7 @@ where
             let err = err(field.cx());
             field.encode_key()?.encode(key)?;
             value
-                .serialize(Serializer::new(field.encode_value()?))
+                .serialize(Serializer::<M, _>::new(field.encode_value()?))
                 .map_err(err)?;
             Ok(())
         })?;

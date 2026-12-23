@@ -180,6 +180,10 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = ValueDecoder<'de, OPT, C, A, N>
+    where
+        N: 'static;
     type TryClone = Self;
     type DecodeBuffer = AsValueDecoder<'de, OPT, C, A, M>;
     type DecodeSome = Self;
@@ -188,6 +192,19 @@ where
     type DecodeMap = IterValuePairsDecoder<'de, OPT, C, A, M>;
     type DecodeMapEntries = IterValuePairsDecoder<'de, OPT, C, A, M>;
     type DecodeVariant = IterValueVariantDecoder<'de, OPT, C, A, M>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(ValueDecoder {
+            cx: self.cx,
+            value: self.value,
+            map_key: self.map_key,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

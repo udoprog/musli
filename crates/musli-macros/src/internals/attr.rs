@@ -15,6 +15,7 @@ use crate::expander::{Name, NameMethod};
 
 use super::ATTR;
 use super::build;
+use super::mode::ModePath;
 use super::{Ctxt, ImportedMethod, Mode, NameAll};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +40,16 @@ impl ModeKind {
 pub(crate) struct ModeIdent {
     pub(crate) path: syn::Path,
     pub(crate) kind: ModeKind,
+}
+
+impl ModeIdent {
+    /// Get the path of the mode, given the path to the crate as `prefix`.
+    pub(crate) fn mode_path<'a>(&'a self, prefix: &'a syn::Path) -> ModePath<'a> {
+        match &self.kind {
+            ModeKind::Custom(..) => ModePath::Ident(&self.path),
+            _ => ModePath::Musli(prefix, &self.path),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -854,6 +865,9 @@ impl fmt::Display for FieldEncoding {
 
 layer! {
     Field, FieldNew, FieldLayer {
+        /// Mode to encode and decode the field in.
+        #[example = "as = <path>"]
+        as_mode: ModeIdent,
         /// Module to use when decoding.
         encode_path: syn::Path,
         /// Path to use when decoding.
@@ -915,9 +929,30 @@ impl Field {
         }
     }
 
+    /// Get the mode which is used for the field, with the path of the mode
+    /// specified by `#[musli(as = <path>)]` if there is one.
+    fn mode_expanded<'a>(&'a self, mode: &Mode<'a>) -> Mode<'a> {
+        match self.as_mode_expanded(mode) {
+            Some(path) => mode.with_path(path),
+            None => *mode,
+        }
+    }
+
+    /// Expand the mode specified by `#[musli(as = <path>)]`, unless it is the
+    /// mode which is already in use.
+    pub(crate) fn as_mode_expanded<'a>(&'a self, mode: &Mode<'a>) -> Option<ModePath<'a>> {
+        let (_, ident) = self.as_mode(mode)?;
+
+        if mode.kind == Some(&ident.kind) {
+            return None;
+        }
+
+        Some(ident.mode_path(mode.prefix))
+    }
+
     /// Expand encode of the given field.
     pub(crate) fn encode_path_expanded<'a>(
-        &self,
+        &'a self,
         mode: &Mode<'a>,
         span: Span,
     ) -> (Span, DefaultOrCustom<'a>) {
@@ -925,14 +960,14 @@ impl Field {
             (span, DefaultOrCustom::Custom(encode_path.clone()))
         } else {
             let field_encoding = self.encoding(mode).map(|&(_, e)| e).unwrap_or_default();
-            let encode_path = mode.encode_t_encode(field_encoding);
+            let encode_path = self.mode_expanded(mode).encode_t_encode(field_encoding);
             (span, DefaultOrCustom::Default(encode_path))
         }
     }
 
     /// Expand encode of the given field.
     pub(crate) fn size_hint_path_expanded<'a>(
-        &self,
+        &'a self,
         mode: &Mode<'a>,
         span: Span,
     ) -> Option<(Span, DefaultOrCustom<'a>)> {
@@ -941,13 +976,15 @@ impl Field {
         }
 
         let field_encoding = self.encoding(mode).map(|&(_, e)| e).unwrap_or_default();
-        let encode_path = mode.encode_t_size_hint(field_encoding)?;
+        let encode_path = self
+            .mode_expanded(mode)
+            .encode_t_size_hint(field_encoding)?;
         Some((span, DefaultOrCustom::Default(encode_path)))
     }
 
     /// Expand decode of the given field.
     pub(crate) fn decode_path_expanded<'a>(
-        &self,
+        &'a self,
         mode: &Mode<'a>,
         span: Span,
         allocator: &syn::Type,
@@ -956,7 +993,9 @@ impl Field {
             (span, DefaultOrCustom::Custom(decode_path.clone()))
         } else {
             let field_encoding = self.encoding(mode).map(|&(_, e)| e).unwrap_or_default();
-            let decode_path = mode.decode_t_decode(field_encoding, allocator);
+            let decode_path = self
+                .mode_expanded(mode)
+                .decode_t_decode(field_encoding, allocator);
             (span, DefaultOrCustom::Default(decode_path))
         }
     }
@@ -989,6 +1028,12 @@ pub(crate) fn field_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> Field {
 
             if meta.path.is_ident("decode_only") {
                 only = Some(Only::Decode);
+                return Ok(());
+            }
+
+            if meta.path.is_ident("as") {
+                meta.input.parse::<Token![=]>()?;
+                new.as_mode.push((meta.path.span(), parse_mode(&meta)?));
                 return Ok(());
             }
 

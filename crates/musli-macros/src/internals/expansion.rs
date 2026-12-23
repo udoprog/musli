@@ -1,4 +1,4 @@
-use super::attr::{ModeIdent, ModeKind};
+use super::attr::ModeIdent;
 use super::mode::ModePath;
 use super::{Mode, Only, Tokens};
 
@@ -10,6 +10,7 @@ pub(crate) struct Expansion<'a> {
 impl<'a> Expansion<'a> {
     pub(crate) fn as_mode(&self, tokens: &Tokens<'a>, only: Only) -> Mode<'a> {
         Mode {
+            prefix: tokens.prefix,
             kind: Some(&self.mode_ident.kind),
             mode_path: self.mode_path(tokens),
             encode_packed_t: tokens.encode_packed_t,
@@ -25,9 +26,6 @@ impl<'a> Expansion<'a> {
     }
 
     pub(crate) fn mode_path(&self, tokens: &Tokens<'a>) -> ModePath<'a> {
-        match &self.mode_ident.kind {
-            ModeKind::Custom(..) => ModePath::Ident(&self.mode_ident.path),
-            _ => ModePath::Musli(tokens.prefix, &self.mode_ident.path),
-        }
+        self.mode_ident.mode_path(tokens.prefix)
     }
 }
