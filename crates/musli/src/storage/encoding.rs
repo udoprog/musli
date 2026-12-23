@@ -10,6 +10,7 @@ use super::de::StorageDecoder;
 use super::en::StorageEncoder;
 #[cfg(feature = "alloc")]
 use super::error::Error;
+use super::pack_writer::{PackState, PackWriter};
 
 /// The default options for the storage encoding.
 ///
@@ -120,10 +121,23 @@ where
         }
     }
 
+    #[inline]
+    fn encode_into<C, W, T>(self, cx: C, mut writer: W, value: &T) -> Result<(), C::Error>
+    where
+        C: Context,
+        W: crate::Writer,
+        T: ?Sized + Encode<M>,
+    {
+        let state = PackState::new();
+        let pack = PackWriter::new(writer.borrow_mut(), &state);
+        T::encode(value, StorageEncoder::<OPT, false, _, _, M>::new(cx, pack))?;
+        state.finish(cx, &writer)
+    }
+
     crate::macros::encoding_impls!(
+        custom,
         M,
         storage,
-        StorageEncoder::<OPT, false, _, _, M>::new,
         StorageDecoder::<OPT, false, _, _, M>::new,
         IntoReader::into_reader,
         crate::Reader,

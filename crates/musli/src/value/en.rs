@@ -7,6 +7,7 @@ use crate::en::{Encode, Encoder};
 use crate::en::{EntriesEncoder, EntryEncoder, MapEncoder, SequenceEncoder, VariantEncoder};
 use crate::hint::{MapHint, SequenceHint};
 use crate::storage::en::StorageEncoder;
+use crate::storage::pack_writer::{PackState, PackWriter};
 use crate::writer::BufWriter;
 use crate::{Allocator, Context, Options};
 
@@ -488,6 +489,7 @@ where
     /// Where the pack starts.
     mark: C::Mark,
     writer: BufWriter<C::Allocator>,
+    state: PackState,
     _marker: PhantomData<M>,
 }
 
@@ -505,6 +507,7 @@ where
             output,
             mark: cx.mark(),
             writer: BufWriter::new(cx.alloc()),
+            state: PackState::new(),
             _marker: PhantomData,
         }
     }
@@ -520,7 +523,7 @@ where
     type Error = C::Error;
     type Mode = M;
     type EncodeNext<'this>
-        = StorageEncoder<OPT, true, &'this mut BufWriter<C::Allocator>, C, M>
+        = StorageEncoder<'this, OPT, true, &'this mut BufWriter<C::Allocator>, C, M>
     where
         Self: 'this;
 
@@ -531,11 +534,13 @@ where
 
     #[inline]
     fn encode_next(&mut self) -> Result<Self::EncodeNext<'_>, Self::Error> {
-        Ok(StorageEncoder::new(self.cx, &mut self.writer))
+        let writer = PackWriter::new(&mut self.writer, &self.state);
+        Ok(StorageEncoder::new(self.cx, writer))
     }
 
     #[inline]
     fn finish_sequence(self) -> Result<(), Self::Error> {
+        self.state.finish(self.cx, &self.writer)?;
         let buf = self.writer.into_inner();
         // Values are not written to a buffer, so they have no position.
         self.cx.restore(&self.mark);

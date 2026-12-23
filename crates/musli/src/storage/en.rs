@@ -11,24 +11,25 @@ use crate::hint::{MapHint, SequenceHint};
 use crate::{Context, Options, Writer};
 
 use super::macros::is_bitwise_encode;
+use super::pack_writer::PackWriter;
 
 /// A very simple encoder suitable for storage encoding.
-pub struct StorageEncoder<const OPT: Options, const PACK: bool, W, C, M>
+pub struct StorageEncoder<'a, const OPT: Options, const PACK: bool, W, C, M>
 where
     M: 'static,
 {
     cx: C,
-    writer: W,
+    writer: PackWriter<'a, W>,
     _marker: PhantomData<M>,
 }
 
-impl<const OPT: Options, const PACK: bool, W, C, M> StorageEncoder<OPT, PACK, W, C, M>
+impl<'a, const OPT: Options, const PACK: bool, W, C, M> StorageEncoder<'a, OPT, PACK, W, C, M>
 where
     M: 'static,
 {
     /// Construct a new storage encoder.
     #[inline]
-    pub(crate) fn new(cx: C, writer: W) -> Self {
+    pub(crate) fn new(cx: C, writer: PackWriter<'a, W>) -> Self {
         Self {
             cx,
             writer,
@@ -38,7 +39,8 @@ where
 }
 
 #[crate::trait_defaults(crate)]
-impl<const OPT: Options, const PACK: bool, W, C, M> Encoder for StorageEncoder<OPT, PACK, W, C, M>
+impl<'a, const OPT: Options, const PACK: bool, W, C, M> Encoder
+    for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
     W: Writer,
     C: Context,
@@ -47,7 +49,7 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
-    type EncodePack = StorageEncoder<OPT, true, W, C, M>;
+    type EncodePack = StorageEncoder<'a, OPT, true, W, C, M>;
     type EncodeSome = Self;
     type EncodeSequence = Self;
     type EncodeMap = Self;
@@ -216,7 +218,9 @@ where
 
     #[inline]
     fn encode_some(mut self) -> Result<Self::EncodeSome, Self::Error> {
-        if !PACK {
+        if PACK {
+            self.writer.pack_some(self.cx)?;
+        } else {
             self.writer.write_byte(self.cx, 1)?;
         }
 
@@ -225,11 +229,11 @@ where
 
     #[inline]
     fn encode_none(mut self) -> Result<(), Self::Error> {
-        if !PACK {
-            self.writer.write_byte(self.cx, 0)?;
+        if PACK {
+            self.writer.pack_none(self.cx)
+        } else {
+            self.writer.write_byte(self.cx, 0)
         }
-
-        Ok(())
     }
 
     #[inline]
@@ -329,8 +333,8 @@ where
     }
 }
 
-impl<const OPT: Options, const PACK: bool, W, C, M> SequenceEncoder
-    for StorageEncoder<OPT, PACK, W, C, M>
+impl<'a, const OPT: Options, const PACK: bool, W, C, M> SequenceEncoder
+    for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
     W: Writer,
     C: Context,
@@ -340,7 +344,7 @@ where
     type Error = C::Error;
     type Mode = M;
     type EncodeNext<'this>
-        = StorageEncoder<OPT, PACK, W::Mut<'this>, C, M>
+        = StorageEncoder<'a, OPT, PACK, W::Mut<'this>, C, M>
     where
         Self: 'this;
 
@@ -389,12 +393,16 @@ where
 
     #[inline]
     fn finish_sequence(self) -> Result<(), Self::Error> {
+        if PACK {
+            self.writer.finish_pack(self.cx)?;
+        }
+
         Ok(())
     }
 }
 
-impl<const OPT: Options, const PACK: bool, W, C, M> MapEncoder
-    for StorageEncoder<OPT, PACK, W, C, M>
+impl<'a, const OPT: Options, const PACK: bool, W, C, M> MapEncoder
+    for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
     W: Writer,
     C: Context,
@@ -404,7 +412,7 @@ where
     type Error = C::Error;
     type Mode = M;
     type EncodeEntry<'this>
-        = StorageEncoder<OPT, PACK, W::Mut<'this>, C, M>
+        = StorageEncoder<'a, OPT, PACK, W::Mut<'this>, C, M>
     where
         Self: 'this;
 
@@ -424,8 +432,8 @@ where
     }
 }
 
-impl<const OPT: Options, const PACK: bool, W, C, M> EntryEncoder
-    for StorageEncoder<OPT, PACK, W, C, M>
+impl<'a, const OPT: Options, const PACK: bool, W, C, M> EntryEncoder
+    for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
     W: Writer,
     C: Context,
@@ -435,11 +443,11 @@ where
     type Error = C::Error;
     type Mode = M;
     type EncodeKey<'this>
-        = StorageEncoder<OPT, PACK, W::Mut<'this>, C, M>
+        = StorageEncoder<'a, OPT, PACK, W::Mut<'this>, C, M>
     where
         Self: 'this;
     type EncodeValue<'this>
-        = StorageEncoder<OPT, PACK, W::Mut<'this>, C, M>
+        = StorageEncoder<'a, OPT, PACK, W::Mut<'this>, C, M>
     where
         Self: 'this;
 
@@ -464,8 +472,8 @@ where
     }
 }
 
-impl<const OPT: Options, const PACK: bool, W, C, M> EntriesEncoder
-    for StorageEncoder<OPT, PACK, W, C, M>
+impl<'a, const OPT: Options, const PACK: bool, W, C, M> EntriesEncoder
+    for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
     W: Writer,
     C: Context,
@@ -475,11 +483,11 @@ where
     type Error = C::Error;
     type Mode = M;
     type EncodeEntryKey<'this>
-        = StorageEncoder<OPT, PACK, W::Mut<'this>, C, M>
+        = StorageEncoder<'a, OPT, PACK, W::Mut<'this>, C, M>
     where
         Self: 'this;
     type EncodeEntryValue<'this>
-        = StorageEncoder<OPT, PACK, W::Mut<'this>, C, M>
+        = StorageEncoder<'a, OPT, PACK, W::Mut<'this>, C, M>
     where
         Self: 'this;
 
@@ -504,8 +512,8 @@ where
     }
 }
 
-impl<const OPT: Options, const PACK: bool, W, C, M> VariantEncoder
-    for StorageEncoder<OPT, PACK, W, C, M>
+impl<'a, const OPT: Options, const PACK: bool, W, C, M> VariantEncoder
+    for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
     W: Writer,
     C: Context,
@@ -515,11 +523,11 @@ where
     type Error = C::Error;
     type Mode = M;
     type EncodeTag<'this>
-        = StorageEncoder<OPT, PACK, W::Mut<'this>, C, M>
+        = StorageEncoder<'a, OPT, PACK, W::Mut<'this>, C, M>
     where
         Self: 'this;
     type EncodeData<'this>
-        = StorageEncoder<OPT, PACK, W::Mut<'this>, C, M>
+        = StorageEncoder<'a, OPT, PACK, W::Mut<'this>, C, M>
     where
         Self: 'this;
 

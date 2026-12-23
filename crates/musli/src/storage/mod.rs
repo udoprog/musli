@@ -99,6 +99,7 @@ pub(crate) mod en;
 mod encoding;
 mod error;
 mod macros;
+pub(crate) mod pack_writer;
 
 #[cfg(feature = "test")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "test")))]

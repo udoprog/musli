@@ -10,6 +10,7 @@ use crate::{Context, Decode, Encode, IntoReader, IntoWriter, Options};
 use super::error::Error;
 use crate::storage::de::StorageDecoder;
 use crate::storage::en::StorageEncoder;
+use crate::storage::pack_writer::{PackState, PackWriter};
 
 /// The default options for the packed encoding.
 pub const OPTIONS: Options = options::new().fixed().native_byte_order().build();
@@ -112,10 +113,23 @@ where
         }
     }
 
+    #[inline]
+    fn encode_into<C, W, T>(self, cx: C, mut writer: W, value: &T) -> Result<(), C::Error>
+    where
+        C: Context,
+        W: crate::Writer,
+        T: ?Sized + Encode<M>,
+    {
+        let state = PackState::new();
+        let pack = PackWriter::new(writer.borrow_mut(), &state);
+        T::encode(value, StorageEncoder::<OPT, true, _, _, M>::new(cx, pack))?;
+        state.finish(cx, &writer)
+    }
+
     crate::macros::encoding_impls!(
+        custom,
         M,
         packed,
-        StorageEncoder::<OPT, true, _, _, M>::new,
         StorageDecoder::<OPT, true, _, _, M>::new,
         IntoReader::into_reader,
         crate::Reader,

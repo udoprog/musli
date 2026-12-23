@@ -127,6 +127,14 @@ pub trait Writer {
     /// ```
     fn borrow_mut(&mut self) -> Self::Mut<'_>;
 
+    /// A number which is different each time something has been written, if the
+    /// writer has one at hand.
+    #[doc(hidden)]
+    #[inline]
+    fn position(&self) -> Option<usize> {
+        None
+    }
+
     /// Write a buffer to the current writer.
     ///
     /// This method is used internally to write a musli Vec buffer to the writer.
@@ -306,6 +314,11 @@ where
     }
 
     #[inline]
+    fn position(&self) -> Option<usize> {
+        (**self).position()
+    }
+
+    #[inline]
     fn extend<C>(&mut self, cx: C, buffer: Vec<u8, C::Allocator>) -> Result<(), C::Error>
     where
         C: Context,
@@ -405,6 +418,11 @@ impl Writer for rust_alloc::vec::Vec<u8> {
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
+    }
+
+    #[inline]
+    fn position(&self) -> Option<usize> {
+        Some(self.len())
     }
 
     #[inline]
@@ -517,6 +535,11 @@ where
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
+    }
+
+    #[inline]
+    fn position(&self) -> Option<usize> {
+        Some(self.buf.len())
     }
 
     #[inline]

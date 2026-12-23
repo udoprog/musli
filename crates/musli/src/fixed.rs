@@ -372,6 +372,11 @@ impl<const N: usize> Writer for FixedBytes<N> {
     }
 
     #[inline]
+    fn position(&self) -> Option<usize> {
+        Some(self.init)
+    }
+
+    #[inline]
     fn extend<C>(&mut self, cx: C, buffer: Vec<u8, C::Allocator>) -> Result<(), C::Error>
     where
         C: Context,
