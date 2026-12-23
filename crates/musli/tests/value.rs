@@ -1,11 +1,15 @@
+use core::fmt::Debug;
+
 use anyhow::Result;
 use musli::alloc::Allocator;
 use musli::alloc::Global;
-use musli::de::{AsDecoder, Decoder};
+use musli::de::{
+    AsDecoder, Decoder, EntriesDecoder, EntryDecoder, MapDecoder, SequenceDecoder, VariantDecoder,
+};
 use musli::json;
 use musli::mode::Text;
 use musli::value::{self, Value};
-use musli::{Decode, Encode};
+use musli::{Context, Decode, Encode};
 
 #[derive(Decode, Encode)]
 struct Struct {
@@ -199,14 +203,15 @@ fn json_enum_malformed() -> Result<()> {
     Ok(())
 }
 
-/// Decodes an [`Enum`] by buffering it first, which for JSON goes through a
+/// Decodes a `T` by buffering it first, which for JSON goes through a
 /// value.
 #[derive(Debug, PartialEq)]
-struct Buffered(Enum);
+struct Buffered<T>(T);
 
-impl<'de, A> Decode<'de, Text, A> for Buffered
+impl<'de, T, A> Decode<'de, Text, A> for Buffered<T>
 where
     A: Allocator,
+    T: for<'a> Decode<'a, Text, A>,
 {
     const IS_BITWISE_DECODE: bool = false;
 
@@ -229,7 +234,346 @@ fn json_enum_buffered() -> Result<()> {
     };
 
     let json = json::to_string(&expected)?;
-    let Buffered(actual) = json::from_str(&json)?;
+    let Buffered(actual) = json::from_str::<Buffered<Enum>>(&json)?;
     assert_eq!(actual, expected);
     Ok(())
+}
+
+/// Empty values are values like any other.
+#[test]
+fn empty_values() -> Result<()> {
+    macro_rules! roundtrip {
+        ($ty:ty, $value:expr) => {{
+            let expected: $ty = $value;
+            assert_eq!(value::decode::<$ty>(&value::encode(&expected)?)?, expected);
+            assert_eq!(
+                value::decode_text::<$ty>(&value::encode_text(&expected)?)?,
+                expected
+            );
+        }};
+    }
+
+    roundtrip!((), ());
+    roundtrip!(Vec<()>, vec![(), (), ()]);
+    roundtrip!(Option<()>, Some(()));
+    roundtrip!(Option<()>, None);
+    roundtrip!(Option<Option<()>>, Some(None));
+    roundtrip!(Vec<Option<()>>, vec![Some(()), None, Some(())]);
+    roundtrip!(((), u32, ()), ((), 42, ()));
+    roundtrip!(Vec<((), u32)>, vec![((), 1), ((), 2)]);
+    Ok(())
+}
+
+/// Assert that a JSON document decodes to the same thing directly, through a
+/// [`Value`], and through a buffer.
+#[track_caller]
+fn assert_json<T>(json: &str, expected: T)
+where
+    T: Debug + PartialEq + for<'de> Decode<'de, Text, Global>,
+{
+    assert_eq!(json::from_str::<T>(json).unwrap(), expected, "{json}");
+
+    let value: Value<Global> = json::from_str(json).unwrap();
+    assert_eq!(value::decode_text::<T>(&value).unwrap(), expected, "{json}");
+
+    let Buffered(actual) = json::from_str::<Buffered<T>>(json).unwrap();
+    assert_eq!(actual, expected, "{json}");
+}
+
+/// Assert that a JSON document is rejected directly, through a [`Value`], and
+/// through a buffer.
+#[track_caller]
+fn assert_json_err<T>(json: &str)
+where
+    T: Debug + for<'de> Decode<'de, Text, Global>,
+{
+    assert!(json::from_str::<T>(json).is_err(), "{json}");
+
+    let value: Value<Global> = json::from_str(json).unwrap();
+    assert!(value::decode_text::<T>(&value).is_err(), "{json}");
+    assert!(json::from_str::<Buffered<T>>(json).is_err(), "{json}");
+}
+
+#[test]
+fn json_chars() {
+    use std::collections::BTreeMap;
+
+    assert_json(r#""a""#, 'a');
+    assert_json(r#""\u00e9""#, 'é');
+    assert_json(r#"["a","😀"]"#, vec!['a', '😀']);
+    assert_json(r#"{"a":1}"#, BTreeMap::from([('a', 1u32)]));
+
+    assert_json_err::<char>(r#""""#);
+    assert_json_err::<char>(r#""ab""#);
+    assert_json_err::<char>("1");
+
+    // Only textual formats use strings for characters.
+    let value: Value<Global> = json::from_str(r#""a""#).unwrap();
+    assert!(value::decode::<char>(&value).is_err());
+}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+struct Bytes {
+    #[musli(bytes)]
+    bytes: Vec<u8>,
+    #[musli(bytes)]
+    array: [u8; 4],
+}
+
+#[test]
+fn json_bytes() {
+    let expected = Bytes {
+        bytes: vec![0, 127, 255],
+        array: [1, 2, 3, 4],
+    };
+
+    assert_json(&json::to_string(&expected).unwrap(), expected);
+
+    assert_json(
+        r#"{"bytes":[],"array":[1,2,3,4]}"#,
+        Bytes {
+            bytes: vec![],
+            array: [1, 2, 3, 4],
+        },
+    );
+
+    assert_json_err::<Bytes>(r#"{"bytes":[256],"array":[1,2,3,4]}"#);
+    assert_json_err::<Bytes>(r#"{"bytes":["a"],"array":[1,2,3,4]}"#);
+    assert_json_err::<Bytes>(r#"{"bytes":[],"array":[1,2,3]}"#);
+    assert_json_err::<Bytes>(r#"{"bytes":[],"array":[1,2,3,4,5]}"#);
+    assert_json_err::<Bytes>(r#"{"bytes":"a","array":[1,2,3,4]}"#);
+
+    // Only textual formats use sequences for bytes.
+    let value: Value<Global> = json::from_str(r#"{"bytes":[1],"array":[1,2,3,4]}"#).unwrap();
+    assert!(value::decode::<Bytes>(&value).is_err());
+}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(packed)]
+struct Inner {
+    a: u8,
+    b: String,
+}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(packed)]
+struct Packed {
+    number: i32,
+    float: f64,
+    c: char,
+    string: String,
+    list: Vec<u32>,
+    map: std::collections::BTreeMap<u32, bool>,
+    variant: Enum,
+    inner: Inner,
+    #[musli(bytes)]
+    bytes: Vec<u8>,
+    unit: (),
+    option: Option<u32>,
+    #[musli(default)]
+    last: u32,
+}
+
+/// Exercises the decoders which are used inside of a pack without going through
+/// [`Decoder::decode`] first.
+#[derive(Debug, PartialEq)]
+struct Direct {
+    string: String,
+    list: Vec<u32>,
+    map: Vec<(u32, u32)>,
+    variant: (String, u32),
+    pack: (u8, u8),
+    cloned: (u32, u32),
+    some: Option<u32>,
+    rest: usize,
+}
+
+impl<'de, M, A> Decode<'de, M, A> for Direct
+where
+    M: 'static,
+    A: Allocator,
+    u8: Decode<'de, M, A>,
+    u32: Decode<'de, M, A>,
+    String: Decode<'de, M, A>,
+{
+    const IS_BITWISE_DECODE: bool = false;
+
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de, Mode = M, Allocator = A>,
+    {
+        decoder.decode_pack(|pack| {
+            let string = pack.decode_next()?.decode_unsized(|s: &str| Ok(s.into()))?;
+
+            let list = pack.decode_next()?.decode_sequence(|seq| {
+                let mut out = Vec::new();
+
+                while let Some(item) = seq.try_decode_next()? {
+                    out.push(item.decode_u32()?);
+                }
+
+                Ok(out)
+            })?;
+
+            let map = pack.decode_next()?.decode_map(|map| {
+                let mut out = Vec::new();
+
+                if let Some(mut entry) = map.decode_entry()? {
+                    let key = entry.decode_key()?.decode_u32()?;
+                    out.push((key, entry.decode_value()?.decode_u32()?));
+                }
+
+                let mut entries = map.decode_remaining_entries()?;
+
+                loop {
+                    let key = match entries.decode_entry_key()? {
+                        Some(key) => key.decode_u32()?,
+                        None => break,
+                    };
+
+                    out.push((key, entries.decode_entry_value()?.decode_u32()?));
+                }
+
+                entries.end_entries()?;
+                Ok(out)
+            })?;
+
+            let variant = pack.decode_next()?.decode_variant(|variant| {
+                let tag = variant.decode_tag()?.decode()?;
+                Ok((tag, variant.decode_value()?.decode_u32()?))
+            })?;
+
+            let pack_ = pack.decode_next()?.decode_pack(|pack| {
+                let a = pack.decode_next()?.decode_u8()?;
+                let b = pack.decode_next()?.decode_u8()?;
+                Ok((a, b))
+            })?;
+
+            let next = pack.decode_next()?;
+            let clone = next.try_clone().map(|d| d.decode_u32()).transpose()?;
+            let cloned = (clone.unwrap_or_default(), next.decode_u32()?);
+
+            let some = match pack.decode_next()?.decode_option()? {
+                Some(some) => Some(some.decode_u32()?),
+                None => None,
+            };
+
+            let mut rest = 0;
+
+            while let Some(item) = pack.try_decode_next()? {
+                item.decode_u32()?;
+                rest += 1;
+            }
+
+            Ok(Direct {
+                string,
+                list,
+                map,
+                variant,
+                pack: pack_,
+                cloned,
+                some,
+                rest,
+            })
+        })
+    }
+}
+
+#[test]
+fn json_packs() {
+    let expected = |option| Packed {
+        number: -42,
+        float: 1.5,
+        c: 'c',
+        string: String::from("hello"),
+        list: vec![1, 2, 3],
+        map: [(1, true), (2, false)].into(),
+        variant: Enum::Tuple(42, String::from("world")),
+        inner: Inner {
+            a: 1,
+            b: String::from("inner"),
+        },
+        bytes: vec![1, 2, 3],
+        unit: (),
+        option,
+        last: 7,
+    };
+
+    for option in [None, Some(1)] {
+        let json = json::to_string(&expected(option)).unwrap();
+        assert_json(&json, expected(option));
+    }
+
+    // What a value encodes by itself is a pack of bytes.
+    let expected = expected(Some(1));
+
+    let value = value::encode_text(&expected).unwrap();
+    assert_eq!(value::decode_text::<Packed>(&value).unwrap(), expected);
+
+    let value = value::encode(&expected).unwrap();
+    assert_eq!(value::decode::<Packed>(&value).unwrap(), expected);
+
+    let inner = Inner {
+        a: 1,
+        b: String::from("b"),
+    };
+    assert_json(r#"[1,"b"]"#, inner);
+    assert_json_err::<Inner>("[1]");
+    assert_json_err::<Inner>(r#"["b",1]"#);
+    assert_json_err::<Inner>(r#"{"a":1,"b":"b"}"#);
+
+    // Only textual formats use sequences for packs.
+    let value: Value<Global> = json::from_str(r#"[1,"b"]"#).unwrap();
+    assert!(value::decode::<Inner>(&value).is_err());
+}
+
+#[test]
+fn json_packs_decoded_directly() {
+    assert_json(
+        r#"["s",[1,2],{"1":2,"3":4,"5":6},{"tag":7},[8,9],10,11,12,13]"#,
+        Direct {
+            string: String::from("s"),
+            list: vec![1, 2],
+            map: vec![(1, 2), (3, 4), (5, 6)],
+            variant: (String::from("tag"), 7),
+            pack: (8, 9),
+            cloned: (10, 10),
+            some: Some(11),
+            rest: 2,
+        },
+    );
+}
+
+/// Decodes a number by way of [`Decoder::try_clone`].
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Cloned(u32);
+
+impl<'de, M, A> Decode<'de, M, A> for Cloned
+where
+    M: 'static,
+    A: Allocator,
+{
+    const IS_BITWISE_DECODE: bool = false;
+
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de, Mode = M, Allocator = A>,
+    {
+        let cx = decoder.cx();
+
+        let Some(clone) = decoder.try_clone() else {
+            return Err(cx.message("Decoder cannot be cloned"));
+        };
+
+        decoder.skip()?;
+        Ok(Cloned(clone.decode_u32()?))
+    }
+}
+
+/// A clone of a decoder for a map key still decodes a map key.
+#[test]
+fn json_cloned_map_keys() {
+    use std::collections::BTreeMap;
+
+    assert_json(r#"{"1":2}"#, BTreeMap::from([(Cloned(1), Cloned(2))]));
 }

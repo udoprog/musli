@@ -11,6 +11,7 @@
 mod de;
 mod en;
 mod error;
+mod pack;
 mod type_hint;
 mod value;
 
@@ -42,10 +43,14 @@ pub const OPTIONS: Options = crate::options::new().build();
 
 /// The options used in the [`Text`] mode value encoding and decoding.
 ///
-/// Textual formats such as JSON can only use strings as map keys, so decoding a
-/// map with numerical keys has to parse them back out of the string. This
-/// matches what the JSON decoder does, so that a document decodes the same
-/// whether or not it is routed through a [`Value`].
+/// Textual formats such as JSON have fewer types than a [`Value`], so with these
+/// options the types which are missing are decoded from what is used in their
+/// place. This matches what the JSON decoder does, so that a document decodes
+/// the same whether or not it is routed through a [`Value`]:
+///
+/// * Numerical map keys are parsed from strings.
+/// * Characters are decoded from strings containing a single character.
+/// * Bytes and packs are decoded from sequences.
 ///
 /// # Examples
 ///
@@ -59,6 +64,11 @@ pub const OPTIONS: Options = crate::options::new().build();
 /// let map: HashMap<u32, u32> = value::decode_text(&value)?;
 ///
 /// assert_eq!(map.get(&1), Some(&2));
+///
+/// let value: Value<Global> = musli::json::from_str(r#""a""#)?;
+/// let c: char = value::decode_text(&value)?;
+///
+/// assert_eq!(c, 'a');
 /// # Ok::<_, Box<dyn core::error::Error>>(())
 /// ```
 pub const TEXT_OPTIONS: Options = crate::options::new().map_keys_as_numbers().build();

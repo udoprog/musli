@@ -22,6 +22,7 @@ pub(crate) enum ErrorMessage {
     ExpectedBytes(TypeHint),
     ExpectedString(TypeHint),
     ExpectedStringAsNumber,
+    ExpectedStringAsChar,
     ExpectedSequence(TypeHint),
     ExpectedPack(TypeHint),
     ExpectedMap(TypeHint),
@@ -59,6 +60,9 @@ impl fmt::Display for ErrorMessage {
             }
             ErrorMessage::ExpectedStringAsNumber => {
                 write!(f, "Value buffer expected string containing number")
+            }
+            ErrorMessage::ExpectedStringAsChar => {
+                write!(f, "Value buffer expected string with a single character")
             }
             ErrorMessage::ExpectedSequence(hint) => {
                 write!(f, "Value buffer expected sequence, but found {hint}")

@@ -131,6 +131,7 @@ where
 
     #[inline]
     fn encode_empty(self) -> Result<(), Self::Error> {
+        self.output.write(self.cx, self.some, ValueKind::Empty)?;
         Ok(())
     }
 

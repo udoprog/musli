@@ -4,7 +4,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::slice;
 
-use crate::alloc::Allocator;
+use crate::alloc::{Allocator, Vec};
 use crate::context::nested;
 use crate::de::UnsizedVisitor;
 use crate::de::{
@@ -17,8 +17,43 @@ use crate::storage::de::StorageDecoder;
 use crate::{Context, Options};
 
 use super::error::ErrorMessage;
+use super::pack::PackDecoder;
 use super::type_hint::{FloatKind, IntegerKind, NumberHint, TypeHint};
 use super::{AsValueDecoder, NumberKind, Value, ValueKind};
+
+macro_rules! ensure_number {
+    ($self:expr, $opt:expr, $value:ident::$variant:ident($v:ident) => $ty:ty) => {
+        match &$self.value.kind {
+            $value::$variant($v) => <$ty>::from_number($v).map_err(|e| $self.cx.message(e)),
+            ValueKind::String(string)
+                if crate::options::is_map_keys_as_numbers::<$opt>() && $self.map_key =>
+            {
+                match <$ty>::parse_number(string) {
+                    Some(value) => Ok(value),
+                    None => Err($self.cx.message(ErrorMessage::ExpectedStringAsNumber)),
+                }
+            }
+            _ => {
+                let hint = $self.value.type_hint();
+                return Err($self
+                    .cx
+                    .message(ErrorMessage::ExpectedNumber(<$ty>::NUMBER_HINT, hint)));
+            }
+        }
+    };
+}
+
+macro_rules! ensure {
+    ($self:expr, $hint:ident, $ident:ident $tt:tt, $pat:pat => $block:expr) => {
+        match &$self.value.kind {
+            $pat => $block,
+            _ => {
+                let $hint = $self.value.type_hint();
+                return Err($self.cx.message(ErrorMessage::$ident $tt));
+            }
+        }
+    };
+}
 
 /// Decoder for a single value.
 pub struct ValueDecoder<'de, const OPT: Options, C, A, M>
@@ -58,40 +93,80 @@ where
             _marker: PhantomData,
         }
     }
-}
 
-macro_rules! ensure_number {
-    ($self:expr, $opt:expr, $value:ident::$variant:ident($v:ident) => $ty:ty) => {
-        match &$self.value.kind {
-            $value::$variant($v) => <$ty>::from_number($v).map_err(|e| $self.cx.message(e)),
-            ValueKind::String(string)
-                if crate::options::is_map_keys_as_numbers::<$opt>() && $self.map_key =>
-            {
-                match <$ty>::parse_number(string) {
-                    Some(value) => Ok(value),
-                    None => Err($self.cx.message(ErrorMessage::ExpectedStringAsNumber)),
+    /// Construct a decoder for `value`, which is a map key if this value is.
+    #[inline]
+    pub(super) const fn with_value<'a>(
+        &self,
+        value: &'a Value<A>,
+    ) -> ValueDecoder<'a, OPT, C, A, M> {
+        ValueDecoder {
+            cx: self.cx,
+            value,
+            map_key: self.map_key,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Access the elements of a sequence which is used to represent bytes or a
+    /// pack in a textual format.
+    #[inline]
+    fn text_sequence(&self) -> Option<&'de [Value<A>]> {
+        match &self.value.kind {
+            ValueKind::Sequence(values) if crate::options::is_map_keys_as_numbers::<OPT>() => {
+                Some(values)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn pack_decoder(
+        &self,
+    ) -> Result<PackDecoder<'de, OPT, SliceReader<'de>, C, A, M>, C::Error> {
+        if let Some(values) = self.text_sequence() {
+            return Ok(PackDecoder::Value(IterValueDecoder::new(self.cx, values)));
+        }
+
+        ensure!(self, hint, ExpectedPack(hint), ValueKind::Bytes(pack) => {
+            Ok(PackDecoder::Storage(StorageDecoder::new(self.cx, SliceReader::new(pack))))
+        })
+    }
+
+    #[inline]
+    pub(super) fn sequence_decoder(&self) -> Result<IterValueDecoder<'de, OPT, C, A, M>, C::Error> {
+        ensure!(self, hint, ExpectedSequence(hint), ValueKind::Sequence(sequence) => {
+            Ok(IterValueDecoder::new(self.cx, sequence))
+        })
+    }
+
+    #[inline]
+    pub(super) fn map_decoder(&self) -> Result<IterValuePairsDecoder<'de, OPT, C, A, M>, C::Error> {
+        ensure!(self, hint, ExpectedMap(hint), ValueKind::Map(st) => {
+            Ok(IterValuePairsDecoder::new(self.cx, st))
+        })
+    }
+
+    #[inline]
+    pub(super) fn variant_decoder(
+        &self,
+    ) -> Result<IterValueVariantDecoder<'de, OPT, C, A, M>, C::Error> {
+        match &self.value.kind {
+            ValueKind::Variant(st) => return Ok(IterValueVariantDecoder::new(self.cx, st)),
+            // Self-describing formats like JSON represent an externally tagged
+            // variant as a map with a single entry, so a value decoded from
+            // them stores it as such.
+            ValueKind::Map(map) => {
+                if let [entry] = map.as_slice() {
+                    return Ok(IterValueVariantDecoder::new(self.cx, entry));
                 }
             }
-            _ => {
-                let hint = $self.value.type_hint();
-                return Err($self
-                    .cx
-                    .message(ErrorMessage::ExpectedNumber(<$ty>::NUMBER_HINT, hint)));
-            }
+            _ => {}
         }
-    };
-}
 
-macro_rules! ensure {
-    ($self:expr, $hint:ident, $ident:ident $tt:tt, $pat:pat => $block:expr) => {
-        match &$self.value.kind {
-            $pat => $block,
-            _ => {
-                let $hint = $self.value.type_hint();
-                return Err($self.cx.message(ErrorMessage::$ident $tt));
-            }
-        }
-    };
+        let hint = self.value.type_hint();
+        Err(self.cx.message(ErrorMessage::ExpectedVariant(hint)))
+    }
 }
 
 #[crate::trait_defaults(crate)]
@@ -108,7 +183,7 @@ where
     type TryClone = Self;
     type DecodeBuffer = AsValueDecoder<'de, OPT, C, A, M>;
     type DecodeSome = Self;
-    type DecodePack = StorageDecoder<OPT, true, SliceReader<'de>, C, M>;
+    type DecodePack = PackDecoder<'de, OPT, SliceReader<'de>, C, A, M>;
     type DecodeSequence = IterValueDecoder<'de, OPT, C, A, M>;
     type DecodeMap = IterValuePairsDecoder<'de, OPT, C, A, M>;
     type DecodeMapEntries = IterValuePairsDecoder<'de, OPT, C, A, M>;
@@ -126,7 +201,7 @@ where
 
     #[inline]
     fn try_clone(&self) -> Option<Self::TryClone> {
-        Some(ValueDecoder::new(self.cx, self.value))
+        Some(self.with_value(self.value))
     }
 
     #[inline]
@@ -141,7 +216,11 @@ where
 
     #[inline]
     fn decode_buffer(self) -> Result<Self::DecodeBuffer, Self::Error> {
-        Ok(AsValueDecoder::new(self.cx, self.value))
+        Ok(AsValueDecoder::with_map_key(
+            self.cx,
+            self.value,
+            self.map_key,
+        ))
     }
 
     #[inline]
@@ -156,7 +235,21 @@ where
 
     #[inline]
     fn decode_char(self) -> Result<char, Self::Error> {
-        ensure!(self, hint, ExpectedChar(hint), ValueKind::Char(c) => Ok(*c))
+        match &self.value.kind {
+            ValueKind::Char(c) => Ok(*c),
+            ValueKind::String(string) if crate::options::is_map_keys_as_numbers::<OPT>() => {
+                let mut it = string.chars();
+
+                match (it.next(), it.next()) {
+                    (Some(c), None) => Ok(c),
+                    _ => Err(self.cx.message(ErrorMessage::ExpectedStringAsChar)),
+                }
+            }
+            _ => {
+                let hint = self.value.type_hint();
+                Err(self.cx.message(ErrorMessage::ExpectedChar(hint)))
+            }
+        }
     }
 
     #[inline]
@@ -231,6 +324,20 @@ where
 
     #[inline]
     fn decode_array<const N: usize>(self) -> Result<[u8; N], Self::Error> {
+        if let Some(values) = self.text_sequence() {
+            if values.len() != N {
+                return Err(self.cx.message(ErrorMessage::ArrayOutOfBounds));
+            }
+
+            let mut array = [0; N];
+
+            for (byte, value) in array.iter_mut().zip(values) {
+                *byte = ValueDecoder::<OPT, _, _, M>::new(self.cx, value).decode_u8()?;
+            }
+
+            return Ok(array);
+        }
+
         ensure!(self, hint, ExpectedBytes(hint), ValueKind::Bytes(bytes) => {
             <[u8; N]>::try_from(bytes.as_slice()).map_err(|_| self.cx.message(ErrorMessage::ArrayOutOfBounds))
         })
@@ -241,6 +348,18 @@ where
     where
         V: UnsizedVisitor<'de, C, [u8], Error = Self::Error, Allocator = Self::Allocator>,
     {
+        if let Some(values) = self.text_sequence() {
+            let mut bytes =
+                Vec::with_capacity_in(values.len(), self.cx.alloc()).map_err(self.cx.map())?;
+
+            for value in values {
+                let byte = ValueDecoder::<OPT, _, _, M>::new(self.cx, value).decode_u8()?;
+                bytes.push(byte).map_err(self.cx.map())?;
+            }
+
+            return visitor.visit_owned(self.cx, bytes);
+        }
+
         ensure!(self, hint, ExpectedBytes(hint), ValueKind::Bytes(bytes) => {
             visitor.visit_borrowed(self.cx, bytes)
         })
@@ -260,8 +379,8 @@ where
     fn decode_option(self) -> Result<Option<Self::DecodeSome>, Self::Error> {
         match &self.value.kind {
             ValueKind::Empty => Ok(None),
-            ValueKind::Option(o) => Ok(o.as_ref().map(|v| ValueDecoder::new(self.cx, v))),
-            _ => Ok(Some(ValueDecoder::new(self.cx, self.value))),
+            ValueKind::Option(o) => Ok(o.as_ref().map(|v| self.with_value(v))),
+            _ => Ok(Some(self)),
         }
     }
 
@@ -270,9 +389,8 @@ where
     where
         F: FnOnce(&mut Self::DecodePack) -> Result<O, Self::Error>,
     {
-        ensure!(self, hint, ExpectedPack(hint), ValueKind::Bytes(pack) => {
-            nested(self.cx, || f(&mut StorageDecoder::new(self.cx, SliceReader::new(pack))))
-        })
+        let mut decoder = self.pack_decoder()?;
+        nested(self.cx, || f(&mut decoder))
     }
 
     #[inline]
@@ -280,9 +398,8 @@ where
     where
         F: FnOnce(&mut Self::DecodeSequence) -> Result<O, Self::Error>,
     {
-        ensure!(self, hint, ExpectedSequence(hint), ValueKind::Sequence(sequence) => {
-            nested(self.cx, || f(&mut IterValueDecoder::new(self.cx, sequence)))
-        })
+        let mut decoder = self.sequence_decoder()?;
+        nested(self.cx, || f(&mut decoder))
     }
 
     #[inline]
@@ -290,9 +407,8 @@ where
     where
         F: FnOnce(&mut Self::DecodeSequence) -> Result<O, Self::Error>,
     {
-        ensure!(self, hint, ExpectedSequence(hint), ValueKind::Sequence(sequence) => {
-            nested(self.cx, || f(&mut IterValueDecoder::new(self.cx, sequence)))
-        })
+        let mut decoder = self.sequence_decoder()?;
+        nested(self.cx, || f(&mut decoder))
     }
 
     #[inline]
@@ -300,9 +416,8 @@ where
     where
         F: FnOnce(&mut Self::DecodeMap) -> Result<O, Self::Error>,
     {
-        ensure!(self, hint, ExpectedMap(hint), ValueKind::Map(st) => {
-            nested(self.cx, || f(&mut IterValuePairsDecoder::new(self.cx, st)))
-        })
+        let mut decoder = self.map_decoder()?;
+        nested(self.cx, || f(&mut decoder))
     }
 
     #[inline]
@@ -318,21 +433,8 @@ where
     where
         F: FnOnce(&mut Self::DecodeVariant) -> Result<O, Self::Error>,
     {
-        match &self.value.kind {
-            ValueKind::Variant(st) => nested(self.cx, || {
-                f(&mut IterValueVariantDecoder::new(self.cx, st))
-            }),
-            // Self-describing formats like JSON represent an externally tagged
-            // variant as a map with a single entry, so a value decoded from
-            // them stores it as such.
-            ValueKind::Map(map) if map.len() == 1 => nested(self.cx, || {
-                f(&mut IterValueVariantDecoder::new(self.cx, &map[0]))
-            }),
-            _ => {
-                let hint = self.value.type_hint();
-                Err(self.cx.message(ErrorMessage::ExpectedVariant(hint)))
-            }
-        }
+        let mut decoder = self.variant_decoder()?;
+        nested(self.cx, || f(&mut decoder))
     }
 
     #[inline]
@@ -406,7 +508,7 @@ where
 
     #[inline]
     fn as_decoder(&self) -> Result<Self::Decoder<'_>, Self::Error> {
-        Ok(ValueDecoder::new(self.cx, self.value))
+        Ok(self.with_value(self.value))
     }
 }
 
@@ -718,7 +820,7 @@ where
 
     #[inline]
     fn decode_tag(&mut self) -> Result<Self::DecodeTag<'_>, Self::Error> {
-        Ok(ValueDecoder::new(self.cx, &self.pair.0))
+        Ok(ValueDecoder::with_map_key(self.cx, &self.pair.0))
     }
 
     #[inline]

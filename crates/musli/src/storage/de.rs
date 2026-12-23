@@ -34,6 +34,27 @@ impl<const OPT: Options, const PACK: bool, R, C, M> StorageDecoder<OPT, PACK, R,
     }
 }
 
+impl<'de, const OPT: Options, const PACK: bool, R, C, M> StorageDecoder<OPT, PACK, R, C, M>
+where
+    R: Reader<'de>,
+    C: Context,
+    M: 'static,
+{
+    /// Read a length prefix and decode that many elements.
+    #[inline]
+    pub(crate) fn into_limited(
+        self,
+    ) -> Result<LimitedStorageDecoder<OPT, PACK, R, C, M>, C::Error> {
+        LimitedStorageDecoder::new(self.cx, self.reader)
+    }
+
+    /// Decode the remaining input as a pack.
+    #[inline]
+    pub(crate) fn into_pack(self) -> StorageDecoder<OPT, true, R, C, M> {
+        StorageDecoder::new(self.cx, self.reader)
+    }
+}
+
 /// A length-prefixed decode wrapper.
 ///
 /// This simplifies implementing decoders that do not have any special handling
@@ -125,7 +146,7 @@ where
         F: FnOnce(&mut Self::DecodePack) -> Result<O, Self::Error>,
     {
         let cx = self.cx;
-        let mut this = StorageDecoder::new(self.cx, self.reader);
+        let mut this = self.into_pack();
         nested(cx, || f(&mut this))
     }
 
@@ -383,13 +404,9 @@ where
         F: FnOnce(&mut Self::DecodeSequence) -> Result<O, Self::Error>,
     {
         let cx = self.cx;
-        let mut decoder = LimitedStorageDecoder::new(self.cx, self.reader)?;
+        let mut decoder = self.into_limited()?;
         let output = nested(cx, || f(&mut decoder))?;
-
-        if decoder.remaining != 0 {
-            return Err(cx.message("Caller did not decode all available map entries"));
-        }
-
+        decoder.finish()?;
         Ok(output)
     }
 
@@ -399,13 +416,9 @@ where
         F: FnOnce(&mut Self::DecodeMap) -> Result<O, Self::Error>,
     {
         let cx = self.cx;
-        let mut decoder = LimitedStorageDecoder::new(self.cx, self.reader)?;
+        let mut decoder = self.into_limited()?;
         let output = nested(cx, || f(&mut decoder))?;
-
-        if decoder.remaining != 0 {
-            return Err(cx.message("Caller did not decode all available map entries"));
-        }
-
+        decoder.finish()?;
         Ok(output)
     }
 
@@ -478,6 +491,18 @@ where
             remaining,
             _marker: PhantomData,
         })
+    }
+
+    /// Test that every element has been decoded.
+    #[inline]
+    pub(crate) fn finish(self) -> Result<(), C::Error> {
+        if self.remaining != 0 {
+            return Err(self
+                .cx
+                .message("Caller did not decode all available map entries"));
+        }
+
+        Ok(())
     }
 
     #[inline]
@@ -666,13 +691,7 @@ where
 
     #[inline]
     fn end_entries(self) -> Result<(), Self::Error> {
-        if self.remaining != 0 {
-            return Err(self
-                .cx
-                .message("Caller did not decode all available map entries"));
-        }
-
-        Ok(())
+        self.finish()
     }
 }
 
