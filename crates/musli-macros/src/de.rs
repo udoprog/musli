@@ -177,7 +177,7 @@ fn decode_struct(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
         (_, (_, Packing::Transparent)) => decode_transparent(cx, b, st)?,
         (_, (_, Packing::Packed)) => decode_packed(cx, b, st)?,
         (StructKind::Empty, _) => decode_empty(cx, b, st)?,
-        (_, (_, Packing::Tagged)) => decode_tagged(cx, b, st, None)?,
+        (_, (_, Packing::Tagged)) => decode_tagged(cx, b, st, None, None)?,
         (_, (_, Packing::Untagged)) => return Err(()),
     };
 
@@ -394,7 +394,7 @@ fn decode_default_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<To
     let arms = output_arms.iter().flat_map(|(v, pat, tag_value)| {
         let name = v.st.name.value;
 
-        let decode = decode_variant(cx, b, v, &body_decoder_var, &variant_tag_var).ok()?;
+        let decode = decode_variant(cx, b, v, &body_decoder_var, &variant_tag_var, None).ok()?;
 
         let enter = cx.trace.then(|| {
             let formatted_tag = en.name.name_format(&tag_static);
@@ -504,6 +504,15 @@ fn decode_internal(
     let variant_tag_var = b.cx.ident("variant_tag");
     let tag_static = b.cx.ident("TAG");
     let mark_var = b.cx.ident("mark");
+    let tag_index_var = b.cx.ident("tag_index");
+
+    let tag_entry = TagEntry {
+        tag,
+        index_var: &tag_index_var,
+    };
+
+    // Set if any variant has to know which entry the tag is.
+    let mut uses_tag_index = false;
 
     let (decode_name, output_enum, name_type, output_arms, fallback) = decode_variant_name(
         cx,
@@ -516,10 +525,26 @@ fn decode_internal(
 
     let tag_value = tag.value;
 
-    let arms = output_arms.iter().flat_map(|(v, pat, tag_value)| {
+    let mut arms = Vec::with_capacity(output_arms.len());
+
+    for (v, pat, tag_value) in &output_arms {
         let name = v.st.name.value;
 
-        let decode = decode_variant(cx, b, v, decoder_var, &variant_tag_var).ok()?;
+        let is_tagged = matches!(
+            (v.st.kind, v.st.packing),
+            (
+                StructKind::Indexed(..) | StructKind::Named,
+                (_, Packing::Tagged)
+            )
+        );
+
+        let tag_entry = (is_tagged && tag_entry.differs_from(&v.st)).then_some(&tag_entry);
+
+        let Ok(decode) = decode_variant(cx, b, v, decoder_var, &variant_tag_var, tag_entry) else {
+            continue;
+        };
+
+        uses_tag_index |= tag_entry.is_some();
 
         let enter = cx.trace.then(|| {
             let formatted_tag = en.name.name_format(&tag_static);
@@ -537,7 +562,7 @@ fn decode_internal(
             }
         });
 
-        Some(quote! {
+        arms.push(quote! {
             #pat => {
                 #enter
 
@@ -546,8 +571,8 @@ fn decode_internal(
                 #leave
                 #output_var
             }
-        })
-    });
+        });
+    }
 
     let outcome_enum;
     let decode_match;
@@ -626,6 +651,18 @@ fn decode_internal(
         }
     });
 
+    let tag_index = uses_tag_index.then(|| {
+        quote! {
+            let mut #tag_index_var = 0usize;
+        }
+    });
+
+    let next_tag_index = uses_tag_index.then(|| {
+        quote! {
+            #tag_index_var = #tag_index_var.wrapping_add(1);
+        }
+    });
+
     let tag_static_value = tag.expr(tag_static.clone());
     let tag_type = tag.ty();
 
@@ -643,6 +680,8 @@ fn decode_internal(
             return #result::Err(#messages::tagged_enum_unsupported(#ctx_var, #type_name));
         };
 
+        #tag_index
+
         let #variant_tag_var: #name_type = #decoder_t::decode_map(#struct_var, |#struct_var| {
             let #variant_decoder_var = loop {
                 let #option::Some(mut #entry_var) = #map_decoder_t::decode_entry(#struct_var)? else {
@@ -652,6 +691,8 @@ fn decode_internal(
                 let #field_name_var = #entry_decoder_t::decode_key(&mut #entry_var)?;
 
                 #decode_match
+
+                #next_tag_index
             };
 
             #decode_name
@@ -755,7 +796,7 @@ fn decode_adjacent(
     let arms = output_arms.iter().flat_map(|(v, pat, tag_value)| {
         let name = v.st.name.value;
 
-        let decode = decode_variant(cx, b, v, &body_decoder_var, &variant_tag_var).ok()?;
+        let decode = decode_variant(cx, b, v, &body_decoder_var, &variant_tag_var, None).ok()?;
 
         let enter = cx.trace.then(|| {
             let formatted_tag = en.name.name_format(&tag_static);
@@ -1041,12 +1082,33 @@ fn decode_variant_name<'a>(
     Ok((decode_name, output_enum, name_type, output_arms, fallback))
 }
 
+/// The entry of an internally tagged enum which holds the tag.
+struct TagEntry<'a> {
+    /// The key of the entry.
+    tag: &'a Name<'a, syn::Expr>,
+    /// Variable holding the index of the entry.
+    index_var: &'a Ident,
+}
+
+impl TagEntry<'_> {
+    /// Test if the key has another type than the names of the fields in `st`,
+    /// in which case it cannot be decoded as one of them.
+    fn differs_from(&self, st: &Body<'_>) -> bool {
+        self.tag.ty != st.name.ty
+    }
+}
+
+/// Decode a variant.
+///
+/// If `tag_entry` is specified, the entry is stepped over when the fields of
+/// the variant are decoded.
 fn decode_variant(
     cx: &Ctxt<'_>,
     b: &Build,
     v: &Variant<'_>,
     decoder_var: &Ident,
     variant_tag: &Ident,
+    tag_entry: Option<&TagEntry<'_>>,
 ) -> Result<TokenStream, ()> {
     let cx = Ctxt {
         decoder_var,
@@ -1058,7 +1120,7 @@ fn decode_variant(
         (_, (_, Packing::Transparent)) => decode_transparent(&cx, b, &v.st),
         (_, (_, Packing::Packed)) => decode_packed(&cx, b, &v.st),
         (StructKind::Empty, _) => decode_empty(&cx, b, &v.st),
-        (_, (_, Packing::Tagged)) => decode_tagged(&cx, b, &v.st, Some(variant_tag)),
+        (_, (_, Packing::Tagged)) => decode_tagged(&cx, b, &v.st, Some(variant_tag), tag_entry),
         (_, (_, Packing::Untagged)) => Err(()),
     }
 }
@@ -1112,13 +1174,14 @@ fn decode_empty(cx: &Ctxt, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStream> 
 
 /// Decode something tagged.
 ///
-/// If `variant_name` is specified it implies that a tagged enum is being
-/// decoded.
+/// If `variant_tag` is specified it implies that a tagged enum is being
+/// decoded. If `tag_entry` is specified, that entry is not decoded as a field.
 fn decode_tagged(
     cx: &Ctxt,
     b: &Build<'_>,
     st: &Body<'_>,
     variant_tag: Option<&Ident>,
+    tag_entry: Option<&TagEntry<'_>>,
 ) -> Result<TokenStream> {
     let Ctxt {
         ctx_var,
@@ -1134,7 +1197,7 @@ fn decode_tagged(
         fmt,
         option,
         result,
-        skip_field,
+        skip_field: skip_field_fn,
         map_decoder_t,
         entry_decoder_t,
         messages,
@@ -1233,7 +1296,7 @@ fn decode_tagged(
     };
 
     let skip_field = quote! {
-        if #skip_field(#struct_decoder_var)? {
+        if #skip_field_fn(#struct_decoder_var)? {
             return #result::Err(#unsupported);
         }
     };
@@ -1345,6 +1408,51 @@ fn decode_tagged(
         }
     }
 
+    let (entry_index, step_over_tag) = match tag_entry {
+        Some(&TagEntry { tag, index_var }) => {
+            let entry_index_var = b.cx.ident("entry_index");
+            let is_tag_var = b.cx.ident("is_tag");
+            let key_decoder_var = b.cx.ident("key_decoder");
+            let tag_type = &tag.ty;
+            let tag_value = tag.value;
+
+            // The key is decoded the same way as when the tag was found.
+            let decode_key = match tag.method {
+                NameMethod::Sized => {
+                    let decode_t_decode = &b.decode_t_decode;
+                    quote!(let _: #tag_type = #decode_t_decode(#key_decoder_var)?;)
+                }
+                NameMethod::Unsized(method) => {
+                    let method = method.as_method_name();
+                    quote!(#decoder_t::#method(#key_decoder_var, |_: &#tag_type| #result::Ok(()))?;)
+                }
+            };
+
+            let entry_index = quote! {
+                let mut #entry_index_var = 0usize;
+            };
+
+            let step_over_tag = quote! {
+                let #is_tag_var = #entry_index_var == #index_var;
+                #entry_index_var = #entry_index_var.wrapping_add(1);
+
+                if #is_tag_var {
+                    let #key_decoder_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
+                    #decode_key
+
+                    if #skip_field_fn(#struct_decoder_var)? {
+                        return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#tag_value));
+                    }
+
+                    continue;
+                }
+            };
+
+            (Some(entry_index), Some(step_over_tag))
+        }
+        None => (None, None),
+    };
+
     let path = &st.path;
     let fields_len = st.unskipped_fields().count();
 
@@ -1373,7 +1481,11 @@ fn decode_tagged(
         static #struct_hint_static: usize = #fields_len;
 
         #decoder_t::decode_map_hint(#decoder_var, #struct_hint_static, move |#type_decoder_var| {
+            #entry_index
+
             while let #option::Some(mut #struct_decoder_var) = #map_decoder_t::decode_entry(#type_decoder_var)? {
+                #step_over_tag
+
                 let #name_var: #name_type = {
                     let #struct_decoder_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
                     #decode_tag?

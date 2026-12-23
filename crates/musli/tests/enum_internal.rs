@@ -1,4 +1,7 @@
-use musli::{Decode, Encode};
+use musli::compat::Bytes;
+use musli::en::MapEncoder;
+use musli::mode::{Binary, Text};
+use musli::{Decode, Encode, Encoder};
 
 #[test]
 fn named() {
@@ -263,4 +266,137 @@ fn json_mutable_string_cursor_decodes_unit() {
     let realtime: JsonRealtime = musli::json::decode(&mut string).unwrap();
     assert_eq!(realtime, JsonRealtime::Rtkit);
     assert_eq!(string, " suffix");
+}
+
+/// In binary mode fields are named by index, while the tag is still a string.
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(tag = "type")]
+enum StringTag {
+    Empty,
+    Named { a: u32, b: String },
+    Unnamed(u32, u32),
+}
+
+#[test]
+fn string_tag_with_indexed_fields() {
+    macro_rules! test {
+        ($value:expr, $text:expr, $binary:expr) => {{
+            musli::macros::assert_roundtrip_eq! {
+                descriptive,
+                $value,
+                json = $text,
+                json_binary = $binary
+            };
+
+            musli::json::test::rt::<_, Binary>($value);
+            musli::sqlite_jsonb::test::rt::<_, Binary>($value);
+            musli::descriptive::test::rt::<_, Text>($value);
+        }};
+    }
+
+    test!(StringTag::Empty, r#"{"type":"Empty"}"#, r#"{"type":0}"#);
+
+    test!(
+        StringTag::Named {
+            a: 1,
+            b: String::from("b")
+        },
+        r#"{"type":"Named","a":1,"b":"b"}"#,
+        r#"{"type":1,"0":1,"1":"b"}"#
+    );
+
+    test!(
+        StringTag::Unnamed(1, 2),
+        r#"{"type":"Unnamed","0":1,"1":2}"#,
+        r#"{"type":2,"0":1,"1":2}"#
+    );
+}
+
+/// Only the entry which holds the tag is stepped over.
+#[test]
+fn string_tag_with_indexed_fields_entries() {
+    const ENCODING: musli::json::Encoding<Binary> = musli::json::Encoding::new().with_mode();
+
+    fn named(input: &str) -> Result<StringTag, String> {
+        ENCODING
+            .from_str::<StringTag>(input)
+            .map_err(|error| error.to_string())
+    }
+
+    let expected = StringTag::Named {
+        a: 1,
+        b: String::from("b"),
+    };
+
+    for input in [
+        r#"{"type":1,"0":1,"1":"b"}"#,
+        r#"{"0":1,"type":1,"1":"b"}"#,
+        r#"{"0":1,"1":"b","type":1}"#,
+        // Fields which are unknown are skipped as long as they are indexes.
+        r#"{"0":1,"1":"b","2":true,"type":1,"3":true}"#,
+    ] {
+        assert_eq!(named(input).as_ref(), Ok(&expected), "{input}");
+    }
+
+    for input in [
+        r#"{"other":1,"type":1,"0":1,"1":"b"}"#,
+        r#"{"type":1,"other":1,"0":1,"1":"b"}"#,
+        r#"{"type":1,"0":1,"1":"b","type":1}"#,
+        r#"{"0":1,"1":"b"}"#,
+    ] {
+        assert!(named(input).is_err(), "{input}");
+    }
+}
+
+/// A numerical tag can be stored just like the index of a field.
+#[test]
+fn numerical_tag_with_indexed_fields() {
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    #[musli(tag(value = 10, type = u32))]
+    enum Enum {
+        Variant { a: u32, b: u32 },
+    }
+
+    musli::macros::assert_roundtrip_eq! {
+        descriptive,
+        Enum::Variant { a: 1, b: 2 },
+        json = r#"{"10":"Variant","a":1,"b":2}"#,
+        json_binary = r#"{"10":0,"0":1,"1":2}"#
+    };
+}
+
+/// The tag is stepped over by decoding it as bytes.
+#[test]
+fn bytes_tag_with_indexed_fields() {
+    #[derive(Debug, PartialEq, Decode)]
+    #[musli(Binary, tag(value = b"type", format_with = bstr::BStr::new))]
+    enum Enum {
+        Variant { a: u32, b: u32 },
+    }
+
+    struct Entries;
+
+    impl Encode<Binary> for Entries {
+        type Encode = Self;
+
+        fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
+        where
+            E: Encoder<Mode = Binary>,
+        {
+            encoder.encode_map_fn(3, |map| {
+                map.insert_entry(Bytes(*b"type"), 0usize)?;
+                map.insert_entry(0usize, 1u32)?;
+                map.insert_entry(1usize, 2u32)?;
+                Ok(())
+            })
+        }
+
+        fn as_encode(&self) -> &Self::Encode {
+            self
+        }
+    }
+
+    let bytes = musli::descriptive::to_vec(&Entries).unwrap();
+    let actual: Enum = musli::descriptive::from_slice(&bytes).unwrap();
+    assert_eq!(actual, Enum::Variant { a: 1, b: 2 });
 }

@@ -858,6 +858,12 @@ enum Message {
 }
 ```
 
+The tag may be of another type than the names of the fields in a variant, such
+as in [`Binary`] mode where fields are named by index. A variant which is
+[`#[musli(transparent)]`](#muslitransparent-1) is decoded from all of the fields
+including the tag, so the names it expects have to be of the same type as the
+tag.
+
 <br>
 
 #### `#[musli(tag = .., content = ..)]`
