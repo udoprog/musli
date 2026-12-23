@@ -183,6 +183,16 @@ fn decode_escaped_strings() {
     assert_eq!(from_slice::<String>(b"\x89a\\x41\\'b").unwrap(), "aA'b");
     // A line continuation contributes nothing to the string.
     assert_eq!(from_slice::<String>(b"\x49a\\\nb").unwrap(), "ab");
+    // The same goes for the line terminators U+2028 and U+2029.
+    assert_eq!(from_slice::<String>(b"\x69a\\\xe2\x80\xa8b").unwrap(), "ab");
+    assert_eq!(from_slice::<String>(b"\x69a\\\xe2\x80\xa9b").unwrap(), "ab");
+    // But not for the character next to them.
+    assert_eq!(
+        from_slice::<String>(b"\x69a\\\xe2\x80\xaab").unwrap(),
+        "a\u{202a}b"
+    );
+    // Nor for one which is truncated.
+    assert!(from_slice::<String>(b"\x49a\\\xe2\x80").is_err());
     // An escaped character which needs no escaping stands for itself.
     assert_eq!(from_slice::<String>(b"\x49a\\qb").unwrap(), "aqb");
     // Escaping a multi-byte character only escapes its leading byte.

@@ -349,6 +349,28 @@ fn decodes_escaped_strings_written_by_sqlite() {
     assert_eq!(db.decode::<String>(r#""é""#), "é");
     assert_eq!(db.decode::<String>(r#""😀""#), "😀");
     assert_eq!(db.decode::<String>(r#""\/\b\f""#), "/\u{8}\u{c}");
+
+    // A line continuation in JSON5 is not part of the string.
+    for end in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+        let json = format!("'a\\{end}b'");
+        assert_eq!(db.decode::<String>(&json), "ab", "{end:?}");
+        assert_eq!(db.json(&db.jsonb(&json)), r#""ab""#, "{end:?}");
+    }
+}
+
+/// SQLite has no NaN, so a document which contains one is refused by it but can
+/// still be decoded.
+#[test]
+fn sqlite_refuses_nan() {
+    let db = Sqlite::new();
+
+    for blob in [
+        sqlite_jsonb::to_vec(&f64::NAN).unwrap(),
+        sqlite_jsonb::to_vec(&f32::NAN).unwrap(),
+    ] {
+        assert!(!db.is_valid(&blob));
+        assert!(sqlite_jsonb::from_slice::<f64>(&blob).unwrap().is_nan());
+    }
 }
 
 /// A document whose shape is not known ahead of time can be decoded into a

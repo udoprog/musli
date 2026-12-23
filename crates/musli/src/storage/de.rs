@@ -1,6 +1,6 @@
 use core::fmt;
 use core::marker::PhantomData;
-use core::mem::MaybeUninit;
+use core::mem::{self, MaybeUninit};
 
 use crate::alloc::Vec;
 use crate::context::nested;
@@ -318,8 +318,13 @@ where
                 Ok(Some(self))
             }
         } else {
-            let b = self.reader.read_byte(self.cx)?;
-            Ok(if b == 1 { Some(self) } else { None })
+            let mark = self.cx.mark();
+
+            match self.reader.read_byte(self.cx)? {
+                0 => Ok(None),
+                1 => Ok(Some(self)),
+                b => Err(self.cx.message_at(&mark, BadOption { actual: b })),
+            }
         }
     }
 
@@ -611,7 +616,7 @@ where
         Ok(LimitedStorageDecoder::with_remaining(
             self.cx,
             self.reader.borrow_mut(),
-            self.remaining,
+            mem::take(&mut self.remaining),
         ))
     }
 }
@@ -752,6 +757,18 @@ impl fmt::Display for BadBoolean {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { actual } = *self;
         write!(f, "Bad boolean byte 0x{actual:02x}")
+    }
+}
+
+struct BadOption {
+    actual: u8,
+}
+
+impl fmt::Display for BadOption {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { actual } = *self;
+        write!(f, "Bad option byte 0x{actual:02x}")
     }
 }
 
