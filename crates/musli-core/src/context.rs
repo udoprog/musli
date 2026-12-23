@@ -46,6 +46,15 @@ pub trait Context: Copy {
     /// A mark during processing.
     type Mark;
     /// The allocator associated with the context.
+    ///
+    /// This is [`Global`] if the `alloc` feature is available. Without it, use
+    /// [`Disabled`] or one of the allocators in [`musli::alloc`], such as
+    /// [`Slice`].
+    ///
+    /// [`Disabled`]: crate::alloc::Disabled
+    /// [`Global`]: crate::alloc::Global
+    /// [`Slice`]: https://docs.rs/musli/latest/musli/alloc/struct.Slice.html
+    /// [`musli::alloc`]: https://docs.rs/musli/latest/musli/alloc/index.html
     type Allocator: Allocator;
 
     /// Clear the state of the context, allowing it to be re-used.

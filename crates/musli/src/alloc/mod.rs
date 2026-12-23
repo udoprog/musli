@@ -1,9 +1,10 @@
 //! Allocation support for [Müsli].
 //!
-//! This crate contains two types of allocators:
+//! This crate contains the following allocators:
 //! * The [`Global`] allocator, which uses the global allocation facilities.
 //! * The [`Slice`] allocator, which can allocate buffers from a fixed-size
 //!   slice.
+//! * The [`Disabled`] allocator, which cannot allocate anything.
 //!
 //! With the `allocator-api` feature, which requires Rust 1.100, the `Std` adapter
 //! can be used with any allocator which implements the standard
@@ -88,7 +89,8 @@ pub use self::default::{DEFAULT_ARRAY_BUFFER, DefaultAllocator};
 
 #[doc(inline)]
 pub use musli_core::alloc::{
-    Alloc, AllocError, Allocator, Box, FromAllocator, GlobalAllocator, String, ToOwned, Vec,
+    Alloc, AllocError, Allocator, Box, Disabled, FromAllocator, GlobalAllocator, String, ToOwned,
+    Vec,
 };
 
 #[cfg(feature = "alloc")]
@@ -105,10 +107,6 @@ pub type System = Global;
 #[cfg(feature = "alloc")]
 #[deprecated = "`SystemAlloc` has been renamed to `GlobalAlloc`"]
 pub type SystemAlloc<T> = GlobalAlloc<T>;
-
-mod disabled;
-#[doc(inline)]
-pub use self::disabled::Disabled;
 
 mod slice;
 #[doc(inline)]

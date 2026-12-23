@@ -115,6 +115,19 @@ pub trait FromAllocator<A> {
 
 /// An allocator that can be used in combination with a context.
 ///
+/// This can only be implemented by Müsli, which provides:
+///
+/// * [`Global`], which uses the global allocator and requires the `alloc`
+///   feature.
+/// * [`Disabled`], which cannot allocate anything and is always available.
+/// * [`Slice`], which allocates from a fixed-size buffer, and the rest of
+///   [`musli::alloc`]. These are not available in `musli-core`.
+///
+/// [`Disabled`]: super::Disabled
+/// [`Global`]: super::Global
+/// [`Slice`]: https://docs.rs/musli/latest/musli/alloc/struct.Slice.html
+/// [`musli::alloc`]: https://docs.rs/musli/latest/musli/alloc/index.html
+///
 /// # Safety
 ///
 /// Setting `IS_GLOBAL` to `true` has safety implications, since it determines

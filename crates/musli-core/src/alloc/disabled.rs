@@ -46,7 +46,18 @@ impl<T> Alloc<T> for EmptyBuf<T> {
 /// An allocator which cannot allocate anything.
 ///
 /// Any operation which requires memory will error. Those which do not, such as
-/// boxing a zero-sized value, succeed.
+/// boxing a zero-sized value, succeed. This does not require the `alloc`
+/// feature.
+///
+/// # Examples
+///
+/// ```
+/// use musli::alloc::{Disabled, Vec};
+///
+/// let mut buf = Vec::new_in(Disabled::new());
+/// assert!(buf.extend_from_slice(b"").is_ok());
+/// assert!(buf.extend_from_slice(b"Hello").is_err());
+/// ```
 #[non_exhaustive]
 #[derive(Clone, Copy)]
 pub struct Disabled;
