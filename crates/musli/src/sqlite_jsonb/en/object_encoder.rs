@@ -17,6 +17,8 @@ where
 {
     cx: C,
     writer: W,
+    /// Where the container starts, including its variant.
+    mark: C::Mark,
     variant: Option<BufWriter<C::Allocator>>,
     buffer: BufWriter<C::Allocator>,
     _marker: PhantomData<M>,
@@ -33,6 +35,7 @@ where
         Self {
             cx,
             writer,
+            mark: cx.mark(),
             variant: None,
             buffer: BufWriter::new(cx.alloc()),
             _marker: PhantomData,
@@ -40,13 +43,19 @@ where
     }
 
     /// Construct an object encoder which wraps the object in the single entry
-    /// object whose key `variant` already contains. This is how an externally
-    /// tagged map variant is encoded.
+    /// object whose key `variant` already contains, and which starts at
+    /// `mark`. This is how an externally tagged map variant is encoded.
     #[inline]
-    pub(super) fn with_variant(cx: C, writer: W, variant: BufWriter<C::Allocator>) -> Self {
+    pub(super) fn with_variant(
+        cx: C,
+        writer: W,
+        mark: C::Mark,
+        variant: BufWriter<C::Allocator>,
+    ) -> Self {
         Self {
             cx,
             writer,
+            mark,
             variant: Some(variant),
             buffer: BufWriter::new(cx.alloc()),
             _marker: PhantomData,
@@ -55,7 +64,14 @@ where
 
     #[inline]
     fn finish(self) -> Result<(), C::Error> {
-        finish_container(self.cx, self.writer, self.variant, self.buffer, OBJECT)
+        finish_container(
+            self.cx,
+            self.writer,
+            &self.mark,
+            self.variant,
+            self.buffer,
+            OBJECT,
+        )
     }
 }
 

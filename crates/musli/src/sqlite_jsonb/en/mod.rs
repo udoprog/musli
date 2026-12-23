@@ -253,6 +253,7 @@ where
     fn encode_bytes(self, bytes: &[u8]) -> Result<(), Self::Error> {
         // Just like the JSON encoder, byte strings are encoded as arrays of
         // numbers since JSON has no byte string type.
+        let mark = self.cx.mark();
         let mut buffer = BufWriter::new(self.cx.alloc());
         let mut itoa = itoa::Buffer::new();
 
@@ -260,7 +261,7 @@ where
             encode_text(self.cx, &mut buffer, INT, itoa.format(b))?;
         }
 
-        finish_container(self.cx, self.writer, None, buffer, ARRAY)
+        finish_container(self.cx, self.writer, &mark, None, buffer, ARRAY)
     }
 
     #[inline]
@@ -268,6 +269,7 @@ where
     where
         I: IntoIterator<Item: AsRef<[u8]>>,
     {
+        let mark = self.cx.mark();
         let mut buffer = BufWriter::new(self.cx.alloc());
         let mut itoa = itoa::Buffer::new();
 
@@ -277,7 +279,7 @@ where
             }
         }
 
-        finish_container(self.cx, self.writer, None, buffer, ARRAY)
+        finish_container(self.cx, self.writer, &mark, None, buffer, ARRAY)
     }
 
     #[inline]
@@ -329,10 +331,12 @@ where
     where
         T: ?Sized + Encode<Self::Mode>,
     {
+        let mark = self.cx.mark();
         let object = encode_variant_tag::<_, _, M>(self.cx, tag)?;
         Ok(JsonbArrayEncoder::with_variant(
             self.cx,
             self.writer,
+            mark,
             object,
         ))
     }
@@ -346,10 +350,12 @@ where
     where
         T: ?Sized + Encode<Self::Mode>,
     {
+        let mark = self.cx.mark();
         let object = encode_variant_tag::<_, _, M>(self.cx, tag)?;
         Ok(JsonbObjectEncoder::with_variant(
             self.cx,
             self.writer,
+            mark,
             object,
         ))
     }
@@ -374,10 +380,14 @@ where
 /// If `variant` is set it holds the already written key of a single entry
 /// object which the container is the value of, so the container is wrapped in
 /// that object. This is how an externally tagged variant is encoded.
+///
+/// The `mark` is where the container starts. Everything which was buffered is
+/// counted again as it's written to the actual writer.
 #[inline]
 pub(super) fn finish_container<W, C>(
     cx: C,
     mut writer: W,
+    mark: &C::Mark,
     variant: Option<BufWriter<C::Allocator>>,
     buffer: BufWriter<C::Allocator>,
     kind: u8,
@@ -389,6 +399,7 @@ where
     let payload = buffer.into_inner();
 
     let Some(mut object) = variant else {
+        cx.restore(mark);
         write_header(cx, &mut writer, kind, payload.len())?;
         return writer.extend(cx, payload);
     };
@@ -397,6 +408,7 @@ where
     object.extend(cx, payload)?;
 
     let object = object.into_inner();
+    cx.restore(mark);
     write_header(cx, &mut writer, OBJECT, object.len())?;
     writer.extend(cx, object)
 }

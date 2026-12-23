@@ -339,3 +339,49 @@ fn json_trace_range_char() {
     let error = musli::json::from_str_traced::<char>(input).unwrap_err();
     assert_eq!(error.range().unwrap().start, 3);
 }
+
+/// Looking for the tag, or for the variant which matches, does not affect the
+/// positions which are reported.
+#[test]
+fn json_trace_range_enums() {
+    #[derive(Debug, Encode, Decode)]
+    #[musli(tag = "type")]
+    enum Internal {
+        V { aaaa: u32, bbbb: u32 },
+    }
+
+    #[derive(Debug, Encode, Decode)]
+    #[musli(tag = "type", content = "content")]
+    enum Adjacent {
+        V { aaaa: u32, bbbb: u32 },
+    }
+
+    #[derive(Debug, Encode, Decode)]
+    #[musli(untagged)]
+    enum Untagged {
+        S { other: String },
+        V { aaaa: u32, bbbb: u32 },
+    }
+
+    #[track_caller]
+    fn check<'de, T>(input: &'de str)
+    where
+        T: fmt::Debug + Decode<'de, musli::mode::Text, Global>,
+    {
+        let at = input.find("true").unwrap();
+        assert_eq!(json_range::<T>(input), at..at + 1, "{input}");
+    }
+
+    check::<Internal>(r#"{"type":"V","aaaa":1,"bbbb":true}"#);
+    check::<Internal>(r#"{"aaaa":1,"bbbb":true,"type":"V"}"#);
+    check::<(Internal, u32)>(r#"[{"type":"V","aaaa":1,"bbbb":2},true]"#);
+    check::<(Internal, u32)>(r#"[{"aaaa":1,"bbbb":2,"type":"V"},true]"#);
+
+    check::<Adjacent>(r#"{"type":"V","content":{"aaaa":1,"bbbb":true}}"#);
+    check::<(Adjacent, u32)>(r#"[{"type":"V","content":{"aaaa":1,"bbbb":2}},true]"#);
+
+    // That no variant matches is reported for the enum as a whole.
+    let error = musli::json::from_str_traced::<Untagged>(r#"{"aaaa":1,"bbbb":true}"#).unwrap_err();
+    assert!(error.range().is_some());
+    check::<(Untagged, u32)>(r#"[{"aaaa":1,"bbbb":2},true]"#);
+}

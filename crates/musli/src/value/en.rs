@@ -485,6 +485,8 @@ where
     cx: C,
     some: usize,
     output: &'out mut O,
+    /// Where the pack starts.
+    mark: C::Mark,
     writer: BufWriter<C::Allocator>,
     _marker: PhantomData<M>,
 }
@@ -501,6 +503,7 @@ where
             cx,
             some,
             output,
+            mark: cx.mark(),
             writer: BufWriter::new(cx.alloc()),
             _marker: PhantomData,
         }
@@ -534,6 +537,8 @@ where
     #[inline]
     fn finish_sequence(self) -> Result<(), Self::Error> {
         let buf = self.writer.into_inner();
+        // Values are not written to a buffer, so they have no position.
+        self.cx.restore(&self.mark);
         self.output
             .write(self.cx, self.some, ValueKind::Bytes(buf))?;
         Ok(())
