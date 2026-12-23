@@ -4,7 +4,7 @@ error: In #[musli(Binary | Text, ..)] the struct has more than one field with th
 7 |     #[musli(name = "a")]
   |             ^^^^
 
-error: In #[musli(Binary | Text, ..)] the struct has more than one field with the name "a"
+error: In #[musli(Text, ..)] the struct has more than one field with the name "a"
   --> tests/ui/duplicate_name_error.rs:14:19
    |
 14 |     #[musli(Text, name = "a")]

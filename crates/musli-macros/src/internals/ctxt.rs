@@ -5,12 +5,26 @@ use std::fmt::{self, Write};
 
 use proc_macro2::Span;
 
-use super::attr::ModeIdent;
+use super::Mode;
+use super::attr::{ModeIdent, ModeKind};
+use super::mode::DisplayModes;
+
+enum Report {
+    /// An error reported directly by syn.
+    Syn(syn::Error),
+    /// An error with the modes it applies to, which are empty if it does not
+    /// depend on the mode.
+    Message {
+        span: Span,
+        message: String,
+        modes: Vec<ModeKind>,
+    },
+}
 
 struct Inner {
     b1: String,
     modes: Vec<ModeIdent>,
-    errors: Vec<syn::Error>,
+    errors: Vec<Report>,
     #[cfg(not(feature = "verbose"))]
     names: HashMap<String, usize>,
     #[cfg(not(feature = "verbose"))]
@@ -56,20 +70,85 @@ impl Ctxt {
     where
         T: fmt::Display,
     {
-        self.inner
-            .borrow_mut()
-            .errors
-            .push(syn::Error::new(span, message));
+        self.report(span, message.to_string(), None);
+    }
+
+    /// Report an error with a span which applies to the given mode.
+    pub(crate) fn mode_error<T>(&self, mode: &Mode<'_>, span: Span, message: T)
+    where
+        T: fmt::Display,
+    {
+        self.report(span, message.to_string(), mode.kind);
+    }
+
+    /// The same error is only reported once, with every mode it applies to.
+    fn report(&self, span: Span, message: String, mode: Option<&ModeKind>) {
+        let mut inner = self.inner.borrow_mut();
+
+        // Spans can only be compared through their debug representation.
+        let key = format!("{span:?}");
+
+        for error in &mut inner.errors {
+            let Report::Message {
+                span,
+                message: other,
+                modes,
+            } = error
+            else {
+                continue;
+            };
+
+            if *other != message || modes.is_empty() != mode.is_none() {
+                continue;
+            }
+
+            if format!("{span:?}") != key {
+                continue;
+            }
+
+            if let Some(mode) = mode {
+                if !modes.contains(mode) {
+                    modes.push(mode.clone());
+                }
+            }
+
+            return;
+        }
+
+        inner.errors.push(Report::Message {
+            span,
+            message,
+            modes: mode.cloned().into_iter().collect(),
+        });
     }
 
     /// Error reported directly by syn.
     pub(crate) fn syn_error(&self, error: syn::Error) {
-        self.inner.borrow_mut().errors.push(error);
+        self.inner.borrow_mut().errors.push(Report::Syn(error));
     }
 
     /// Access interior errors.
     pub(crate) fn into_errors(self) -> Vec<syn::Error> {
-        std::mem::take(&mut self.inner.borrow_mut().errors)
+        let errors = std::mem::take(&mut self.inner.borrow_mut().errors);
+
+        errors
+            .into_iter()
+            .map(|error| match error {
+                Report::Syn(error) => error,
+                Report::Message {
+                    span,
+                    message,
+                    modes,
+                } => {
+                    if modes.is_empty() {
+                        syn::Error::new(span, message)
+                    } else {
+                        let modes = DisplayModes(&modes);
+                        syn::Error::new(span, format_args!("In {modes} {message}"))
+                    }
+                }
+            })
+            .collect()
     }
 
     /// Get all extra modes specified, in the order they were registered.

@@ -36,5 +36,22 @@ struct Struct6 {
     field: String,
 }
 
-fn main() {
+#[derive(Encode, Decode)]
+struct Struct7 {
+    #[musli(mode = "Binary", name = 1)]
+    field: String,
 }
+
+#[derive(Encode, Decode)]
+struct Struct8 {
+    #[musli(as = "Binary")]
+    field: String,
+}
+
+#[derive(Encode, Decode)]
+#[musli(mode = "Binary", packed)]
+struct Struct9 {
+    field: String,
+}
+
+fn main() {}

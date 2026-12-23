@@ -1,0 +1,35 @@
+error: In #[musli(mode = Alt, ..)] the struct has more than one field with the name 1
+  --> tests/ui/duplicate_name_mode_error.rs:13:5
+   |
+13 |     b: u32,
+   |     ^
+
+error: In #[musli(mode = crate::Other, ..)] the struct has more than one field with the name 1
+  --> tests/ui/duplicate_name_mode_error.rs:21:5
+   |
+21 |     b: u32,
+   |     ^
+
+error: In #[musli(mode = Older<musli::mode::Binary>, ..)] the struct has more than one field with the name 1
+  --> tests/ui/duplicate_name_mode_error.rs:28:5
+   |
+28 |     b: u32,
+   |     ^
+
+error: In #[musli(Binary | Text, ..)], #[musli(mode = Alt, ..)] and #[musli(mode = Other, ..)] the struct has more than one field with the name 7
+  --> tests/ui/duplicate_name_mode_error.rs:37:13
+   |
+37 |     #[musli(name = 7)]
+   |             ^^^^
+
+error: In #[musli(Binary, ..)] the struct has more than one field with the name 1
+  --> tests/ui/duplicate_name_mode_error.rs:45:5
+   |
+45 |     b: u32,
+   |     ^
+
+error: In #[musli(mode = Alt, ..)] the enum has more than one variant with the name 1
+  --> tests/ui/duplicate_name_mode_error.rs:52:5
+   |
+52 |     B,
+   |     ^
