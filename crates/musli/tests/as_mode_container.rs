@@ -239,21 +239,27 @@ fn default_modes() -> Result<()> {
     Ok(())
 }
 
+/// A field can specify the direction which its container does not.
 #[test]
-fn one_direction() -> Result<()> {
+fn both_directions() -> Result<()> {
     #[derive(Debug, PartialEq, Encode, Decode)]
     #[musli(packed)]
     #[musli(Binary, encode_only, as = Text)]
     struct Struct {
+        #[musli(Binary, decode_only, as = Text)]
         addr: Ipv4Addr,
+        #[musli(skip)]
+        skipped: u32,
     }
 
-    let data = musli::storage::to_vec(&Struct {
+    let value = Struct {
         addr: Ipv4Addr::LOCALHOST,
-    })?;
+        skipped: 0,
+    };
 
+    let data = musli::storage::to_vec(&value)?;
     assert_eq!(data, b"\x09127.0.0.1");
-    assert!(musli::storage::from_slice::<Struct>(&data).is_err());
+    assert_eq!(musli::storage::from_slice::<Struct>(&data)?, value);
     Ok(())
 }
 

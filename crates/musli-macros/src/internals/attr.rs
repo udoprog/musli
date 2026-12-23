@@ -69,13 +69,8 @@ pub(crate) enum Only {
 }
 
 impl Only {
-    /// The opposite direction.
-    pub(crate) fn other(self) -> Self {
-        match self {
-            Self::Encode => Self::Decode,
-            Self::Decode => Self::Encode,
-        }
-    }
+    /// Both directions.
+    pub(crate) const BOTH: [Self; 2] = [Self::Encode, Self::Decode];
 }
 
 #[derive(Default)]

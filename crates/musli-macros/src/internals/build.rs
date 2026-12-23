@@ -11,7 +11,9 @@ use crate::expander::{
     UnsizedMethod, VariantData, is_byte_slice,
 };
 
-use super::attr::{DefaultOrCustom, EnumTagging, FieldEncoding, ModeKind, MusliBound, Packing};
+use super::attr::{
+    DefaultOrCustom, EnumTagging, FieldEncoding, ModeIdent, ModeKind, MusliBound, Packing,
+};
 use super::mode::{ImportedMethod, ModePath};
 use super::name::NameAll;
 use super::{ATTR, Ctxt, Expansion, Mode, Only, Result, Tokens};
@@ -79,8 +81,7 @@ impl<'a> Build<'a> {
     /// Get the modes which the type parameter `param` has to support.
     ///
     /// These are the modes of the fields which mention it, or the default mode
-    /// of fields if there are none. A packed struct also needs the mode which a
-    /// field uses in the other direction to determine if it is bitwise.
+    /// of fields if there are none.
     pub(crate) fn param_modes(&self, param: &syn::Ident) -> Vec<ModePath<'a>> {
         let mut modes = Vec::new();
         let mut seen = HashSet::new();
@@ -95,15 +96,10 @@ impl<'a> Build<'a> {
                 continue;
             }
 
-            for mode in [Some(self.field_mode(f)), self.other_mode(f)]
-                .into_iter()
-                .flatten()
-            {
-                let mode = mode.mode_path;
+            let mode = f.as_mode.unwrap_or(self.mode.mode_path);
 
-                if seen.insert(mode.to_token_stream().to_string()) {
-                    modes.push(mode);
-                }
+            if seen.insert(mode.to_token_stream().to_string()) {
+                modes.push(mode);
             }
         }
 
@@ -112,40 +108,6 @@ impl<'a> Build<'a> {
         }
 
         modes
-    }
-
-    /// Get the mode which `f` uses in the direction being derived.
-    pub(crate) fn field_mode(&self, f: &Field<'a>) -> Mode<'a> {
-        match f.as_mode {
-            Some(path) => self.mode.with_path(path),
-            None => self.mode,
-        }
-    }
-
-    /// Get the mode which `f` uses in the other direction, if it differs from
-    /// the one used in this direction and is needed to determine if the type is
-    /// bitwise.
-    pub(crate) fn other_mode(&self, f: &Field<'a>) -> Option<Mode<'a>> {
-        let BuildData::Struct(st) = &self.data else {
-            return None;
-        };
-
-        if !matches!(st.packing, (_, Packing::Packed)) {
-            return None;
-        }
-
-        if !st.uses_traits(Only::Encode) || !st.uses_traits(Only::Decode) {
-            return None;
-        }
-
-        let mode = f.as_mode.unwrap_or(self.mode.mode_path);
-        let other = f.other_as_mode.unwrap_or(self.mode.mode_path);
-
-        if mode.to_token_stream().to_string() == other.to_token_stream().to_string() {
-            return None;
-        }
-
-        Some(self.mode.with_path(other))
     }
 
     /// Validate attributes.
@@ -278,15 +240,6 @@ impl<'a> Body<'a> {
     #[inline]
     pub(crate) fn unskipped_fields(&self) -> impl Iterator<Item = &Field<'a>> {
         self.all_fields.iter().filter(|f| f.skip.is_none())
-    }
-
-    /// Whether every field is known to implement the trait for the given
-    /// direction, which it doesn't have to if it uses a custom path.
-    pub(crate) fn uses_traits(&self, only: Only) -> bool {
-        self.all_fields.iter().all(|f| match only {
-            Only::Encode => f.encode_kind != FieldKind::Custom,
-            Only::Decode => f.decode_kind != FieldKind::Custom,
-        })
     }
 
     /// Construct field tests.
@@ -608,8 +561,6 @@ pub(crate) struct Field<'a> {
     pub(crate) index: usize,
     /// The mode to change to, if it is not the mode of the container.
     pub(crate) as_mode: Option<ModePath<'a>>,
-    /// The same as `as_mode`, but for the direction which is not being derived.
-    pub(crate) other_as_mode: Option<ModePath<'a>>,
     pub(crate) encode_path: (Span, DefaultOrCustom<'a>),
     pub(crate) decode_path: (Span, DefaultOrCustom<'a>),
     pub(crate) size_hint_path: Option<(Span, DefaultOrCustom<'a>)>,
@@ -950,15 +901,40 @@ fn container_as_mode<'a>(e: &'a Expander, mode: &Mode<'a>) -> Option<ModePath<'a
     ident.as_mode(mode)
 }
 
-/// The mode which a field changes to, if it is not the one of its container.
-fn field_as_mode<'a>(
-    e: &'a Expander,
-    data: &'a FieldData<'a>,
-    mode: &Mode<'a>,
-) -> Option<ModePath<'a>> {
-    match data.attr.as_mode(mode) {
-        Some((_, ident)) => ident.as_mode(mode),
-        None => container_as_mode(e, mode),
+/// Report a field which is encoded in one mode and decoded in another.
+///
+/// If the type of the field is only bitwise in one of them, arrays inside of it
+/// have their length encoded in one direction but not in the other. This can't be
+/// detected here, and might decode to the wrong value without an error.
+fn validate_field_mode<'a>(e: &'a Expander, data: &'a FieldData<'a>, mode: &Mode<'a>) {
+    let [encode, decode] = Only::BOTH.map(|only| Mode { only, ..*mode });
+
+    // A field which is skipped does not use its mode.
+    if data.attr.skip(&encode).is_some() || data.attr.skip(&decode).is_some() {
+        return;
+    }
+
+    let [encode, decode] = [&encode, &decode].map(|mode| {
+        data.attr
+            .as_mode(mode)
+            .or_else(|| e.type_attr.as_mode(mode))
+    });
+
+    let kind = |as_mode: Option<&'a (Span, ModeIdent)>| {
+        as_mode.map(|(_, ident)| &ident.kind).or(mode.kind)
+    };
+
+    if kind(encode) == kind(decode) {
+        return;
+    }
+
+    for (span, _) in [encode, decode].into_iter().flatten() {
+        e.cx.error_span(
+            *span,
+            format_args!(
+                "#[{ATTR}(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`"
+            ),
+        );
     }
 }
 
@@ -970,14 +946,12 @@ fn setup_field<'a>(
     patterns: Option<&mut Punctuated<syn::FieldPat, Token![,]>>,
     allocator: &syn::Type,
 ) -> Field<'a> {
-    let as_mode = field_as_mode(e, data, mode);
+    validate_field_mode(e, data, mode);
 
-    let other = Mode {
-        only: mode.only.other(),
-        ..*mode
+    let as_mode = match data.attr.as_mode(mode) {
+        Some((_, ident)) => ident.as_mode(mode),
+        None => container_as_mode(e, mode),
     };
-
-    let other_as_mode = field_as_mode(e, data, &other);
 
     let field_mode = match as_mode {
         Some(path) => mode.with_path(path),
@@ -1119,7 +1093,6 @@ fn setup_field<'a>(
         span: data.span,
         index: data.index,
         as_mode,
-        other_as_mode,
         encode_path,
         decode_path,
         size_hint_path,

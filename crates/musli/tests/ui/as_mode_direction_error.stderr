@@ -1,0 +1,47 @@
+error: #[musli(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`
+ --> tests/ui/as_mode_direction_error.rs:7:34
+  |
+7 |     #[musli(Binary, encode_only, as = Text)]
+  |                                  ^^
+
+error: #[musli(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`
+ --> tests/ui/as_mode_direction_error.rs:9:38
+  |
+9 |     #[musli(mode = Alt, decode_only, as = Binary)]
+  |                                      ^^
+
+error: #[musli(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`
+  --> tests/ui/as_mode_direction_error.rs:11:38
+   |
+11 |     #[musli(mode = Alt, encode_only, as = Binary)]
+   |                                      ^^
+
+error: #[musli(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`
+  --> tests/ui/as_mode_direction_error.rs:12:38
+   |
+12 |     #[musli(mode = Alt, decode_only, as = Text)]
+   |                                      ^^
+
+error: #[musli(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`
+  --> tests/ui/as_mode_direction_error.rs:17:34
+   |
+17 | #[musli(mode = Alt, encode_only, as = Binary)]
+   |                                  ^^
+
+error: #[musli(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`
+  --> tests/ui/as_mode_direction_error.rs:27:21
+   |
+27 | #[musli(mode = Alt, as = Binary)]
+   |                     ^^
+
+error: #[musli(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`
+  --> tests/ui/as_mode_direction_error.rs:29:38
+   |
+29 |     #[musli(mode = Alt, decode_only, as = Alt)]
+   |                                      ^^
+
+error: #[musli(as = <path>)] has to specify the same mode for encoding and decoding, use it without `encode_only` or `decode_only`
+  --> tests/ui/as_mode_direction_error.rs:36:34
+   |
+36 |     #[musli(Binary, encode_only, as = Text)]
+   |                                  ^^

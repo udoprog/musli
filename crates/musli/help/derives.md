@@ -89,6 +89,9 @@ The attributes only apply when implementing the `Encode` trait.
 An example where this is useful is if you want to apply `#[musli(untagged)]` in
 a different mode, but only for encoding.
 
+This can't be used to change the mode of a field in only one direction, see
+[`#[musli(as = <path>)]`](#muslias--path-1).
+
 <br>
 
 ##### Examples
@@ -112,6 +115,9 @@ enum Name<'a> {
 #### `#[musli(decode_only)]`
 
 The attributes only apply when implementing the `Decode` trait.
+
+This can't be used to change the mode of a field in only one direction, see
+[`#[musli(as = <path>)]`](#muslias--path-1).
 
 <br>
 
@@ -256,14 +262,13 @@ in a [custom mode](#modes) which their types do not support.
   variant is encoded and decoded in the mode `<path>`.
 * Type parameters have to support the modes of the fields which use them. One
   which is not used, or only by skipped fields, has to support `<path>`.
-* If this is limited by `encode_only` or `decode_only` in a packed struct, the
-  types of its fields and their type parameters have to support the modes of
-  [both directions](#muslias--path-1).
 * The names of fields and variants, and the tag of an enum, are still encoded in
   the mode of the container.
 
 It is an error if it has no effect, because the type has no fields or because
-`<path>` is the mode which is already in use.
+`<path>` is the mode which is already in use. It is also an error if a field
+would be encoded in one mode and decoded in another, because of `encode_only` or
+`decode_only`.
 
 <br>
 
@@ -493,8 +498,6 @@ Bitwise optimizations are disabled if:
   while another one is empty, such as `()`, and uses
   [`#[musli(default)]`](#muslidefault--path). This does not apply if the type of
   a field using `decode_with` is an array or empty.
-* Any field uses different modes for encoding and decoding, and is not bitwise in
-  both of them.
 
 <br>
 
@@ -1773,10 +1776,9 @@ Encode and decode the field in the mode `<path>`, instead of the mode of the
 container.
 
 This is needed in a [custom mode](#modes) when the type of the field does not
-support it. Every type should support [`Binary`] and [`Text`], so either of them
-can be used, except as described for packed structs below. Combine it with
-`#[musli(mode = <path>)]` to only change the mode of the field in the custom
-mode.
+support it. Every type should support [`Binary`] and [`Text`], so using either
+of them always works. Combine it with `#[musli(mode = <path>)]` to only change
+the mode of the field in the custom mode.
 
 To change the mode of every field, use
 [`#[musli(as = <path>)]`](#muslias--path) on the container. This attribute
@@ -1788,11 +1790,9 @@ parameter, the parameter has to support the mode which is specified instead of
 the mode of the container. For generic types which contain each other, this might
 have to be specified with `#[musli(bound = {..})]`.
 
-If this is limited by `encode_only` or `decode_only` in a packed struct, the type
-of the field and any type parameter it uses have to support both the mode used
-for encoding and the one used for decoding. This is the case even if only one of
-[`Encode`] and [`Decode`] is derived. If the type only supports one of the modes,
-leave out `encode_only` or `decode_only`.
+The field has to be encoded and decoded in the same mode, so it is an error if
+this is limited to one direction with `encode_only` or `decode_only`. This is
+also the case if only one of [`Encode`] and [`Decode`] is derived.
 
 <br>
 
