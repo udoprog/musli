@@ -387,6 +387,7 @@ where
     /// musli::alloc::default(|alloc| operate(alloc))?;
     /// # Ok::<_, musli::alloc::AllocError>(())
     /// ```
+    #[doc(hidden)]
     #[inline]
     pub fn into_raw_parts(self) -> (A::Alloc<T>, usize) {
         let this = ManuallyDrop::new(self);
@@ -444,6 +445,7 @@ where
     /// let b = Vec::<String, Global>::from_raw_parts(buf, 10);
     /// # Ok::<_, musli::alloc::AllocError>(())
     /// ```
+    #[doc(hidden)]
     #[inline]
     pub unsafe fn from_raw_parts(buf: A::Alloc<T>, len: usize) -> Self {
         debug_assert!(len <= buf.capacity());
@@ -473,6 +475,7 @@ where
     }
 
     /// Access a reference to the raw underlying allocation.
+    #[doc(hidden)]
     pub const fn raw(&self) -> &A::Alloc<T> {
         &self.buf
     }

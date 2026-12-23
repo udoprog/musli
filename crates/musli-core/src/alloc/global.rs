@@ -147,6 +147,7 @@ unsafe impl Allocator for Global {
 }
 
 /// A vector-backed allocation.
+#[doc(hidden)]
 pub struct GlobalAlloc<T> {
     /// Pointer to the allocated region.
     data: NonNull<T>,

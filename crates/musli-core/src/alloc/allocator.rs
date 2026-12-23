@@ -23,6 +23,7 @@ where
     fn new() -> Self;
 
     /// Clone an allocation.
+    #[doc(hidden)]
     fn clone_alloc<T>(alloc: &Self::Alloc<T>) -> Self::Alloc<T>;
 
     /// Construct an allocation from the given raw parts assuming they are
