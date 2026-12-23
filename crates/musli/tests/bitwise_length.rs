@@ -1,6 +1,10 @@
 //! Types which only have their length encoded when they are not bitwise, such as
 //! arrays, have to be encoded and decoded in the same way even if what they
 //! contain is bitwise in one direction only.
+//!
+//! Every combination of a type, what contains it and a format is compiled
+//! separately. So the types are chosen one by one for the code which they reach,
+//! and most of them only use the `packed` format.
 
 #![cfg(all(
     feature = "storage",
@@ -58,10 +62,25 @@ trait Type: Debug + Encode<Binary> + for<'de> Decode<'de, Binary, Global> {}
 
 impl<T> Type for T where T: Debug + Encode<Binary> + for<'de> Decode<'de, Binary, Global> {}
 
-/// Round trip a value through every format which copies bytes. Values are
-/// compared by how they are formatted since atomics can't be compared.
+/// Round trip a value through the `packed` format. Values are compared by how
+/// they are formatted since atomics can't be compared.
 #[track_caller]
 fn round_trip<T>(value: T)
+where
+    T: Type,
+{
+    let expected = format!("{value:?}");
+    let bytes = musli::packed::to_vec(&value).unwrap();
+
+    match musli::packed::from_slice::<T>(&bytes) {
+        Ok(actual) => assert_eq!(format!("{actual:?}"), expected, "{bytes:?}"),
+        Err(error) => panic!("{expected}: {error}: {bytes:?}"),
+    }
+}
+
+/// The same as `round_trip` for the other formats which copy bytes.
+#[track_caller]
+fn round_trip_in_other_formats<T>(value: T)
 where
     T: Type,
 {
@@ -81,7 +100,7 @@ where
         };
     }
 
-    check!(packed, storage, wire, descriptive);
+    check!(storage, wire, descriptive);
 
     let encoding = musli::value::Encoding::new().with_options::<NATIVE>();
     let encoded = encoding.encode(&value).unwrap();
@@ -96,22 +115,11 @@ fn same_bytes<T>(values: &[T])
 where
     T: Type,
 {
-    macro_rules! check {
-        ($($format:ident),*) => {
-            $({
-                let encoding = musli::$format::Encoding::new().with_options::<NATIVE>();
-
-                assert_eq!(
-                    encoding.to_vec(values).unwrap(),
-                    encoding.to_vec(&OneByOne(values)).unwrap(),
-                    "{}: {values:?}",
-                    stringify!($format),
-                );
-            })*
-        };
-    }
-
-    check!(packed, storage, wire, descriptive);
+    assert_eq!(
+        musli::packed::to_vec(values).unwrap(),
+        musli::packed::to_vec(&OneByOne(values)).unwrap(),
+        "{values:?}",
+    );
 }
 
 #[derive(Debug, Encode, Decode)]
@@ -124,9 +132,9 @@ struct One<T> {
 #[derive(Debug, Encode, Decode)]
 #[musli(packed)]
 #[repr(C)]
-struct WithBool<T> {
+struct WithChar<T> {
     a: T,
-    b: bool,
+    b: char,
 }
 
 #[derive(Debug, Encode, Decode)]
@@ -296,91 +304,87 @@ mod custom {
     }
 }
 
-fn containers<T>(new: impl Fn() -> T)
-where
-    T: Type,
-{
-    round_trip(new());
-    round_trip(vec![new(), new(), new()]);
-    round_trip([new(), new()]);
-    round_trip(vec![(new(), 1u8), (new(), 2)]);
-    round_trip(Box::new(new()));
-    round_trip(vec![Wrapping(new()), Wrapping(new())]);
-    same_bytes(&[new(), new()]);
+// Arrays of numbers are copied, unless something next to them can't be.
+#[test]
+fn both_directions() {
+    let array = [1u32, 2];
 
-    // Encoding `Some` of something empty is an error in the packed format.
-    if size_of::<T>() != 0 {
-        round_trip(Some(new()));
-    }
-}
+    round_trip(vec![array, array]);
+    round_trip(vec![(array, 1u8), (array, 2)]);
+    round_trip(Some(array));
+    round_trip(Box::new(array));
+    same_bytes(&[array, array]);
 
-fn structs<T>(new: impl Fn() -> T)
-where
-    T: Type,
-{
-    round_trip([One { a: new() }, One { a: new() }]);
-
-    let value = || WithBool { a: new(), b: true };
+    let value = || One { a: array };
     round_trip([value(), value()]);
 
-    let value = || WithUnit { a: new(), b: () };
+    let value = || WithChar { a: array, b: 'b' };
+    round_trip([value(), value()]);
+
+    let value = || WithUnit { a: array, b: () };
     round_trip([value(), value()]);
     same_bytes(&[value(), value()]);
 
-    let value = || WithDefault { a: new(), b: 2 };
+    let value = || WithDefault { a: array, b: 2 };
     round_trip([value(), value()]);
     same_bytes(&[[value(), value()]]);
 
-    let value = || WithDefaultUnit { a: new(), b: () };
+    let value = || WithDefaultUnit { a: array, b: () };
     round_trip([value(), value()]);
 
-    let value = || WithEncode { a: new(), b: 2 };
+    let value = || WithEncode { a: array, b: 2 };
     round_trip([value(), value()]);
 
-    let value = || WithDecode { a: new(), b: 2 };
+    let value = || WithDecode { a: array, b: 2 };
     round_trip([value(), value()]);
 
     let value = || WithDecodeAndUnit {
-        a: new(),
+        a: 1u32,
         b: 2,
         c: (),
     };
     round_trip([value(), value()]);
-
-    round_trip(PackedFields {
-        a: [new(), new()],
-        b: (new(), new()),
-    });
-
-    round_trip(Nested {
-        a: WithUnit { a: new(), b: () },
-        b: WithDefault { a: new(), b: 2 },
-        c: vec![new(), new()],
-    });
-}
-
-/// Test a type both on its own and in an array.
-fn all<T>(new: impl Copy + Fn() -> T)
-where
-    T: Type,
-{
-    containers(|| [new(), new()]);
-    structs(new);
-    structs(|| [new(), new()]);
-}
-
-#[test]
-fn both_directions() {
-    all(|| 0x01020304u32);
 }
 
 #[test]
 fn encode_only() {
-    all(|| true);
-    containers(|| ['a', 'b']);
-    structs(|| ['a', 'b']);
-    containers(|| [NonZero::<u64>::MIN, NonZero::<u64>::MAX]);
-    structs(|| [NonZero::<u64>::MIN, NonZero::<u64>::MAX]);
+    let array = [true, false];
+
+    round_trip(array);
+    round_trip(vec![array, array]);
+    round_trip(vec![(array, 1u8), (array, 2)]);
+    round_trip(Box::new(array));
+    same_bytes(&[array, array]);
+
+    let value = || One { a: array };
+    round_trip([value(), value()]);
+
+    // This is copied when encoded, but an array of it is not.
+    let value = || One { a: true };
+    round_trip([value(), value()]);
+    round_trip(vec![[value(), value()]]);
+
+    let value = || WithUnit { a: array, b: () };
+    round_trip([value(), value()]);
+
+    let value = || WithUnit { a: true, b: () };
+    round_trip([value(), value()]);
+
+    let value = || WithDefault { a: array, b: 2 };
+    round_trip([value(), value()]);
+
+    let value = || WithDefaultUnit { a: true, b: () };
+    round_trip([value(), value()]);
+
+    let value = || WithDecode { a: array, b: 2 };
+    round_trip([value(), value()]);
+
+    // These have their own implementations.
+    let number = NonZero::<u64>::MAX;
+    round_trip(vec![(['a', 'b'], [number, number])]);
+    let a = || WithDefaultUnit { a: 'a', b: () };
+    let b = || WithDefaultUnit { a: number, b: () };
+    round_trip(([a(), a()], [b(), b()]));
 }
 
 #[test]
@@ -388,16 +392,106 @@ fn encode_only() {
 fn decode_only() {
     use core::sync::atomic::AtomicU32;
 
-    all(|| AtomicU32::new(2));
+    let atomic = || AtomicU32::new(2);
+    let array = || [atomic(), atomic()];
+
+    round_trip(vec![array(), array()]);
+    round_trip(vec![(array(), 1u8), (array(), 2)]);
+    round_trip(Box::new(array()));
+    same_bytes(&[array(), array()]);
+
+    let value = || One { a: array() };
+    round_trip([value(), value()]);
+
+    let a = [Wrapping(atomic()), Wrapping(atomic())];
+    let b = [Saturating(atomic()), Saturating(atomic())];
+    round_trip(vec![(a, b)]);
+
+    let value = || WithChar { a: array(), b: 'b' };
+    round_trip([value(), value()]);
+
+    let value = || WithUnit { a: atomic(), b: () };
+    round_trip([value(), value()]);
+
+    let value = || WithDefault { a: array(), b: 2 };
+    round_trip([value(), value()]);
+
+    let value = || WithDefaultUnit { a: atomic(), b: () };
+    round_trip([value(), value()]);
+
+    let value = || WithEncode { a: array(), b: 2 };
+    round_trip([value(), value()]);
 }
 
 #[test]
 fn zero_sized() {
-    all(|| ());
-    containers(|| PhantomData::<u8>);
-    containers(|| Sequence(()));
-    containers(|| [0u32; 0]);
-    containers(|| [true; 0]);
+    round_trip(vec![[(), ()], [(), ()]]);
+    round_trip(vec![((), 1u8), ((), 2)]);
+    round_trip(vec![(PhantomData::<u8>, 1u8)]);
+    round_trip(vec![(Sequence(()), 1u8)]);
+    round_trip(vec![([true; 0], 1u8)]);
+    round_trip(Box::new(()));
+    round_trip([One { a: () }, One { a: () }]);
+    same_bytes(&[(), ()]);
+
+    // They only have a length if they are not copied.
+    let a = || WithChar {
+        a: Sequence(()),
+        b: 'b',
+    };
+    let b = || WithEncode {
+        a: Sequence(()),
+        b: 2,
+    };
+    let c = || WithEncode {
+        a: PhantomData::<u8>,
+        b: 2,
+    };
+    round_trip(([a(), a()], [b(), b()], [c(), c()]));
+
+    // An empty array does not depend on what it would contain.
+    let value = || WithUnit {
+        a: [true; 0],
+        b: (),
+    };
+    round_trip([value(), value()]);
+}
+
+fn packed_fields<T>(new: impl Fn() -> T) -> PackedFields<T> {
+    PackedFields {
+        a: [new(), new()],
+        b: (new(), new()),
+    }
+}
+
+fn nested<T>(new: impl Fn() -> T) -> Nested<T> {
+    Nested {
+        a: WithUnit { a: new(), b: () },
+        b: WithDefault { a: new(), b: 2 },
+        c: vec![new(), new()],
+    }
+}
+
+// Packs are encoded like the `packed` format in every format, but each has its
+// own way of getting to them. The ones in a `Value` also have their own decoder.
+#[test]
+fn packs() {
+    round_trip(nested(|| [1u32, 2]));
+    round_trip(nested(|| [true, false]));
+    round_trip_in_other_formats(nested(|| [1u32, 2]));
+    round_trip_in_other_formats(nested(|| [true, false]));
+    round_trip_in_other_formats(packed_fields(|| [1u32, 2]));
+    round_trip_in_other_formats(packed_fields(|| [true, false]));
+}
+
+// What is not packed is only copied by `storage`.
+#[test]
+fn other_formats() {
+    round_trip_in_other_formats(vec![[1u32, 2], [3, 4]]);
+    round_trip_in_other_formats(vec![[true, false], [true, true]]);
+
+    let value = || WithDefault { a: [1u32, 2], b: 2 };
+    round_trip_in_other_formats([value(), value()]);
 }
 
 /// Something which is encoded through a reference must have the same bytes as if
@@ -464,10 +558,7 @@ fn references() {
     same_as_owned(vec![Some(owned), None], vec![Some(a), None]);
     same_as_owned(BTreeMap::from([(1u8, owned)]), BTreeMap::from([(1u8, a)]));
 
-    let packed_owned = || PackedFields {
-        a: [owned, owned],
-        b: (owned, owned),
-    };
+    let packed_owned = || packed_fields(|| owned);
 
     let packed = PackedFieldsRef {
         a: [a, a],
@@ -538,7 +629,41 @@ fn wrappers() {
     round_trip(vec![Arc::new([1u32, 2]), Arc::new([3, 4])]);
     round_trip(Wrapping([1u32, 2]));
     round_trip(Saturating([1u32, 2]));
-    round_trip(Box::new(()));
+}
+
+// `Wrapping` and `Saturating` are bitwise if what they contain is.
+#[test]
+fn transparent_wrappers() {
+    let encode_only = [Wrapping(true), Wrapping(false)];
+    round_trip(vec![(encode_only, encode_only.map(|v| Saturating(v.0)))]);
+
+    let value = || WithDefault { a: 1u32, b: 2 };
+    let a = [Wrapping(value()), Wrapping(value())];
+    let b = [Saturating(value()), Saturating(value())];
+    round_trip(vec![(a, b)]);
+
+    // The length of an array is not part of a struct which is copied.
+    let array = [1u32, 2];
+
+    let a = || WithChar {
+        a: Wrapping(array),
+        b: 'b',
+    };
+    let b = || WithChar {
+        a: Saturating(array),
+        b: 'b',
+    };
+    round_trip(([a(), a()], [b(), b()]));
+
+    let a = || WithEncode {
+        a: Wrapping(array),
+        b: 2,
+    };
+    let b = || WithEncode {
+        a: Saturating(array),
+        b: 2,
+    };
+    round_trip(([a(), a()], [b(), b()]));
 }
 
 #[test]
@@ -569,42 +694,24 @@ fn field_modes() {
         d: (),
     };
 
-    round_trip(value());
     round_trip(vec![value(), value()]);
-    round_trip(container());
     round_trip(vec![container(), container()]);
 
-    macro_rules! check {
-        ($ty:ty, $value:expr, $($format:ident),*) => {
-            $({
-                let encoding = musli::$format::Encoding::new()
-                    .with_options::<NATIVE>()
-                    .with_mode::<Alt>();
+    let encoding = musli::packed::Encoding::new().with_mode::<Alt>();
 
-                let values: Vec<$ty> = vec![$value, $value];
-                let bytes = encoding.to_vec(&values).unwrap();
-                let actual = encoding.from_slice::<Vec<$ty>>(&bytes).unwrap();
-                assert_eq!(format!("{actual:?}"), format!("{values:?}"), "{}", stringify!($format));
-            })*
-        };
-    }
+    let values = vec![value(), value()];
+    let bytes = encoding.to_vec(&values).unwrap();
+    let actual = encoding
+        .from_slice::<Vec<WithAs<[u32; 2]>>>(&bytes)
+        .unwrap();
+    assert_eq!(format!("{actual:?}"), format!("{values:?}"));
 
-    check!(
-        WithAs<[u32; 2]>,
-        value(),
-        packed,
-        storage,
-        wire,
-        descriptive
-    );
-    check!(
-        ContainerAs<[u32; 2]>,
-        container(),
-        packed,
-        storage,
-        wire,
-        descriptive
-    );
+    let values = vec![container(), container()];
+    let bytes = encoding.to_vec(&values).unwrap();
+    let actual = encoding
+        .from_slice::<Vec<ContainerAs<[u32; 2]>>>(&bytes)
+        .unwrap();
+    assert_eq!(format!("{actual:?}"), format!("{values:?}"));
 }
 
 #[track_caller]
@@ -675,16 +782,6 @@ fn absent_default() {
 // path, so an empty field with a default value has to be encoded.
 #[test]
 fn custom_decode_and_default() {
-    /// Only `packed`, since the other formats use the same bytes for the struct.
-    fn check<T>(value: T)
-    where
-        T: Type,
-    {
-        let bytes = musli::packed::to_vec(&value).unwrap();
-        let actual = musli::packed::from_slice::<T>(&bytes).unwrap();
-        assert_eq!(format!("{actual:?}"), format!("{value:?}"));
-    }
-
     fn value<T, U>(a: T, b: u32) -> WithDecodeAndDefault<T, U>
     where
         U: Default,
@@ -700,12 +797,12 @@ fn custom_decode_and_default() {
     // This used to be decoded into the wrong value.
     round_trip((vec![value::<_, ()>(0u32, 0), value(0, 0)], vec![0u64, 0]));
 
-    check(vec![One {
+    round_trip(vec![One {
         a: [value::<_, ()>(1u32, 1), value(2, 2)],
     }]);
-    check(vec![value::<_, ()>([1u32, 2], 1), value([3, 4], 2)]);
-    check(vec![value::<_, PhantomData<u8>>(1u32, 1), value(2, 2)]);
-    check(vec![value::<_, [u32; 0]>(1u32, 1), value(2, 2)]);
+    round_trip(vec![value::<_, ()>([1u32, 2], 1), value([3, 4], 2)]);
+    round_trip(vec![value::<_, PhantomData<u8>>(1u32, 1), value(2, 2)]);
+    round_trip(vec![value::<_, [u32; 0]>(1u32, 1), value(2, 2)]);
 
     let [a, b, c] = [1u32, 2, 3].map(u32::to_ne_bytes);
     let empty = 0usize.to_ne_bytes();
