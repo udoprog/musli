@@ -72,7 +72,10 @@ impl ToTokens for ImportedMethod<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Mode<'a> {
+    /// Path to the crate, used to refer to the default modes.
+    pub(crate) prefix: &'a syn::Path,
     pub(crate) kind: Option<&'a ModeKind>,
     pub(crate) mode_path: ModePath<'a>,
     pub(crate) encode_packed_t: Import<'a>,
@@ -87,6 +90,14 @@ pub(crate) struct Mode<'a> {
 }
 
 impl<'a> Mode<'a> {
+    /// The same mode, but where the implementations of `path` are used.
+    pub(crate) fn with_path(&self, path: ModePath<'a>) -> Self {
+        Self {
+            mode_path: path,
+            ..*self
+        }
+    }
+
     /// Construct a typed encode call.
     pub(crate) fn encode_t_encode(&self, encoding: FieldEncoding) -> ImportedMethod<'a> {
         let (encode_t, name) = match encoding {

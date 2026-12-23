@@ -85,8 +85,11 @@ pub(crate) fn expand_encode_entry(b: &Build<'_>) -> Result<TokenStream> {
             continue;
         }
 
-        let mut bounds = Punctuated::new();
-        bounds.push(syn::parse_quote!(#encode_t<#mode_ident>));
+        let bounds = b
+            .param_modes(&t.ident)
+            .into_iter()
+            .map(|mode| -> syn::TypeParamBound { syn::parse_quote!(#encode_t<#mode>) })
+            .collect::<Punctuated<_, _>>();
 
         impl_generics
             .make_where_clause()
@@ -198,13 +201,16 @@ fn encode_default(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
 
     match st.packing {
         (_, Packing::Transparent) => {
+            let field = st.transparent_field()?;
+
             let Field {
                 encode_path: (_, encode_path),
                 access,
                 ..
-            } = st.transparent_field()?;
+            } = field;
 
-            encode = quote!(#encode_path(#access, #encoder_var)?);
+            let encoder = field.encoder(b.tokens, encoder_var);
+            encode = quote!(#encode_path(#access, #encoder)?);
         }
         (_, Packing::Packed) => {
             let decls = st.field_tests(b.tokens);
@@ -357,16 +363,20 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
                 return Err(());
             }
             (_, Packing::Packed) => {
+                let encoder = f.encoder(b.tokens, &sequence_decoder_var);
+
                 encode = quote! {{
                     #enter
 
                     let #sequence_decoder_var = #sequence_encoder_t::encode_next(#encoder_var)?;
-                    #encode_path(#access, #sequence_decoder_var)?;
+                    #encode_path(#access, #encoder)?;
 
                     #leave
                 }};
             }
             (_, Packing::Tagged) => {
+                let encoder = f.encoder(b.tokens, &value_encoder_var);
+
                 encode = quote! {{
                     #enter
 
@@ -374,7 +384,7 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
                         let #field_encoder_var = #entry_encoder_t::encode_key(#pair_encoder_var)?;
                         #encode_name(#field_name_expr, #field_encoder_var)?;
                         let #value_encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
-                        #encode_path(#access, #value_encoder_var)?;
+                        #encode_path(#access, #encoder)?;
                         #result::Ok(())
                     })?;
 
@@ -674,12 +684,14 @@ fn encode_internal_variant(
 
         match v.st.packing {
             (_, Packing::Transparent) => {
+                let field = v.st.transparent_field()?;
+
                 let Field {
                     access,
                     size_hint_path,
                     encode_path: (_, encode_path),
                     ..
-                } = v.st.transparent_field()?;
+                } = field;
 
                 let Some((_, path)) = size_hint_path else {
                     encode = quote! {
@@ -697,9 +709,11 @@ fn encode_internal_variant(
                 len.expressions.push(quote!(1));
                 len.expressions.push(quote!(#path(#access)?));
 
+                let encoder = field.encoder(b.tokens, encoder_var);
+
                 inner_encode = quote! {
                     let #encoder_var = #map_encoder_t::as_encoder(#encoder_var);
-                    #encode_path(#access, #encoder_var)?;
+                    #encode_path(#access, #encoder)?;
                 };
 
                 size_hint = quote!(#option::Some(#len));

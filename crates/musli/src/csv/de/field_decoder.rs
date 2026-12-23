@@ -94,8 +94,25 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = FieldDecoder<P, C, N>
+    where
+        N: 'static;
     type DecodeSome = Self;
     type DecodeVariant = FieldVariantDecoder<P, C, M>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(FieldDecoder {
+            cx: self.cx,
+            parser: self.parser,
+            cfg: self.cfg,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {
@@ -426,10 +443,25 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = EmptyDecoder<C, N>
+    where
+        N: 'static;
     type DecodePack = Self;
     type DecodeSequence = Self;
     type DecodeMap = Self;
     type DecodeMapEntries = Self;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(EmptyDecoder {
+            cx: self.cx,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

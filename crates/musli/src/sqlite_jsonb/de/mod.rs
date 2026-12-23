@@ -217,6 +217,10 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = JsonbDecoder<P, C, N>
+    where
+        N: 'static;
     type TryClone = JsonbDecoder<P::TryClone, C, M>;
     type DecodeBuffer = IntoValueDecoder<BUFFER_OPTIONS, C, C::Allocator, M>;
     type DecodePack = JsonbSequenceDecoder<SliceCursor<'de>, C, M>;
@@ -225,6 +229,18 @@ where
     type DecodeMap = JsonbObjectDecoder<SliceCursor<'de>, C, M>;
     type DecodeMapEntries = JsonbObjectDecoder<SliceCursor<'de>, C, M>;
     type DecodeVariant = JsonbVariantDecoder<SliceCursor<'de>, C, M>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(JsonbDecoder {
+            cx: self.cx,
+            cursor: self.cursor,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

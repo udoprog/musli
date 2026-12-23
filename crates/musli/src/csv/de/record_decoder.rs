@@ -148,12 +148,31 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = RecordDecoder<P, C, N, S>
+    where
+        N: 'static;
     type DecodePack = FieldsDecoder<P, C, M, S>;
     type DecodeSequence = FieldsDecoder<P, C, M, S>;
     type DecodeMap = FieldsDecoder<P, C, M, S>;
     type DecodeMapEntries = FieldsDecoder<P, C, M, S>;
     type DecodeSome = Self;
     type DecodeVariant = RecordVariantDecoder<P, C, M, S>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(RecordDecoder {
+            cx: self.cx,
+            parser: self.parser,
+            cfg: self.cfg,
+            doc: self.doc,
+            started: self.started,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

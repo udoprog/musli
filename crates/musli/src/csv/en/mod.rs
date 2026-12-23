@@ -163,7 +163,10 @@ where
 }
 
 /// The encoder for a whole CSV document.
-pub(crate) struct CsvEncoder<'v, W, C, M, V>
+///
+/// The mode of `value` is `H`, which is different from `M` once the mode has
+/// been changed.
+pub(crate) struct CsvEncoder<'v, W, C, M, V, H = M>
 where
     V: ?Sized,
 {
@@ -171,7 +174,7 @@ where
     writer: W,
     cfg: Config,
     value: &'v V,
-    _marker: PhantomData<M>,
+    _marker: PhantomData<(M, H)>,
 }
 
 impl<'v, W, C, M, V> CsvEncoder<'v, W, C, M, V>
@@ -192,38 +195,63 @@ where
             _marker: PhantomData,
         }
     }
+}
 
+impl<'v, W, C, M, V, H> CsvEncoder<'v, W, C, M, V, H>
+where
+    V: ?Sized,
+{
     /// Encode the document as a single record.
     #[inline]
-    fn record(self) -> Result<RecordEncoder<'v, W, C, M, V, EncState>, C::Error> {
-        Ok(RecordEncoder::new(
-            self.cx,
-            self.writer,
-            self.cfg,
-            EncState::new(),
-            Some(self.value),
-            Pass::Value,
-        ))
+    fn record(self) -> RecordEncoder<'v, W, C, M, V, EncState, H> {
+        RecordEncoder {
+            cx: self.cx,
+            writer: self.writer,
+            cfg: self.cfg,
+            state: EncState::new(),
+            value: Some(self.value),
+            pass: Pass::Value,
+            _marker: PhantomData,
+        }
     }
 }
 
 #[crate::trait_defaults(crate)]
-impl<'v, W, C, M, V> Encoder for CsvEncoder<'v, W, C, M, V>
+impl<'v, W, C, M, V, H> Encoder for CsvEncoder<'v, W, C, M, V, H>
 where
     W: Writer,
     C: Context,
     M: 'static,
-    V: ?Sized + Encode<M>,
+    H: 'static,
+    V: ?Sized + Encode<H>,
 {
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = CsvEncoder<'v, W, C, N, V, H>
+    where
+        N: 'static;
     type EncodePack = DocumentEncoder<W, C, M>;
     type EncodeSome = Self;
     type EncodeSequence = DocumentEncoder<W, C, M>;
     type EncodeMap = FieldsEncoder<W, C, M, EncState>;
     type EncodeMapEntries = FieldsEncoder<W, C, M, EncState>;
     type EncodeVariant = FieldVariantEncoder<Sink<W>, C, M, EndRecord<EncState>>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(CsvEncoder {
+            cx: self.cx,
+            writer: self.writer,
+            cfg: self.cfg,
+            value: self.value,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {
@@ -246,102 +274,102 @@ where
 
     #[inline]
     fn encode_bool(self, value: bool) -> Result<(), Self::Error> {
-        self.record()?.encode_bool(value)
+        self.record().encode_bool(value)
     }
 
     #[inline]
     fn encode_char(self, value: char) -> Result<(), Self::Error> {
-        self.record()?.encode_char(value)
+        self.record().encode_char(value)
     }
 
     #[inline]
     fn encode_u8(self, value: u8) -> Result<(), Self::Error> {
-        self.record()?.encode_u8(value)
+        self.record().encode_u8(value)
     }
 
     #[inline]
     fn encode_u16(self, value: u16) -> Result<(), Self::Error> {
-        self.record()?.encode_u16(value)
+        self.record().encode_u16(value)
     }
 
     #[inline]
     fn encode_u32(self, value: u32) -> Result<(), Self::Error> {
-        self.record()?.encode_u32(value)
+        self.record().encode_u32(value)
     }
 
     #[inline]
     fn encode_u64(self, value: u64) -> Result<(), Self::Error> {
-        self.record()?.encode_u64(value)
+        self.record().encode_u64(value)
     }
 
     #[inline]
     fn encode_u128(self, value: u128) -> Result<(), Self::Error> {
-        self.record()?.encode_u128(value)
+        self.record().encode_u128(value)
     }
 
     #[inline]
     fn encode_i8(self, value: i8) -> Result<(), Self::Error> {
-        self.record()?.encode_i8(value)
+        self.record().encode_i8(value)
     }
 
     #[inline]
     fn encode_i16(self, value: i16) -> Result<(), Self::Error> {
-        self.record()?.encode_i16(value)
+        self.record().encode_i16(value)
     }
 
     #[inline]
     fn encode_i32(self, value: i32) -> Result<(), Self::Error> {
-        self.record()?.encode_i32(value)
+        self.record().encode_i32(value)
     }
 
     #[inline]
     fn encode_i64(self, value: i64) -> Result<(), Self::Error> {
-        self.record()?.encode_i64(value)
+        self.record().encode_i64(value)
     }
 
     #[inline]
     fn encode_i128(self, value: i128) -> Result<(), Self::Error> {
-        self.record()?.encode_i128(value)
+        self.record().encode_i128(value)
     }
 
     #[inline]
     fn encode_usize(self, value: usize) -> Result<(), Self::Error> {
-        self.record()?.encode_usize(value)
+        self.record().encode_usize(value)
     }
 
     #[inline]
     fn encode_isize(self, value: isize) -> Result<(), Self::Error> {
-        self.record()?.encode_isize(value)
+        self.record().encode_isize(value)
     }
 
     #[inline]
     fn encode_f32(self, value: f32) -> Result<(), Self::Error> {
-        self.record()?.encode_f32(value)
+        self.record().encode_f32(value)
     }
 
     #[inline]
     fn encode_f64(self, value: f64) -> Result<(), Self::Error> {
-        self.record()?.encode_f64(value)
+        self.record().encode_f64(value)
     }
 
     #[inline]
     fn encode_string(self, value: &str) -> Result<(), Self::Error> {
-        self.record()?.encode_string(value)
+        self.record().encode_string(value)
     }
 
     #[inline]
     fn encode_empty(self) -> Result<(), Self::Error> {
-        self.record()?.encode_empty()
+        self.record().encode_empty()
     }
 
     #[inline]
     fn encode_bytes(self, bytes: &[u8]) -> Result<(), Self::Error> {
-        self.record()?.encode_bytes(bytes)
+        self.record().encode_bytes(bytes)
     }
 
     #[inline]
     fn encode_variant(self) -> Result<Self::EncodeVariant, Self::Error> {
-        self.record()?.encode_variant()
+        self.record().encode_variant()
     }
 
     #[inline]
@@ -366,12 +394,12 @@ where
 
     #[inline]
     fn encode_map(self, hint: impl MapHint) -> Result<Self::EncodeMap, Self::Error> {
-        self.record()?.encode_map(hint)
+        self.record().encode_map(hint)
     }
 
     #[inline]
     fn encode_map_entries(self, hint: impl MapHint) -> Result<Self::EncodeMapEntries, Self::Error> {
-        self.record()?.encode_map_entries(hint)
+        self.record().encode_map_entries(hint)
     }
 }
 
@@ -440,8 +468,9 @@ type SingleField<W, C, M, S> = FieldEncoder<Sink<W>, C, M, EndRecord<S>>;
 /// Encoder for a single record.
 ///
 /// If `value` is set, it refers to the value being encoded which is used to
-/// write the header row if one is needed.
-pub(crate) struct RecordEncoder<'v, W, C, M, V, S>
+/// write the header row if one is needed. Its mode is `H`, which is different
+/// from `M` once the mode has been changed.
+pub(crate) struct RecordEncoder<'v, W, C, M, V, S, H = M>
 where
     V: ?Sized,
 {
@@ -451,7 +480,7 @@ where
     state: S,
     value: Option<&'v V>,
     pass: Pass,
-    _marker: PhantomData<M>,
+    _marker: PhantomData<(M, H)>,
 }
 
 impl<'v, W, C, M, V, S> RecordEncoder<'v, W, C, M, V, S>
@@ -482,7 +511,17 @@ where
             _marker: PhantomData,
         }
     }
+}
 
+impl<'v, W, C, M, V, S, H> RecordEncoder<'v, W, C, M, V, S, H>
+where
+    W: Writer,
+    C: Context,
+    M: 'static,
+    H: 'static,
+    V: ?Sized + Encode<H>,
+    S: BorrowMut<EncState>,
+{
     /// Begin encoding the record, writing a header row first if needed.
     #[inline]
     fn begin(&mut self) -> Result<(), C::Error> {
@@ -504,7 +543,7 @@ where
             ));
         };
 
-        value.encode(RecordEncoder::<_, _, M, V, _>::new(
+        value.encode(RecordEncoder::<_, _, H, V, _>::new(
             self.cx,
             self.writer.borrow_mut(),
             self.cfg,
@@ -564,23 +603,44 @@ where
 }
 
 #[crate::trait_defaults(crate)]
-impl<'v, W, C, M, V, S> Encoder for RecordEncoder<'v, W, C, M, V, S>
+impl<'v, W, C, M, V, S, H> Encoder for RecordEncoder<'v, W, C, M, V, S, H>
 where
     W: Writer,
     C: Context,
     M: 'static,
-    V: ?Sized + Encode<M>,
+    H: 'static,
+    V: ?Sized + Encode<H>,
     S: BorrowMut<EncState>,
 {
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = RecordEncoder<'v, W, C, N, V, S, H>
+    where
+        N: 'static;
     type EncodePack = FieldsEncoder<W, C, M, S>;
     type EncodeSome = Self;
     type EncodeSequence = FieldsEncoder<W, C, M, S>;
     type EncodeMap = FieldsEncoder<W, C, M, S>;
     type EncodeMapEntries = FieldsEncoder<W, C, M, S>;
     type EncodeVariant = FieldVariantEncoder<Sink<W>, C, M, EndRecord<S>>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(RecordEncoder {
+            cx: self.cx,
+            writer: self.writer,
+            cfg: self.cfg,
+            state: self.state,
+            value: self.value,
+            pass: self.pass,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

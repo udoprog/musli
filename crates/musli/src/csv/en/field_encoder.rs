@@ -126,8 +126,26 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = FieldEncoder<W, C, N, E>
+    where
+        N: 'static;
     type EncodeSome = Self;
     type EncodeVariant = FieldVariantEncoder<W, C, M, E>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(FieldEncoder {
+            cx: self.cx,
+            writer: self.writer,
+            cfg: self.cfg,
+            end: self.end,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {
@@ -405,10 +423,25 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = EmptyEncoder<C, N>
+    where
+        N: 'static;
     type EncodePack = EmptyEncoder<C, M>;
     type EncodeSequence = EmptyEncoder<C, M>;
     type EncodeMap = EmptyEncoder<C, M>;
     type EncodeMapEntries = EmptyEncoder<C, M>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(EmptyEncoder {
+            cx: self.cx,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

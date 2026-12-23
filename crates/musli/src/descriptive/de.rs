@@ -251,6 +251,10 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = SelfDecoder<OPT, R, C, N>
+    where
+        N: 'static;
     type TryClone = SelfDecoder<OPT, R::TryClone, C, M>;
     type DecodeBuffer = IntoValueDecoder<BUFFER_OPTIONS, C, C::Allocator, M>;
     type DecodePack = SelfDecoder<OPT, Limit<R>, C, M>;
@@ -259,6 +263,18 @@ where
     type DecodeMap = RemainingSelfDecoder<OPT, R, C, M>;
     type DecodeMapEntries = RemainingSelfDecoder<OPT, R, C, M>;
     type DecodeVariant = Self;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(SelfDecoder {
+            cx: self.cx,
+            reader: self.reader,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

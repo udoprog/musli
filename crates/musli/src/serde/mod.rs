@@ -12,6 +12,28 @@
 //!
 //! [`serde`]: https://serde.rs
 //!
+//! Serde only knows whether a format is [human readable], which is the case for
+//! the [`Text`] mode. Since a custom mode is neither, the field has to specify
+//! which mode to use instead:
+//!
+//! ```
+//! use musli::{Encode, Decode};
+//! use url::Url;
+//!
+//! enum Packed {}
+//!
+//! #[derive(Encode, Decode)]
+//! #[musli(mode = Packed, packed)]
+//! struct Link {
+//!     #[musli(with = musli::serde)]
+//!     #[musli(mode = Packed, as = Binary)]
+//!     url: Url,
+//! }
+//! ```
+//!
+//! [`Text`]: crate::mode::Text
+//! [human readable]: serde::Serializer::is_human_readable
+//!
 //! <br>
 //!
 //! ## Examples
@@ -99,6 +121,7 @@ use serde::{Deserialize, Serialize};
 use self::de::Deserializer;
 use self::ser::Serializer;
 
+use crate::mode::DefaultMode;
 use crate::{Decoder, Encoder};
 
 /// Encode the given serde value `T` to the given [`Encoder`] using the serde
@@ -131,11 +154,11 @@ use crate::{Decoder, Encoder};
 #[inline]
 pub fn encode<E, T>(value: &T, encoder: E) -> Result<(), E::Error>
 where
-    E: Encoder,
+    E: Encoder<Mode: DefaultMode>,
     T: Serialize,
 {
     let cx = encoder.cx();
-    let serializer = Serializer::new(encoder);
+    let serializer = Serializer::<E::Mode, _>::new(encoder);
     value.serialize(serializer).map_err(error::err(cx))
 }
 
@@ -169,10 +192,10 @@ where
 #[inline]
 pub fn decode<'de, D, T>(decoder: D) -> Result<T, D::Error>
 where
-    D: Decoder<'de>,
+    D: Decoder<'de, Mode: DefaultMode>,
     T: Deserialize<'de>,
 {
     let cx = decoder.cx();
-    let deserializer = Deserializer::new(decoder);
+    let deserializer = Deserializer::<D::Mode, _>::new(decoder);
     T::deserialize(deserializer).map_err(error::err(cx))
 }

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::Token;
 use syn::punctuated::Punctuated;
@@ -12,7 +12,7 @@ use crate::expander::{
 };
 
 use super::attr::{DefaultOrCustom, EnumTagging, FieldEncoding, ModeKind, MusliBound, Packing};
-use super::mode::ImportedMethod;
+use super::mode::{ImportedMethod, ModePath};
 use super::name::NameAll;
 use super::{ATTR, Ctxt, Expansion, Mode, Only, Result, Tokens};
 
@@ -73,7 +73,39 @@ pub(crate) struct Build<'a> {
     pub(crate) p: Parameters,
 }
 
-impl Build<'_> {
+impl<'a> Build<'a> {
+    /// Get the modes which the type parameter `param` has to support.
+    ///
+    /// These are the modes of the fields which mention it, or the mode being
+    /// implemented if there are none.
+    pub(crate) fn param_modes(&self, param: &syn::Ident) -> Vec<ModePath<'a>> {
+        let mut modes = Vec::new();
+        let mut seen = HashSet::new();
+
+        let bodies = match &self.data {
+            BuildData::Struct(st) => vec![&**st],
+            BuildData::Enum(en) => en.variants.iter().map(|v| &v.st).collect(),
+        };
+
+        for f in bodies.into_iter().flat_map(|st| st.unskipped_fields()) {
+            if !mentions(f.ty.to_token_stream(), param) {
+                continue;
+            }
+
+            let mode = f.as_mode.unwrap_or(self.mode.mode_path);
+
+            if seen.insert(mode.to_token_stream().to_string()) {
+                modes.push(mode);
+            }
+        }
+
+        if modes.is_empty() {
+            modes.push(self.mode.mode_path);
+        }
+
+        modes
+    }
+
     /// Validate encode attributes.
     pub(crate) fn validate_encode(&self) -> Result<()> {
         self.validate(Only::Encode)
@@ -499,6 +531,8 @@ pub(crate) struct Variant<'a> {
 pub(crate) struct Field<'a> {
     pub(crate) span: Span,
     pub(crate) index: usize,
+    /// The mode to change to, if it is not the mode of the container.
+    pub(crate) as_mode: Option<ModePath<'a>>,
     pub(crate) encode_path: (Span, DefaultOrCustom<'a>),
     pub(crate) decode_path: (Span, DefaultOrCustom<'a>),
     pub(crate) size_hint_path: Option<(Span, DefaultOrCustom<'a>)>,
@@ -527,6 +561,26 @@ pub(crate) enum SkipEncodingIf<'a> {
 }
 
 impl Field<'_> {
+    /// Change the mode of `encoder` to the one used by the field.
+    pub(crate) fn encoder(&self, tokens: &Tokens<'_>, encoder: &syn::Ident) -> TokenStream {
+        let Tokens { encoder_t, .. } = tokens;
+
+        match self.as_mode {
+            Some(mode) => quote!(#encoder_t::with_mode::<#mode>(#encoder)?),
+            None => quote!(#encoder),
+        }
+    }
+
+    /// Change the mode of `decoder` to the one used by the field.
+    pub(crate) fn decoder(&self, tokens: &Tokens<'_>, decoder: &syn::Ident) -> TokenStream {
+        let Tokens { decoder_t, .. } = tokens;
+
+        match self.as_mode {
+            Some(mode) => quote!(#decoder_t::with_mode::<#mode>(#decoder)?),
+            None => quote!(#decoder),
+        }
+    }
+
     /// If the field is skipped, set up the expression which initializes the
     /// field to its default value.
     pub(crate) fn init_default(&self, b: &Build<'_>) -> Option<TokenStream> {
@@ -802,6 +856,7 @@ fn setup_field<'a>(
     patterns: Option<&mut Punctuated<syn::FieldPat, Token![,]>>,
     allocator: &syn::Type,
 ) -> Field<'a> {
+    let as_mode = data.attr.as_mode_expanded(mode);
     let encode_path = data.attr.encode_path_expanded(mode, data.span);
     let decode_path = data.attr.decode_path_expanded(mode, data.span, allocator);
     let size_hint_path = data.attr.size_hint_path_expanded(mode, data.span);
@@ -923,6 +978,7 @@ fn setup_field<'a>(
     Field {
         span: data.span,
         index: data.index,
+        as_mode,
         encode_path,
         decode_path,
         size_hint_path,
@@ -1047,6 +1103,15 @@ pub(crate) fn existing_bounds<'a>(
     }
 
     idents
+}
+
+/// Test if `ident` is used anywhere in `tokens`.
+fn mentions(tokens: TokenStream, ident: &syn::Ident) -> bool {
+    tokens.into_iter().any(|tt| match tt {
+        TokenTree::Group(group) => mentions(group.stream(), ident),
+        TokenTree::Ident(other) => other == *ident,
+        _ => false,
+    })
 }
 
 /// Set the span of every token in `tokens`, so that errors in a generated call

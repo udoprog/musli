@@ -200,6 +200,10 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = JsonDecoder<P, C, N>
+    where
+        N: 'static;
     type TryClone = JsonDecoder<P::TryClone, C, M>;
     type DecodeBuffer = IntoValueDecoder<BUFFER_OPTIONS, C, C::Allocator, M>;
     type DecodePack = JsonSequenceDecoder<P, C, M>;
@@ -208,6 +212,18 @@ where
     type DecodeMapEntries = JsonObjectDecoder<P, C, M>;
     type DecodeSome = JsonDecoder<P, C, M>;
     type DecodeVariant = JsonVariantDecoder<P, C, M>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(JsonDecoder {
+            cx: self.cx,
+            parser: self.parser,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

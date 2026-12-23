@@ -102,6 +102,10 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = ValueEncoder<'out, OPT, O, C, N>
+    where
+        N: 'static;
     type EncodeSome = ValueEncoder<'out, OPT, O, C, M>;
     type EncodePack = PackValueEncoder<'out, OPT, O, C, M>;
     type EncodeSequence = SequenceValueEncoder<'out, OPT, O, C, M>;
@@ -110,6 +114,19 @@ where
     type EncodeVariant = VariantValueEncoder<'out, OPT, O, C, M>;
     type EncodeSequenceVariant = VariantSequenceEncoder<'out, OPT, O, C, M>;
     type EncodeMapVariant = VariantStructEncoder<'out, OPT, O, C, M>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(ValueEncoder {
+            cx: self.cx,
+            some: self.some,
+            output: self.output,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

@@ -49,6 +49,10 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = StorageEncoder<'a, OPT, PACK, W, C, N>
+    where
+        N: 'static;
     type EncodePack = StorageEncoder<'a, OPT, true, W, C, M>;
     type EncodeSome = Self;
     type EncodeSequence = Self;
@@ -57,6 +61,18 @@ where
     type EncodeVariant = Self;
     type EncodeSequenceVariant = Self;
     type EncodeMapVariant = Self;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(StorageEncoder {
+            cx: self.cx,
+            writer: self.writer,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

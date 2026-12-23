@@ -54,7 +54,23 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type WithMode<N>
+        = JsonbKeyDecoder<P, C, N>
+    where
+        N: 'static;
     type TryClone = JsonbKeyDecoder<P::TryClone, C, M>;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(JsonbKeyDecoder {
+            cx: self.cx,
+            cursor: self.cursor,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {

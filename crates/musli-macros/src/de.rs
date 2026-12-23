@@ -113,8 +113,13 @@ pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
             continue;
         }
 
-        let mut bounds = Punctuated::new();
-        bounds.push(syn::parse_quote!(#decode_t<#lt, #mode_ident, #allocator>));
+        let bounds = b
+            .param_modes(&t.ident)
+            .into_iter()
+            .map(|mode| -> syn::TypeParamBound {
+                syn::parse_quote!(#decode_t<#lt, #mode, #allocator>)
+            })
+            .collect::<Punctuated<_, _>>();
 
         generics
             .make_where_clause()
@@ -1244,8 +1249,10 @@ fn decode_tagged(
                     }
                 });
 
+                let decoder = f.decoder(b.tokens, &struct_decoder_var);
+
                 let decode = quote! {
-                    #var = #option::Some(#decode_path(#struct_decoder_var)?);
+                    #var = #option::Some(#decode_path(#decoder)?);
                 };
 
                 fields_with.push((f, decode, (enter, leave)));
@@ -1570,7 +1577,8 @@ fn decode_transparent(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Tok
             let init = if let Some(init) = f.init_default(b) {
                 init
             } else {
-                quote!(#decode_path(#decoder_var)?)
+                let decoder = f.decoder(b.tokens, decoder_var);
+                quote!(#decode_path(#decoder)?)
             };
 
             quote!(#member: #init)
@@ -1629,11 +1637,13 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
             continue;
         }
 
+        let decoder = f.decoder(b.tokens, &field_decoder);
+
         let Some((span, path)) = default_attr else {
             assign.push(quote! {
                 #member: {
                     let #field_decoder = #pack_decoder_t::decode_next(#pack)?;
-                    #decode_path(#field_decoder)?
+                    #decode_path(#decoder)?
                 }
             });
 
@@ -1650,7 +1660,7 @@ fn decode_packed(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
                 // Stored in a variable so that the borrow of the pack ends
                 // before the next field is decoded.
                 let #field_value = match #pack_decoder_t::try_decode_next(#pack)? {
-                    #option::Some(#field_decoder) => #decode_path(#field_decoder)?,
+                    #option::Some(#field_decoder) => #decode_path(#decoder)?,
                     #option::None => #default,
                 };
 

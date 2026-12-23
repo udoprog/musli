@@ -42,6 +42,22 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type WithMode<N>
+        = JsonObjectKeyEncoder<W, C, N>
+    where
+        N: 'static;
+
+    #[inline]
+    fn with_mode<N>(self) -> Result<Self::WithMode<N>, Self::Error>
+    where
+        N: 'static,
+    {
+        Ok(JsonObjectKeyEncoder {
+            cx: self.cx,
+            writer: self.writer,
+            _marker: PhantomData,
+        })
+    }
 
     #[inline]
     fn cx(&self) -> Self::Cx {
