@@ -68,6 +68,16 @@ pub(crate) enum Only {
     Decode,
 }
 
+impl Only {
+    /// The opposite direction.
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::Encode => Self::Decode,
+            Self::Decode => Self::Encode,
+        }
+    }
+}
+
 #[derive(Default)]
 struct OneOf<T> {
     encode: T,
