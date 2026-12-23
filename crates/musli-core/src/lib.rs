@@ -83,6 +83,9 @@ pub use musli_macros as __macros;
 /// will be defaulted to any type parameters which starts with the uppercase `C`
 /// or `M` respectively if the trait uses them.
 ///
+/// An item with a `#[cfg(..)]` attribute is defaulted in the configurations
+/// where it is not active.
+///
 /// # Examples
 ///
 /// Implementing `Decoder`:
