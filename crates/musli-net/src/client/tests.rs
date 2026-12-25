@@ -302,7 +302,7 @@ fn negotiated(service: &mut Service<MockImpl>) {
     let header = api::ResponseHeader {
         version: api::VERSION,
         serial,
-        broadcast: 0,
+        broadcast: None,
         error: 0,
         format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
@@ -745,7 +745,7 @@ async fn receives_while_sending() {
     let header = api::ResponseHeader {
         version: api::VERSION,
         serial: 0,
-        broadcast: <MockTick as api::Broadcast>::ID.get(),
+        broadcast: Some(<MockTick as api::Broadcast>::ID),
         error: 0,
         format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
@@ -823,7 +823,7 @@ async fn channel_nobody_took_is_closed() {
     let header = api::ResponseHeader {
         version: api::VERSION,
         serial: 1,
-        broadcast: 0,
+        broadcast: None,
         error: 0,
         format: 0,
         channel: ChannelId::from_u16(7),
@@ -856,7 +856,7 @@ async fn unknown_format_fails_the_request() {
     let header = api::ResponseHeader {
         version: api::VERSION,
         serial: 100,
-        broadcast: 0,
+        broadcast: None,
         error: 0,
         format: 200,
         channel: ChannelId::NONE,

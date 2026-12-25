@@ -1,16 +1,16 @@
 error: `crate` is specified more than once
- --> tests/ui/crate-error.rs:4:9
+ --> tests/ui/crate-error.rs:4:18
   |
 4 |         #![musli(crate = other)]
-  |         ^
+  |                  ^^^^^
 
-error: Unsupported attribute, expected `crate`
+error: Unsupported attribute, expected `crate`, `namespace` or `vis`
   --> tests/ui/crate-error.rs:10:18
    |
 10 |         #![musli(path = renamed)]
    |                  ^^^^
 
-error: Unsupported inner attribute, expected `#![musli(crate = <path>)]`
+error: Unsupported inner attribute, expected `#![musli(...)]`
   --> tests/ui/crate-error.rs:16:9
    |
 16 |         #![allow(unused)]

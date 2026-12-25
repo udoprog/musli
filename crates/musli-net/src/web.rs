@@ -1569,7 +1569,7 @@ where
         let header = api::RequestHeader {
             version: api::VERSION,
             serial,
-            id: <T::Endpoint as api::Endpoint>::ID.get(),
+            id: Some(<T::Endpoint as api::Endpoint>::ID),
             format: format.to_u8(),
             channel,
             app: 0,
@@ -1601,7 +1601,7 @@ where
         let header = api::RequestHeader {
             version: api::VERSION,
             serial,
-            id: MessageId::CONNECT.get(),
+            id: Some(MessageId::CONNECT),
             // NB: Carries no body.
             format: 0,
             channel: ChannelId::NONE,
@@ -1644,7 +1644,7 @@ where
         let header = api::RequestHeader {
             version: api::VERSION,
             serial,
-            id: MessageId::NEGOTIATE.get(),
+            id: Some(MessageId::NEGOTIATE),
             format: format.to_u8(),
             channel: ChannelId::NONE,
             app: self.app,
@@ -1700,7 +1700,7 @@ where
         let header = api::RequestHeader {
             version: api::VERSION,
             serial: 0,
-            id: MessageId::DISCONNECT.get(),
+            id: Some(MessageId::DISCONNECT),
             // NB: Carries no body.
             format: 0,
             channel,
@@ -1753,19 +1753,19 @@ where
         Ok(format)
     }
 
-    /// Decode the body of an error response, whose `error` header is `id`.
+    /// Decode the body of an error response, whose `error` header is `code`.
     ///
-    /// An error id which carries no message is reported with `unsupported`.
+    /// An error code which carries no message is reported with `unsupported`.
     fn server_error(
-        id: MessageId,
+        code: u8,
         header: &api::ResponseHeader,
         buf: &[u8],
         mut at: usize,
         unsupported: &str,
     ) -> Result<ServerError> {
-        let typed = match id {
-            MessageId::ERROR_MESSAGE => false,
-            MessageId::TYPED_ERROR_MESSAGE => true,
+        let typed = match code {
+            api::ResponseHeader::ERROR_MESSAGE => false,
+            api::ResponseHeader::TYPED_ERROR_MESSAGE => true,
             _ => return Ok(ServerError::message(unsupported)),
         };
 
@@ -1808,7 +1808,7 @@ where
             Err(error) => return Err(Error::decode_response_header(error)),
         };
 
-        if let Some(broadcast) = MessageId::new(header.broadcast) {
+        if let Some(broadcast) = header.broadcast {
             tracing::debug!(?header, "Got broadcast");
 
             if broadcast == MessageId::SERVER_HELLO {
@@ -1845,9 +1845,9 @@ where
 
             // NB: Worked out before any listener is queued, since a listener
             // which is left in the queue is called with the next broadcast.
-            let result = if let Some(id) = MessageId::new(header.error) {
+            let result = if header.error != 0 {
                 Err(Self::server_error(
-                    id,
+                    header.error,
                     &header,
                     &buf,
                     at,
@@ -1878,18 +1878,23 @@ where
             let p = self.g.requests.borrow_mut().remove(&header.serial);
 
             if let Some(p) = p {
-                if let Some(id) = MessageId::new(header.error) {
-                    let error =
-                        match Self::server_error(id, &header, &buf, at, "Unsupported request") {
-                            Ok(error) => error,
-                            // NB: Fail the request rather than leave it waiting
-                            // for a response which has already arrived.
-                            Err(error) if p.callback.as_negotiate().is_none() => {
-                                p.callback.error(error);
-                                return Ok(());
-                            }
-                            Err(error) => return Err(error),
-                        };
+                if header.error != 0 {
+                    let error = match Self::server_error(
+                        header.error,
+                        &header,
+                        &buf,
+                        at,
+                        "Unsupported request",
+                    ) {
+                        Ok(error) => error,
+                        // NB: Fail the request rather than leave it waiting
+                        // for a response which has already arrived.
+                        Err(error) if p.callback.as_negotiate().is_none() => {
+                            p.callback.error(error);
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
 
                     if let Some((format, requested)) = p.callback.as_negotiate() {
                         // NB: The server cannot speak the requested format, or

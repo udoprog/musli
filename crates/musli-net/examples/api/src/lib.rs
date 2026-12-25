@@ -39,6 +39,7 @@ api::define! {
     }
 
     impl Broadcast for Tick {
+        type Event<'de> = TickEvent<'de>;
         impl<'de> Event for TickEvent<'de>;
         // NB: `EncodeBody` covers every mode a body can be encoded in, which
         // is what allows this event to be sent using any `api::Format`. A

@@ -2078,6 +2078,20 @@ mod raw {
         }
     }
 
+    /// Write one byte-slice header of a binary envelope by hand.
+    pub(crate) fn write_bytes_header(out: &mut Vec<u8>, id: u8, bytes: &[u8]) {
+        out.push(id | (3 << 6));
+        out.push(bytes.len() as u8);
+        out.extend_from_slice(bytes);
+    }
+
+    /// Write one optional `MessageId` header of a binary envelope by hand.
+    pub(crate) fn write_id_header(out: &mut Vec<u8>, id: u8, value: Option<MessageId>) {
+        if let Some(value) = value {
+            write_bytes_header(out, id, value.as_bytes());
+        }
+    }
+
     /// The `u16` a channel id is carried as on the wire.
     ///
     /// The id is opaque, but it encodes transparently as the `u16` it wraps.
@@ -2091,7 +2105,7 @@ mod raw {
         let mut header = ResponseHeader {
             version: 0,
             serial: 0,
-            broadcast: 0,
+            broadcast: None,
             error: 0,
             format: 0,
             channel: ChannelId::NONE,
@@ -2108,27 +2122,45 @@ mod raw {
                 break;
             }
 
-            let width = match tag >> 6 {
-                0 => 1,
-                1 => 2,
-                2 => 4,
-                class => panic!("Reserved width class {class}"),
-            };
+            let id = tag & 0b0011_1111;
 
-            let mut value = [0; 4];
-            value[..width].copy_from_slice(&bytes[at..at + width]);
-            let value = u32::from_le_bytes(value);
-            at += width;
+            match tag >> 6 {
+                class @ (0..=2) => {
+                    let width = match class {
+                        0 => 1,
+                        1 => 2,
+                        _ => 4,
+                    };
 
-            match tag & 0b0011_1111 {
-                ids::VERSION => header.version = value,
-                ids::RESPONSE_SERIAL => header.serial = value,
-                ids::RESPONSE_BROADCAST => header.broadcast = value as u16,
-                ids::RESPONSE_ERROR => header.error = value as u16,
-                ids::RESPONSE_FORMAT => header.format = value as u8,
-                ids::RESPONSE_CHANNEL => header.channel = ChannelId::from_u16(value as u16),
-                ids::RESPONSE_APP => header.app = value,
-                id => panic!("Unknown response header {id}"),
+                    let mut value = [0; 4];
+                    value[..width].copy_from_slice(&bytes[at..at + width]);
+                    let value = u32::from_le_bytes(value);
+                    at += width;
+
+                    match id {
+                        ids::VERSION => header.version = value,
+                        ids::RESPONSE_SERIAL => header.serial = value,
+                        ids::RESPONSE_ERROR => header.error = value as u8,
+                        ids::RESPONSE_FORMAT => header.format = value as u8,
+                        ids::RESPONSE_CHANNEL => header.channel = ChannelId::from_u16(value as u16),
+                        ids::RESPONSE_APP => header.app = value,
+                        id => panic!("Unknown integer response header {id}"),
+                    }
+                }
+                _ => {
+                    let len = usize::from(bytes[at]);
+                    at += 1;
+                    let value = core::str::from_utf8(&bytes[at..at + len]).expect("Invalid UTF-8");
+                    at += len;
+
+                    match id {
+                        ids::RESPONSE_BROADCAST => {
+                            header.broadcast =
+                                Some(MessageId::new(value).expect("Invalid message id"));
+                        }
+                        id => panic!("Unknown byte response header {id}"),
+                    }
+                }
             }
         }
 
@@ -2173,7 +2205,7 @@ mod raw {
 
             write_header(&mut data, ids::VERSION, header.version);
             write_header(&mut data, ids::SERIAL, header.serial);
-            write_header(&mut data, ids::ID, u32::from(header.id));
+            write_id_header(&mut data, ids::ID, header.id);
             write_header(&mut data, ids::FORMAT, u32::from(header.format));
             write_header(
                 &mut data,
@@ -2204,7 +2236,7 @@ mod raw {
             self.send(RequestHeader {
                 version: VERSION,
                 serial,
-                id: MessageId::NEGOTIATE.get(),
+                id: Some(MessageId::NEGOTIATE),
                 format: format.to_u8(),
                 channel: ChannelId::NONE,
                 app,
@@ -2220,7 +2252,7 @@ mod raw {
         pub(crate) async fn negotiate_text(&mut self, serial: u32, format: Format) {
             self.send_text(&format!(
                 "version: {VERSION}\nserial: {serial}\nid: {}\nformat: {}\nchannel: 0\n\n",
-                MessageId::NEGOTIATE.get(),
+                MessageId::NEGOTIATE,
                 format.to_u8()
             ))
             .await;
@@ -2369,13 +2401,13 @@ mod raw_server {
     use bytes::Bytes;
     use futures_core03::Stream;
     use futures_sink03::Sink;
-    use musli_net::api::{Format, MessageId, VERSION};
+    use musli_net::api::{Format, MessageId, ResponseHeader, VERSION};
     use tokio::net::{TcpListener, TcpStream};
     use tokio_tungstenite030::WebSocketStream;
     use tokio_tungstenite030::tungstenite::Message as WsMessage;
 
     use crate::TIMEOUT;
-    use crate::raw::{END_OF_HEADERS, ids, write_header};
+    use crate::raw::{END_OF_HEADERS, ids, write_header, write_id_header};
 
     pub(crate) struct RawServer {
         listener: TcpListener,
@@ -2425,10 +2457,10 @@ mod raw_server {
 
             let mut hello = Vec::new();
             write_header(&mut hello, ids::VERSION, VERSION);
-            write_header(
+            write_id_header(
                 &mut hello,
                 ids::RESPONSE_BROADCAST,
-                u32::from(MessageId::SERVER_HELLO.get()),
+                Some(MessageId::SERVER_HELLO),
             );
             write_header(&mut hello, ids::RESPONSE_APP, app);
             hello.push(END_OF_HEADERS);
@@ -2446,7 +2478,7 @@ mod raw_server {
         /// for and the application version it states.
         pub(crate) async fn negotiation(&mut self) -> (u32, u32, u32) {
             let (serial, id, format, app) = self.request_full().await;
-            assert_eq!(id, u32::from(MessageId::NEGOTIATE.get()));
+            assert_eq!(id, Some(MessageId::NEGOTIATE));
             (serial, format, app)
         }
 
@@ -2470,7 +2502,7 @@ mod raw_server {
         pub(crate) async fn broadcast(&mut self, id: MessageId) {
             let mut data = Vec::new();
             write_header(&mut data, ids::VERSION, VERSION);
-            write_header(&mut data, ids::RESPONSE_BROADCAST, u32::from(id.get()));
+            write_id_header(&mut data, ids::RESPONSE_BROADCAST, Some(id));
             write_header(
                 &mut data,
                 ids::RESPONSE_FORMAT,
@@ -2483,7 +2515,7 @@ mod raw_server {
         /// Receive a request to open a channel and answer it with `channel`.
         pub(crate) async fn open_channel(&mut self, channel: u32) {
             let (serial, id, _) = self.request().await;
-            assert_eq!(id, u32::from(MessageId::CONNECT.get()));
+            assert_eq!(id, Some(MessageId::CONNECT));
             self.respond(serial, 0, channel).await;
         }
 
@@ -2513,7 +2545,7 @@ mod raw_server {
             write_header(
                 &mut data,
                 ids::RESPONSE_ERROR,
-                u32::from(MessageId::TYPED_ERROR_MESSAGE.get()),
+                u32::from(ResponseHeader::TYPED_ERROR_MESSAGE),
             );
             write_header(
                 &mut data,
@@ -2527,14 +2559,14 @@ mod raw_server {
 
         /// Receive the next binary request, returning its serial, id and
         /// format.
-        pub(crate) async fn request(&mut self) -> (u32, u32, u32) {
+        pub(crate) async fn request(&mut self) -> (u32, Option<MessageId>, u32) {
             let (serial, id, format, _) = self.request_full().await;
             (serial, id, format)
         }
 
         /// Receive the next binary request, returning its serial, id, format
         /// and application version.
-        async fn request_full(&mut self) -> (u32, u32, u32, u32) {
+        async fn request_full(&mut self) -> (u32, Option<MessageId>, u32, u32) {
             let bytes = loop {
                 let message = timeout!(poll_fn(|cx| Pin::new(&mut self.socket).poll_next(cx)))
                     .expect("Connection closed")
@@ -2547,7 +2579,7 @@ mod raw_server {
                 }
             };
 
-            let (mut serial, mut id, mut format, mut app) = (0, 0, 0, 0);
+            let (mut serial, mut id, mut format, mut app) = (0, None, 0, 0);
             let mut at = 0;
 
             loop {
@@ -2558,18 +2590,34 @@ mod raw_server {
                     break;
                 }
 
-                let width = [1, 2, 4][usize::from(tag >> 6)];
-                let mut value = [0; 4];
-                value[..width].copy_from_slice(&bytes[at..at + width]);
-                at += width;
-                let value = u32::from_le_bytes(value);
+                let header_id = tag & 0b0011_1111;
 
-                match tag & 0b0011_1111 {
-                    ids::SERIAL => serial = value,
-                    ids::ID => id = value,
-                    ids::FORMAT => format = value,
-                    ids::APP => app = value,
-                    _ => {}
+                match tag >> 6 {
+                    class @ (0..=2) => {
+                        let width = [1, 2, 4][usize::from(class)];
+                        let mut value = [0; 4];
+                        value[..width].copy_from_slice(&bytes[at..at + width]);
+                        at += width;
+                        let value = u32::from_le_bytes(value);
+
+                        match header_id {
+                            ids::SERIAL => serial = value,
+                            ids::FORMAT => format = value,
+                            ids::APP => app = value,
+                            _ => {}
+                        }
+                    }
+                    _ => {
+                        let len = usize::from(bytes[at]);
+                        at += 1;
+                        let value =
+                            core::str::from_utf8(&bytes[at..at + len]).expect("Invalid UTF-8");
+                        at += len;
+
+                        if header_id == ids::ID {
+                            id = Some(MessageId::new(value).expect("Invalid message id"));
+                        }
+                    }
                 }
             }
 
@@ -2609,7 +2657,7 @@ async fn nothing_is_sent_before_the_format_is_negotiated() {
     // The hello is the one thing the server may send unprompted, and it
     // deliberately carries no body so no format applies to it.
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
     assert_eq!(frame.header.format, 0);
     assert!(frame.body().is_empty());
 
@@ -2627,7 +2675,7 @@ async fn nothing_is_sent_before_the_format_is_negotiated() {
 
     let frame = raw.frame().await;
     assert_eq!(frame.header.serial, 7);
-    assert_eq!(frame.header.broadcast, 0);
+    assert_eq!(frame.header.broadcast, None);
     assert_eq!(frame.header.error, 0);
     assert_eq!(frame.format(), Some(Format::Json));
 
@@ -2636,7 +2684,7 @@ async fn nothing_is_sent_before_the_format_is_negotiated() {
 
         assert_eq!(
             frame.header.broadcast,
-            <api::Tick as Broadcast>::ID.get(),
+            Some(<api::Tick as Broadcast>::ID),
             "Expected the broadcast for tick {tick}"
         );
 
@@ -2657,12 +2705,12 @@ async fn first_message_is_rejected(id: MessageId) {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.send(musli_net::api::RequestHeader {
         version: musli_net::api::VERSION,
         serial: 1,
-        id: id.get(),
+        id: Some(id),
         format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
@@ -2700,7 +2748,7 @@ async fn the_format_cannot_be_renegotiated() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.negotiate(1, Format::Wire).await;
 
@@ -2712,7 +2760,10 @@ async fn the_format_cannot_be_renegotiated() {
 
     let frame = raw.frame().await;
     assert_eq!(frame.header.serial, 2);
-    assert_eq!(frame.header.error, MessageId::ERROR_MESSAGE.get());
+    assert_eq!(
+        frame.header.error,
+        musli_net::api::ResponseHeader::ERROR_MESSAGE
+    );
 
     let error: ErrorMessage<'_> = musli::wire::from_slice(frame.body()).expect("Failed to decode");
 
@@ -2727,7 +2778,7 @@ async fn the_format_cannot_be_renegotiated() {
     server.tick(1);
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, <api::Tick as Broadcast>::ID.get());
+    assert_eq!(frame.header.broadcast, Some(<api::Tick as Broadcast>::ID));
     assert_eq!(frame.format(), Some(Format::Wire));
 
     server.shutdown().await;
@@ -2744,7 +2795,7 @@ async fn text_frames_are_readable_by_hand() {
 
     // The hello precedes the negotiation, so it is still a binary frame.
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.negotiate_text(1, Format::Json).await;
 
@@ -2755,7 +2806,7 @@ async fn text_frames_are_readable_by_hand() {
     assert_eq!(
         text,
         format!(
-            "version: {}\nserial: 1\nbroadcast: 0\nerror: 0\nformat: {}\nchannel: 0\napp: 0\n\n",
+            "version: {}\nserial: 1\nbroadcast:\nerror: 0\nformat: {}\nchannel: 0\napp: 0\n\n",
             musli_net::api::VERSION,
             Format::Json.to_u8()
         )
@@ -2773,14 +2824,16 @@ async fn text_frames_are_readable_by_hand() {
     let fields = envelope
         .lines()
         .map(|line| {
-            line.split_once(": ")
-                .expect("Every line is `<key>: <value>`")
+            let (k, v) = line
+                .split_once(':')
+                .expect("Every line is `<key>: <value>`");
+            (k.trim(), v.trim())
         })
         .collect::<std::collections::HashMap<_, _>>();
 
     assert_eq!(
         fields.get("broadcast").copied(),
-        Some(<api::Tick as Broadcast>::ID.get().to_string()).as_deref()
+        Some(<api::Tick as Broadcast>::ID.as_str())
     );
 
     assert_eq!(
@@ -2801,7 +2854,7 @@ async fn a_ping_is_answered_once() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.ping(b"a").await;
     raw.ping(b"b").await;
@@ -2813,7 +2866,7 @@ async fn a_ping_is_answered_once() {
     raw.send(musli_net::api::RequestHeader {
         version: musli_net::api::VERSION,
         serial: 2,
-        id: MessageId::CONNECT.get(),
+        id: Some(MessageId::CONNECT),
         format: 0,
         channel: ChannelId::NONE,
         app: 0,
@@ -2889,14 +2942,14 @@ async fn a_request_over_a_channel_which_is_not_open_is_refused() {
 
     let mut raw = raw::RawClient::connect(&server.url()).await;
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
     raw.negotiate(1, Format::Wire).await;
     assert_eq!(raw.frame().await.header.serial, 1);
 
     let request = |serial, id: MessageId, channel| RequestHeader {
         version: VERSION,
         serial,
-        id: id.get(),
+        id: Some(id),
         format: Format::Wire.to_u8(),
         channel,
         app: 0,
@@ -2906,10 +2959,13 @@ async fn a_request_over_a_channel_which_is_not_open_is_refused() {
     // tells whether the request reached the handler.
     let silent = <api::Silent as musli_net::api::Endpoint>::ID;
     let refused = "Channel is not open";
-    let handled = format!("Handler for request {} wrote no response", silent.get());
+    let handled = format!("Handler for request `{silent}` wrote no response");
 
     let message = |frame: &raw::Frame| {
-        assert_eq!(frame.header.error, MessageId::ERROR_MESSAGE.get());
+        assert_eq!(
+            frame.header.error,
+            musli_net::api::ResponseHeader::ERROR_MESSAGE
+        );
         musli::wire::from_slice::<musli_net::api::ErrorMessage<'_>>(frame.body())
             .expect("Failed to decode error")
             .message
@@ -2975,7 +3031,7 @@ async fn a_frame_of_the_wrong_type_is_refused() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.negotiate_text(1, Format::Json).await;
     _ = raw.text_frame().await;
@@ -2984,7 +3040,7 @@ async fn a_frame_of_the_wrong_type_is_refused() {
     raw.send(musli_net::api::RequestHeader {
         version: musli_net::api::VERSION,
         serial: 2,
-        id: MessageId::CONNECT.get(),
+        id: Some(MessageId::CONNECT),
         format: 0,
         channel: ChannelId::NONE,
         app: 0,
@@ -3005,7 +3061,7 @@ async fn an_unknown_header_is_refused_during_negotiation() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     // A well formed negotiation with one header from a protocol this server
     // does not have. Everything else about it is something the server would
@@ -3013,11 +3069,7 @@ async fn an_unknown_header_is_refused_during_negotiation() {
     let mut headers = Vec::new();
     raw::write_header(&mut headers, raw::ids::VERSION, musli_net::api::VERSION);
     raw::write_header(&mut headers, raw::ids::SERIAL, 1);
-    raw::write_header(
-        &mut headers,
-        raw::ids::ID,
-        u32::from(MessageId::NEGOTIATE.get()),
-    );
+    raw::write_id_header(&mut headers, raw::ids::ID, Some(MessageId::NEGOTIATE));
     raw::write_header(
         &mut headers,
         raw::ids::FORMAT,
@@ -3048,7 +3100,7 @@ async fn an_unknown_header_is_refused_after_negotiation() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.negotiate(1, Format::Wire).await;
 
@@ -3058,11 +3110,7 @@ async fn an_unknown_header_is_refused_after_negotiation() {
     let mut headers = Vec::new();
     raw::write_header(&mut headers, raw::ids::VERSION, musli_net::api::VERSION);
     raw::write_header(&mut headers, raw::ids::SERIAL, 2);
-    raw::write_header(
-        &mut headers,
-        raw::ids::ID,
-        u32::from(MessageId::CONNECT.get()),
-    );
+    raw::write_id_header(&mut headers, raw::ids::ID, Some(MessageId::CONNECT));
     raw::write_header(&mut headers, 63, 1);
 
     raw.send_headers(&headers).await;
@@ -3082,41 +3130,42 @@ async fn an_unknown_header_is_refused_after_negotiation() {
 /// An unknown header still has to be stepped over, or the reader would lose its
 /// place and report something other than what is actually wrong.
 ///
-/// A four byte header is the widest thing that has to be skipped, and putting a
-/// header the server does know after it is what shows the position survived.
+/// Testing both a four-byte integer header and a length-prefixed byte header
+/// ahead of known headers shows the position survives every header class.
 #[tokio::test]
 async fn an_unknown_header_is_skipped_before_it_is_reported() {
-    let mut server = TestServer::new().await;
-    let mut raw = raw::RawClient::connect(&server.url()).await;
+    for use_bytes in [false, true] {
+        let mut server = TestServer::new().await;
+        let mut raw = raw::RawClient::connect(&server.url()).await;
 
-    let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+        let frame = raw.frame().await;
+        assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
-    let mut headers = Vec::new();
-    // A four byte value, which is the widest class a reader has to skip.
-    raw::write_header(&mut headers, raw::ids::VERSION, musli_net::api::VERSION);
-    raw::write_header(&mut headers, 63, u32::MAX);
-    raw::write_header(&mut headers, raw::ids::SERIAL, 1);
-    raw::write_header(
-        &mut headers,
-        raw::ids::ID,
-        u32::from(MessageId::NEGOTIATE.get()),
-    );
+        let mut headers = Vec::new();
+        raw::write_header(&mut headers, raw::ids::VERSION, musli_net::api::VERSION);
+        if use_bytes {
+            raw::write_bytes_header(&mut headers, 63, b"future-value");
+        } else {
+            raw::write_header(&mut headers, 63, u32::MAX);
+        }
+        raw::write_header(&mut headers, raw::ids::SERIAL, 1);
+        raw::write_id_header(&mut headers, raw::ids::ID, Some(MessageId::NEGOTIATE));
 
-    raw.send_headers(&headers).await;
+        raw.send_headers(&headers).await;
 
-    // Reporting the unknown header rather than a malformed envelope is what
-    // shows the block was walked to its end.
-    assert_eq!(raw.expect_close().await, Some(CLOSE_PROTOCOL_ERROR));
+        // Reporting the unknown header rather than a malformed envelope is what
+        // shows the block was walked to its end.
+        assert_eq!(raw.expect_close().await, Some(CLOSE_PROTOCOL_ERROR));
 
-    let error = server.error().await;
+        let error = server.error().await;
 
-    assert!(
-        error.contains("does not know") && error.contains("63"),
-        "The server lost its place instead of skipping the header: {error}"
-    );
+        assert!(
+            error.contains("does not know") && error.contains("63"),
+            "The server lost its place instead of skipping the header: {error}"
+        );
 
-    server.shutdown().await;
+        server.shutdown().await;
+    }
 }
 
 /// The text spelling has to refuse an unknown header for the same reason the
@@ -3127,12 +3176,12 @@ async fn an_unknown_text_header_is_refused() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.send_text(&format!(
         "version: {}\nserial: 1\nid: {}\nformat: {}\nfuture: 1\n\n",
         musli_net::api::VERSION,
-        MessageId::NEGOTIATE.get(),
+        MessageId::NEGOTIATE,
         Format::Json.to_u8()
     ))
     .await;
@@ -3160,7 +3209,7 @@ async fn an_unsupported_version_is_refused() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     // The version the server states is the one it speaks, which is what a
     // client checks before it says anything.
@@ -3171,11 +3220,7 @@ async fn an_unsupported_version_is_refused() {
     let mut headers = Vec::new();
     raw::write_header(&mut headers, raw::ids::VERSION, musli_net::api::VERSION + 1);
     raw::write_header(&mut headers, raw::ids::SERIAL, 1);
-    raw::write_header(
-        &mut headers,
-        raw::ids::ID,
-        u32::from(MessageId::NEGOTIATE.get()),
-    );
+    raw::write_id_header(&mut headers, raw::ids::ID, Some(MessageId::NEGOTIATE));
     raw::write_header(
         &mut headers,
         raw::ids::FORMAT,
@@ -3205,15 +3250,11 @@ async fn an_unstated_version_is_refused() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     let mut headers = Vec::new();
     raw::write_header(&mut headers, raw::ids::SERIAL, 1);
-    raw::write_header(
-        &mut headers,
-        raw::ids::ID,
-        u32::from(MessageId::NEGOTIATE.get()),
-    );
+    raw::write_id_header(&mut headers, raw::ids::ID, Some(MessageId::NEGOTIATE));
     raw::write_header(
         &mut headers,
         raw::ids::FORMAT,
@@ -3242,7 +3283,7 @@ async fn an_unsupported_version_is_refused_after_negotiation() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.negotiate(1, Format::Wire).await;
 
@@ -3253,11 +3294,7 @@ async fn an_unsupported_version_is_refused_after_negotiation() {
     let mut headers = Vec::new();
     raw::write_header(&mut headers, raw::ids::VERSION, musli_net::api::VERSION + 1);
     raw::write_header(&mut headers, raw::ids::SERIAL, 2);
-    raw::write_header(
-        &mut headers,
-        raw::ids::ID,
-        u32::from(MessageId::CONNECT.get()),
-    );
+    raw::write_id_header(&mut headers, raw::ids::ID, Some(MessageId::CONNECT));
 
     raw.send_headers(&headers).await;
 
@@ -3294,7 +3331,7 @@ async fn every_frame_states_the_version() {
     // A broadcast, which the server originates on its own.
     server.tick(3);
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, <api::Tick as Broadcast>::ID.get());
+    assert_eq!(frame.header.broadcast, Some(<api::Tick as Broadcast>::ID));
     assert_eq!(frame.header.version, musli_net::api::VERSION);
 
     server.shutdown().await;
@@ -3533,7 +3570,7 @@ async fn a_client_cannot_close_another_connections_channel() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
 
     raw.negotiate(1, Format::Wire).await;
     let frame = raw.frame().await;
@@ -3542,7 +3579,7 @@ async fn a_client_cannot_close_another_connections_channel() {
     let request = |serial, id: MessageId, channel| RequestHeader {
         version: VERSION,
         serial,
-        id: id.get(),
+        id: Some(id),
         format: 0,
         channel,
         app: 0,
@@ -3690,7 +3727,7 @@ async fn the_server_refuses_another_app_version() {
 
     let mut raw = raw::RawClient::connect(&server.url()).await;
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
     assert_eq!(frame.header.app, 8);
 
     raw.negotiate_app(1, Format::DEFAULT, 7).await;
@@ -3726,7 +3763,7 @@ async fn an_unstated_app_version_is_not_written() {
     let mut raw = raw::RawClient::connect(&server.url()).await;
 
     let frame = raw.frame().await;
-    assert_eq!(frame.header.broadcast, MessageId::SERVER_HELLO.get());
+    assert_eq!(frame.header.broadcast, Some(MessageId::SERVER_HELLO));
     assert_eq!(frame.header.app, 0);
 
     server.shutdown().await;
@@ -3770,8 +3807,8 @@ mod routing {
     const BY_APP: u8 = 1;
     const BY_AUTH: u8 = 2;
 
-    /// A list shipped by a library, which pins its ids to a band the
-    /// application does not use.
+    /// A list shipped by a library, scoped with a namespace so it does not
+    /// clash with the application's own names.
     pub mod auth {
         use musli::{Decode, Encode};
         use musli_net::{api, ws};
@@ -3788,7 +3825,8 @@ mod routing {
         }
 
         api::define! {
-            #[musli(id = 32000)]
+            #![musli(namespace = "auth")]
+
             pub type Login;
 
             impl Endpoint for Login {
@@ -3897,7 +3935,8 @@ mod routing {
         pub struct StrayRequest;
 
         api::define! {
-            #[musli(id = 31000)]
+            #![musli(namespace = "stray")]
+
             pub type Stray;
 
             impl Endpoint for Stray {
@@ -4891,7 +4930,7 @@ mod client_channels {
             async { timeout!(channel.request().body(api::HangRequest).send()) },
             async {
                 let (serial, id, format) = peer.request().await;
-                assert_eq!(id, u32::from(api::Hang::ID.get()));
+                assert_eq!(id, Some(api::Hang::ID));
                 peer.respond(serial, format, 0).await;
             }
         );
@@ -4901,7 +4940,7 @@ mod client_channels {
 
     async fn assert_disconnected(peer: &mut RawPeer) {
         let (_, id, _) = peer.request().await;
-        assert_eq!(id, u32::from(MessageId::DISCONNECT.get()));
+        assert_eq!(id, Some(MessageId::DISCONNECT));
     }
 
     /// The server gives a new channel the id one had before the client

@@ -26,4 +26,4 @@ syn = { version = "3.0.10", features = ["full", "extra-traits"] }
 [dev-dependencies]
 trybuild = "1.0.128"
 musli = { path = "../musli" }
-musli-net = { path = "../musli-net", features = ["api"] }
+musli-net-core = { path = "../musli-net-core" }

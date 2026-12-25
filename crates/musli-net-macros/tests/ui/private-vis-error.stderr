@@ -1,0 +1,19 @@
+error[E0603]: enum `Request` is private
+  --> tests/ui/private-vis-error.rs:12:26
+   |
+12 |     let _ = private_api::Request::Secret;
+   |                          ^^^^^^^  ------ unit variant `Secret` is not publicly re-exported
+   |                          |
+   |                          private enum
+   |
+note: the enum `Request` is defined here
+  --> tests/ui/private-vis-error.rs:2:5
+   |
+ 2 | /     musli_net_core::api::define! {
+ 3 | |         type Secret;
+ 4 | |
+ 5 | |         impl Endpoint for Secret {
+...  |
+ 8 | |     }
+   | |_____^
+   = note: this error originates in the macro `$crate::__macros::define` which comes from the expansion of the macro `musli_net_core::api::define` (in Nightly builds, run with -Z macro-backtrace for more info)

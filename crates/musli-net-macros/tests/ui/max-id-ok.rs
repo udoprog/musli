@@ -1,5 +1,5 @@
 musli_net_macros::define! {
-    #[musli(id = 32767)]
+    #[musli(id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     type Max;
 
     impl Endpoint for Max {
@@ -8,5 +8,5 @@ musli_net_macros::define! {
 }
 
 fn main() {
-    assert_eq!(Max::ID.get(), 32767);
+    assert_eq!(Max::ID.as_str().len(), 31);
 }

@@ -16,8 +16,8 @@ use alloc::vec::Vec;
 use musli::reader::SliceReader;
 
 use crate::api::{
-    ChannelId, DecodeBody, EncodeBody, Format, InvalidMetadata, METADATA_MAX_BYTES, Metadata, Mode,
-    RequestHeader, ResponseHeader, VERSION,
+    ChannelId, DecodeBody, EncodeBody, Format, InvalidMetadata, METADATA_MAX_BYTES, MessageId,
+    Metadata, Mode, RequestHeader, ResponseHeader, VERSION,
 };
 
 /// The tag byte which terminates a binary header block.
@@ -42,25 +42,44 @@ pub(crate) struct Header {
     pub(crate) id: u8,
     /// The name used in the text envelope.
     pub(crate) name: &'static str,
+    /// Whether this header carries an optional [`MessageId`] rather than an
+    /// unsigned integer.
+    pub(crate) is_id: bool,
+}
+
+/// The value read from or written to a single envelope header.
+#[derive(Clone, Copy)]
+pub(crate) enum HeaderField {
+    /// An unsigned integer header value.
+    Int(u32),
+    /// An optional named message identifier header value.
+    Id(Option<MessageId>),
 }
 
 /// A value which can be carried by a header.
-///
-/// Every header value is an unsigned integer, so `u32` is the common
-/// representation they are read and written through. This is what lets an
-/// unknown header be skipped: the tag says how wide the value is without
-/// saying anything about what it means.
 pub(crate) trait HeaderValue
 where
     Self: Copy,
 {
     const ZERO: Self;
+    const IS_ID: bool = false;
 
-    /// Widen the value so it can be written.
-    fn to_u32(self) -> u32;
+    /// Convert into the common header representation for writing.
+    fn to_field(self) -> HeaderField;
 
-    /// Narrow a value which was read, failing if it does not fit.
-    fn from_u32(value: u32) -> Option<Self>;
+    /// Apply an integer value read off the wire, returning `None` if out of
+    /// range or wrong type.
+    fn from_int(value: u32) -> Option<Self> {
+        let _ = value;
+        None
+    }
+
+    /// Apply a message id value read off the wire, returning `None` if wrong
+    /// type.
+    fn from_id(value: Option<MessageId>) -> Option<Self> {
+        let _ = value;
+        None
+    }
 }
 
 macro_rules! header_value {
@@ -68,13 +87,14 @@ macro_rules! header_value {
         $(
             impl HeaderValue for $ty {
                 const ZERO: Self = 0;
+
                 #[inline]
-                fn to_u32(self) -> u32 {
-                    u32::from(self)
+                fn to_field(self) -> HeaderField {
+                    HeaderField::Int(u32::from(self))
                 }
 
                 #[inline]
-                fn from_u32(value: u32) -> Option<Self> {
+                fn from_int(value: u32) -> Option<Self> {
                     Self::try_from(value).ok()
                 }
             }
@@ -86,27 +106,44 @@ header_value!(u8, u16);
 
 impl HeaderValue for u32 {
     const ZERO: Self = 0;
+
     #[inline]
-    fn to_u32(self) -> u32 {
-        self
+    fn to_field(self) -> HeaderField {
+        HeaderField::Int(self)
     }
 
     #[inline]
-    fn from_u32(value: u32) -> Option<Self> {
+    fn from_int(value: u32) -> Option<Self> {
         Some(value)
     }
 }
 
 impl HeaderValue for ChannelId {
     const ZERO: Self = ChannelId::NONE;
+
     #[inline]
-    fn to_u32(self) -> u32 {
-        u32::from(self.raw())
+    fn to_field(self) -> HeaderField {
+        HeaderField::Int(u32::from(self.raw()))
     }
 
     #[inline]
-    fn from_u32(value: u32) -> Option<Self> {
+    fn from_int(value: u32) -> Option<Self> {
         Some(ChannelId::from_u16(u16::try_from(value).ok()?))
+    }
+}
+
+impl HeaderValue for Option<MessageId> {
+    const ZERO: Self = None;
+    const IS_ID: bool = true;
+
+    #[inline]
+    fn to_field(self) -> HeaderField {
+        HeaderField::Id(self)
+    }
+
+    #[inline]
+    fn from_id(value: Option<MessageId>) -> Option<Self> {
+        Some(value)
     }
 }
 
@@ -123,25 +160,25 @@ where
     /// Every header this envelope knows about, in the order they are written.
     const HEADERS: &'static [Header];
 
-    /// The envelope with every header left at zero, which is what an absent
-    /// header reads back as.
+    /// The envelope with every header left at zero or `None`, which is what an
+    /// absent header reads back as.
     fn empty() -> Self;
 
     /// Read the value of one of [`Envelope::HEADERS`].
-    fn get(&self, id: u8) -> u32;
+    fn get(&self, id: u8) -> HeaderField;
 
-    /// Apply a value to one of [`Envelope::HEADERS`].
-    ///
-    /// Fails if the value does not fit the header, which is how a peer which
-    /// writes a wider value than the header can hold is caught.
-    fn set(&mut self, id: u8, value: u32) -> Result<(), Error>;
+    /// Apply an integer value to one of [`Envelope::HEADERS`].
+    fn set_int(&mut self, id: u8, value: u32) -> Result<(), Error>;
+
+    /// Apply a message id value to one of [`Envelope::HEADERS`].
+    fn set_id(&mut self, id: u8, value: Option<MessageId>) -> Result<(), Error>;
 }
 
 macro_rules! envelope {
-    ($ty:ident { $($id:literal => $field:ident,)* }) => {
+    ($ty:ident { $($id:literal => $field:ident : $field_ty:ty,)* }) => {
         impl Envelope for $ty {
             const HEADERS: &'static [Header] = &[
-                $(Header { id: $id, name: stringify!($field) },)*
+                $(Header { id: $id, name: stringify!($field), is_id: <$field_ty as HeaderValue>::IS_ID },)*
             ];
 
             #[inline]
@@ -152,19 +189,25 @@ macro_rules! envelope {
             }
 
             #[inline]
-            fn get(&self, id: u8) -> u32 {
+            fn get(&self, id: u8) -> HeaderField {
                 match id {
-                    $($id => self.$field.to_u32(),)*
-                    _ => 0,
+                    $($id => self.$field.to_field(),)*
+                    _ => HeaderField::Int(0),
                 }
             }
 
             #[inline]
-            fn set(&mut self, id: u8, value: u32) -> Result<(), Error> {
+            fn set_int(&mut self, id: u8, value: u32) -> Result<(), Error> {
                 match id {
                     $(
                         $id => {
-                            let Some(value) = HeaderValue::from_u32(value) else {
+                            if <$field_ty as HeaderValue>::IS_ID {
+                                return Err(Error::new(Message::HeaderType {
+                                    name: stringify!($field),
+                                }));
+                            }
+
+                            let Some(value) = HeaderValue::from_int(value) else {
                                 return Err(Error::new(Message::HeaderRange {
                                     name: stringify!($field),
                                     value,
@@ -177,6 +220,26 @@ macro_rules! envelope {
                     // NB: Callers only ever pass an id which came out of
                     // `HEADERS`, an unknown one is reported before it gets
                     // here.
+                    _ => return Err(Error::new(Message::UnknownHeader { id })),
+                }
+
+                Ok(())
+            }
+
+            #[inline]
+            fn set_id(&mut self, id: u8, value: Option<MessageId>) -> Result<(), Error> {
+                match id {
+                    $(
+                        $id => {
+                            let Some(value) = HeaderValue::from_id(value) else {
+                                return Err(Error::new(Message::HeaderType {
+                                    name: stringify!($field),
+                                }));
+                            };
+
+                            self.$field = value;
+                        }
+                    )*
                     _ => return Err(Error::new(Message::UnknownHeader { id })),
                 }
 
@@ -210,24 +273,24 @@ envelope_codec!(ResponseHeader);
 // protocol, since it is what says which version the rest is written against.
 envelope! {
     RequestHeader {
-        1 => version,
-        2 => serial,
-        3 => id,
-        4 => format,
-        5 => channel,
-        6 => app,
+        1 => version: u32,
+        2 => serial: u32,
+        3 => id: Option<MessageId>,
+        4 => format: u8,
+        5 => channel: ChannelId,
+        6 => app: u32,
     }
 }
 
 envelope! {
     ResponseHeader {
-        1 => version,
-        2 => serial,
-        3 => broadcast,
-        4 => error,
-        5 => format,
-        6 => channel,
-        7 => app,
+        1 => version: u32,
+        2 => serial: u32,
+        3 => broadcast: Option<MessageId>,
+        4 => error: u8,
+        5 => format: u8,
+        6 => channel: ChannelId,
+        7 => app: u32,
     }
 }
 
@@ -268,12 +331,12 @@ impl Write for Utf8Writer<'_> {
     }
 }
 
-/// Write one header of a binary envelope.
+/// Write one integer header of a binary envelope.
 ///
 /// The tag byte carries both the header id and how wide the value is, so a
 /// reader can step over a header it does not know rather than losing its place.
 #[inline]
-fn write_binary_header(out: &mut Vec<u8>, id: u8, value: u32) {
+fn write_binary_int_header(out: &mut Vec<u8>, id: u8, value: u32) {
     // NB: The narrowest class which holds the value, so a small value costs no
     // more than it has to.
     if let Ok(value) = u8::try_from(value) {
@@ -286,6 +349,14 @@ fn write_binary_header(out: &mut Vec<u8>, id: u8, value: u32) {
         out.push(id | (2 << WIDTH_SHIFT));
         out.extend_from_slice(&value.to_le_bytes());
     }
+}
+
+/// Write one length-prefixed byte header of a binary envelope.
+#[inline]
+fn write_binary_bytes_header(out: &mut Vec<u8>, id: u8, bytes: &[u8]) {
+    out.push(id | (3 << WIDTH_SHIFT));
+    out.push(bytes.len() as u8);
+    out.extend_from_slice(bytes);
 }
 
 /// Encode the fixed envelope of a message.
@@ -304,15 +375,19 @@ where
     match mode {
         Mode::Binary => {
             for header in T::HEADERS {
-                let field = value.get(header.id);
-
-                // NB: An absent header reads back as zero, so writing one would
-                // say nothing.
-                if field == 0 {
-                    continue;
+                match value.get(header.id) {
+                    HeaderField::Int(0) | HeaderField::Id(None) => {
+                        // NB: An absent header reads back as zero/`None`, so
+                        // writing one would say nothing.
+                        continue;
+                    }
+                    HeaderField::Int(field) => {
+                        write_binary_int_header(out, header.id, field);
+                    }
+                    HeaderField::Id(Some(id)) => {
+                        write_binary_bytes_header(out, header.id, id.as_bytes());
+                    }
                 }
-
-                write_binary_header(out, header.id, field);
             }
 
             out.push(END_OF_HEADERS);
@@ -320,12 +395,16 @@ where
         Mode::Text => {
             let mut writer = Utf8Writer { out };
 
-            // NB: Every header is written, zero or not. This spelling is for
-            // people to read, so being explicit beats being terse.
+            // NB: Every header is written, zero/absent or not. This spelling is
+            // for people to read, so being explicit beats being terse.
             for header in T::HEADERS {
-                let field = value.get(header.id);
+                let result = match value.get(header.id) {
+                    HeaderField::Int(field) => writeln!(writer, "{}: {field}", header.name),
+                    HeaderField::Id(Some(id)) => writeln!(writer, "{}: {id}", header.name),
+                    HeaderField::Id(None) => writeln!(writer, "{}:", header.name),
+                };
 
-                if writeln!(writer, "{}: {field}", header.name).is_err() {
+                if result.is_err() {
                     return Err(Error::new(Message::TextWrite));
                 }
             }
@@ -454,10 +533,12 @@ where
     };
 
     let mut header = T::empty();
-    // NB: Held rather than returned immediately so that the whole block is
-    // stepped over first, which is what makes the error precise rather than a
-    // desync somewhere further along.
-    let mut unknown = None;
+    // NB: Semantic header errors (unknown headers, type/range mismatches,
+    // invalid message ids, non-numeric integer fields) are held until the
+    // whole block has been walked and the `version` header has been checked,
+    // so a peer speaking an older or newer protocol version always gets
+    // `UnsupportedVersion` even when a header's shape changed across versions.
+    let mut deferred = None;
 
     let consumed = match mode {
         Mode::Binary => {
@@ -476,38 +557,78 @@ where
 
                 let id = tag & ID_MASK;
 
-                let width = match tag >> WIDTH_SHIFT {
-                    0 => 1,
-                    1 => 2,
-                    2 => 4,
-                    // NB: Reserved for a future width, which cannot be stepped
-                    // over since nothing says how wide it is.
-                    _ => return Err(Error::new(Message::HeaderWidth { id })),
-                };
+                match tag >> WIDTH_SHIFT {
+                    class @ (0..=2) => {
+                        let width = match class {
+                            0 => 1,
+                            1 => 2,
+                            _ => 4,
+                        };
 
-                let Some((value, next)) = rest.split_at_checked(width) else {
-                    return Err(Error::new(Message::HeaderTruncated { id, width }));
-                };
+                        let Some((value, next)) = rest.split_at_checked(width) else {
+                            return Err(Error::new(Message::HeaderTruncated { id, width }));
+                        };
 
-                rest = next;
+                        rest = next;
 
-                let mut bytes = [0; 4];
-                for (out, byte) in bytes.iter_mut().zip(value) {
-                    *out = *byte;
-                }
-                let value = u32::from_le_bytes(bytes);
+                        let mut bytes = [0; 4];
+                        for (out, byte) in bytes.iter_mut().zip(value) {
+                            *out = *byte;
+                        }
+                        let value = u32::from_le_bytes(bytes);
 
-                // NB: The tag said how wide this is, so an unknown header has
-                // already been stepped over by the time we get here.
-                if header_by_id::<T>(id).is_none() {
-                    if unknown.is_none() {
-                        unknown = Some(Message::UnknownHeader { id });
+                        // NB: The tag said how wide this is, so an unknown
+                        // header has already been stepped over by the time we
+                        // get here.
+                        if header_by_id::<T>(id).is_none() {
+                            deferred.get_or_insert(Message::UnknownHeader { id });
+                            continue;
+                        }
+
+                        if let Err(error) = header.set_int(id, value) {
+                            if id == VERSION_ID {
+                                return Err(error);
+                            }
+                            deferred.get_or_insert(error.message);
+                        }
                     }
+                    _ => {
+                        let Some((&len, next)) = rest.split_first() else {
+                            return Err(Error::new(Message::HeaderTruncated { id, width: 1 }));
+                        };
 
-                    continue;
+                        let width = usize::from(len);
+                        let Some((value, next)) = next.split_at_checked(width) else {
+                            return Err(Error::new(Message::HeaderTruncated { id, width }));
+                        };
+
+                        rest = next;
+
+                        let Some(found) = header_by_id::<T>(id) else {
+                            deferred.get_or_insert(Message::UnknownHeader { id });
+                            continue;
+                        };
+
+                        if id == VERSION_ID {
+                            return Err(Error::new(Message::HeaderType { name: found.name }));
+                        }
+
+                        if !found.is_id {
+                            deferred.get_or_insert(Message::HeaderType { name: found.name });
+                            continue;
+                        }
+
+                        let Some(msg_id) = str::from_utf8(value).ok().and_then(MessageId::new)
+                        else {
+                            deferred.get_or_insert(Message::InvalidMessageId { name: found.name });
+                            continue;
+                        };
+
+                        if let Err(error) = header.set_id(id, Some(msg_id)) {
+                            deferred.get_or_insert(error.message);
+                        }
+                    }
                 }
-
-                header.set(id, value)?;
             }
 
             tail.len().saturating_sub(rest.len())
@@ -542,8 +663,8 @@ where
                 let value = value.trim();
 
                 let Some(found) = header_by_name::<T>(name) else {
-                    if unknown.is_none() {
-                        unknown = Some(Message::UnknownHeaderName {
+                    if deferred.is_none() {
+                        deferred = Some(Message::UnknownHeaderName {
                             name: name.to_string(),
                         });
                     }
@@ -551,29 +672,55 @@ where
                     continue;
                 };
 
-                let Ok(value) = value.parse::<u32>() else {
-                    return Err(Error::new(Message::TextField { key: found.name }));
-                };
+                if found.is_id {
+                    if value.is_empty() {
+                        if let Err(error) = header.set_id(found.id, None) {
+                            deferred.get_or_insert(error.message);
+                        }
+                    } else if let Some(msg_id) = MessageId::new(value) {
+                        if let Err(error) = header.set_id(found.id, Some(msg_id)) {
+                            deferred.get_or_insert(error.message);
+                        }
+                    } else {
+                        deferred.get_or_insert(Message::InvalidMessageId { name: found.name });
+                    }
+                } else {
+                    let Ok(value) = value.parse::<u32>() else {
+                        if found.id == VERSION_ID {
+                            return Err(Error::new(Message::TextField { key: found.name }));
+                        }
+                        deferred.get_or_insert(Message::TextField { key: found.name });
+                        continue;
+                    };
 
-                header.set(found.id, value)?;
+                    if let Err(error) = header.set_int(found.id, value) {
+                        if found.id == VERSION_ID {
+                            return Err(error);
+                        }
+                        deferred.get_or_insert(error.message);
+                    }
+                }
             }
 
             tail.len().saturating_sub(rest.len())
         }
     };
 
-    // NB: Ahead of the unknown header, since the version is what explains it.
-    // A peer which states a version we do not have is refused outright: there
-    // is no way to know which parts of what it said still mean what they used
-    // to, so acting on the parts we recognize would be acting on a message we
-    // have not understood.
-    let version = header.get(VERSION_ID);
+    // NB: Ahead of any deferred header error, since the version is what
+    // explains how every other header is shaped. A peer which states a version
+    // we do not have is refused outright: there is no way to know which parts
+    // of what it said still mean what they used to, so acting on the parts we
+    // recognize would be acting on a message we have not understood.
+    let version = match header.get(VERSION_ID) {
+        HeaderField::Int(version) => version,
+        HeaderField::Id(_) => 0,
+    };
 
     if version != VERSION {
         return Err(Error::new(Message::UnsupportedVersion { version }));
     }
 
-    if let Some(kind) = unknown {
+    if let Some(kind) = deferred {
         return Err(Error::new(kind));
     }
 
@@ -828,12 +975,14 @@ enum Message {
     TextField { key: &'static str },
     #[message("Envelope is missing its end of headers marker")]
     HeadersUnterminated,
-    #[message("Header {id} uses a width this build cannot skip over")]
-    HeaderWidth { id: u8 },
     #[message("Header {id} is missing its {width} byte value")]
     HeaderTruncated { id: u8, width: usize },
     #[message("Header `{name}` cannot hold the value {value}")]
     HeaderRange { name: &'static str, value: u32 },
+    #[message("Header `{name}` has the wrong value kind")]
+    HeaderType { name: &'static str },
+    #[message("Header `{name}` is not a valid message id")]
+    InvalidMessageId { name: &'static str },
     #[message("Unknown header with id {id}")]
     UnknownHeader { id: u8 },
     #[message("Unknown header `{name}`")]
@@ -964,6 +1113,10 @@ mod tests {
         }
     }
 
+    fn msg(s: &str) -> MessageId {
+        MessageId::new(s).unwrap()
+    }
+
     /// A body must follow the fixed envelope in the same frame, for every
     /// format, since that is the shape of every message on the wire.
     #[test]
@@ -972,7 +1125,7 @@ mod tests {
             let header = RequestHeader {
                 version: VERSION,
                 serial: 7,
-                id: 11,
+                id: Some(msg("Hello")),
                 format: format.to_u8(),
                 channel: ChannelId::from_u16(3),
                 app: 0,
@@ -992,7 +1145,7 @@ mod tests {
             let decoded: RequestHeader = decode_envelope(Mode::DEFAULT, &buf, &mut at).unwrap();
 
             assert_eq!(decoded.serial, 7);
-            assert_eq!(decoded.id, 11);
+            assert_eq!(decoded.id, Some(msg("Hello")));
             assert_eq!(decoded.format, format.to_u8());
 
             let body: Message<'_> = format.decode(&buf, &mut at).unwrap();
@@ -1027,7 +1180,7 @@ mod tests {
         let header = RequestHeader {
             version: VERSION,
             serial: 7,
-            id: 11,
+            id: Some(msg("Target")),
             format: Format::Json.to_u8(),
             channel: ChannelId::from_u16(3),
             app: 0,
@@ -1095,7 +1248,7 @@ mod tests {
                 let request = RequestHeader {
                     version: VERSION,
                     serial: 1,
-                    id: 2,
+                    id: Some(msg("Hello")),
                     format: 0,
                     channel: ChannelId::NONE,
                     app,
@@ -1111,7 +1264,7 @@ mod tests {
                 let response = ResponseHeader {
                     version: VERSION,
                     serial: 0,
-                    broadcast: 1,
+                    broadcast: Some(msg("Tick")),
                     error: 0,
                     format: 0,
                     channel: ChannelId::NONE,
@@ -1133,7 +1286,7 @@ mod tests {
         let request = RequestHeader {
             version: VERSION,
             serial: 0,
-            id: 0,
+            id: None,
             format: 0,
             channel: ChannelId::NONE,
             app: 5,
@@ -1147,7 +1300,7 @@ mod tests {
         let response = ResponseHeader {
             version: VERSION,
             serial: 0,
-            broadcast: 0,
+            broadcast: None,
             error: 0,
             format: 0,
             channel: ChannelId::NONE,
@@ -1167,7 +1320,7 @@ mod tests {
         let header = RequestHeader {
             version: VERSION,
             serial: 7,
-            id: 11,
+            id: Some(msg("Hello")),
             format: Format::Json.to_u8(),
             channel: ChannelId::from_u16(3),
             app: 9,
@@ -1177,7 +1330,7 @@ mod tests {
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
-            "version: 3\nserial: 7\nid: 11\nformat: 5\nchannel: 3\napp: 9\n\n"
+            "version: 4\nserial: 7\nid: Hello\nformat: 5\nchannel: 3\napp: 9\n\n"
         );
 
         let mut buf = Vec::new();
@@ -1185,7 +1338,7 @@ mod tests {
         let header = ResponseHeader {
             version: VERSION,
             serial: 0,
-            broadcast: 13,
+            broadcast: Some(msg("auth.Tick")),
             error: 0,
             format: Format::Json.to_u8(),
             channel: ChannelId::NONE,
@@ -1196,7 +1349,26 @@ mod tests {
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
-            "version: 3\nserial: 0\nbroadcast: 13\nerror: 0\nformat: 5\nchannel: 0\napp: 0\n\n"
+            "version: 4\nserial: 0\nbroadcast: auth.Tick\nerror: 0\nformat: 5\nchannel: 0\napp: 0\n\n"
+        );
+
+        let mut buf = Vec::new();
+
+        let header = ResponseHeader {
+            version: VERSION,
+            serial: 1,
+            broadcast: None,
+            error: 0,
+            format: Format::Json.to_u8(),
+            channel: ChannelId::NONE,
+            app: 0,
+        };
+
+        encode_envelope(Mode::Text, &mut buf, &header).unwrap();
+
+        assert_eq!(
+            core::str::from_utf8(&buf).unwrap(),
+            "version: 4\nserial: 1\nbroadcast:\nerror: 0\nformat: 5\nchannel: 0\napp: 0\n\n"
         );
     }
 
@@ -1210,7 +1382,7 @@ mod tests {
             let request = RequestHeader {
                 version: VERSION,
                 serial: 4294967295,
-                id: 65535,
+                id: Some(msg("auth.ExecuteAvoidanceManeuver")),
                 format: Format::Json.to_u8(),
                 channel: ChannelId::from_u16(65535),
                 app: 0,
@@ -1235,8 +1407,8 @@ mod tests {
             let response = ResponseHeader {
                 version: VERSION,
                 serial: 9,
-                broadcast: 13,
-                error: 17,
+                broadcast: Some(msg("Tick")),
+                error: ResponseHeader::TYPED_ERROR_MESSAGE,
                 format: Format::Json.to_u8(),
                 channel: ChannelId::from_u16(21),
                 app: 0,
@@ -1272,7 +1444,7 @@ mod tests {
         let header = RequestHeader {
             version: VERSION,
             serial: 1,
-            id: 2,
+            id: Some(msg("Hello")),
             format: Format::Json.to_u8(),
             channel: ChannelId::NONE,
             app: 0,
@@ -1289,30 +1461,31 @@ mod tests {
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
-            "version: 3\nserial: 1\nid: 2\nformat: 5\nchannel: 0\napp: 0\n\n{\"message\":\"hello\",\"tick\":42}"
+            "version: 4\nserial: 1\nid: Hello\nformat: 5\nchannel: 0\napp: 0\n\n{\"message\":\"hello\",\"tick\":42}"
         );
 
         let mut at = 0;
         let decoded: RequestHeader = decode_envelope(Mode::Text, &buf, &mut at).unwrap();
-        assert_eq!(decoded.id, 2);
+        assert_eq!(decoded.id, Some(msg("Hello")));
 
         let body: Message<'_> = Format::Json.decode(&buf, &mut at).unwrap();
         assert_eq!(body, expected);
         assert_eq!(at, buf.len());
     }
 
-    /// Headers may arrive in any order and an absent one reads as zero, which
-    /// is what lets a header be dropped from a message that has no use for it.
+    /// Headers may arrive in any order and an absent one reads as zero/`None`,
+    /// which is what lets a header be dropped from a message that has no use
+    /// for it.
     #[test]
     fn text_envelope_is_order_independent() {
         // Headers in a different order, one which is absent, and CRLF line
         // endings throughout.
-        let buf = b"channel: 3\r\nid: 11\r\nversion: 3\r\n\r\n";
+        let buf = b"channel: 3\r\nid: Hello\r\nversion: 4\r\n\r\n";
 
         let mut at = 0;
         let header: RequestHeader = decode_envelope(Mode::Text, buf, &mut at).unwrap();
 
-        assert_eq!(header.id, 11);
+        assert_eq!(header.id, Some(msg("Hello")));
         assert_eq!(header.channel, ChannelId::from_u16(3));
         assert_eq!(header.serial, 0, "an absent header reads as zero");
         assert_eq!(header.format, 0, "an absent header reads as zero");
@@ -1320,7 +1493,8 @@ mod tests {
     }
 
     /// The binary envelope is a block of tagged headers so that an unknown one
-    /// can be stepped over, and a header which is zero is simply not written.
+    /// can be stepped over, and a header which is zero or absent is simply not
+    /// written.
     #[test]
     fn binary_envelope_is_tagged() {
         let mut buf = Vec::new();
@@ -1328,7 +1502,7 @@ mod tests {
         let header = RequestHeader {
             version: VERSION,
             serial: 7,
-            id: 300,
+            id: Some(msg("Hi")),
             format: Format::Json.to_u8(),
             channel: ChannelId::NONE,
             app: 0,
@@ -1345,10 +1519,11 @@ mod tests {
                 // `serial` fits a byte, so it is written as one.
                 0x02,
                 7, //
-                // `id` needs two, which the tag says.
-                0x43,
-                0x2c,
-                0x01, //
+                // `id` is class 3 (length-prefixed UTF-8 bytes).
+                0xc3,
+                2,
+                b'H',
+                b'i', //
                 // `format` fits a byte.
                 0x04,
                 5, //
@@ -1361,20 +1536,17 @@ mod tests {
         let decoded: RequestHeader = decode_envelope(Mode::Binary, &buf, &mut at).unwrap();
 
         assert_eq!(decoded.serial, 7);
-        assert_eq!(decoded.id, 300);
+        assert_eq!(decoded.id, Some(msg("Hi")));
         assert_eq!(decoded.format, Format::Json.to_u8());
         assert_eq!(decoded.channel, ChannelId::NONE);
         assert_eq!(at, buf.len());
     }
 
     /// A header this build does not know about has to be stepped over and then
-    /// reported, in both spellings.
-    ///
-    /// Carrying on would mean acting on a message from a peer which speaks a
-    /// protocol we have never seen, so it is refused outright.
+    /// reported, in both spellings and across both integer and byte classes.
     #[test]
     fn unknown_headers_are_rejected() {
-        // A two byte header with id 63, which nothing is ever assigned.
+        // A two byte integer header with id 63, which nothing is ever assigned.
         let buf = [
             0x01,
             VERSION as u8,
@@ -1398,7 +1570,42 @@ mod tests {
         );
         assert_eq!(at, 0, "a refused envelope must not advance the cursor");
 
-        let buf = b"version: 3\nserial: 7\nfuture: whatever\nid: 11\n\n";
+        // A length-prefixed byte header with id 63 (class 3) carrying arbitrary
+        // (even non-UTF-8) bytes must also be stepped over and reported as
+        // unknown.
+        let buf = [
+            0x01,
+            VERSION as u8,
+            0xff,
+            4,
+            0xff,
+            0xfe,
+            0x00,
+            0x01,
+            0x04,
+            5,
+            0x00,
+        ];
+
+        let mut at = 0;
+        let error = decode_envelope::<RequestHeader>(Mode::Binary, &buf, &mut at).unwrap_err();
+
+        assert!(error.is_unknown_header(), "Unexpected error: {error}");
+        assert!(
+            error.to_string().contains("63"),
+            "Unexpected error: {error}"
+        );
+        assert_eq!(at, 0, "a refused envelope must not advance the cursor");
+
+        // Header id 0 with a non-zero width class is not END_OF_HEADERS and
+        // must be stepped over and reported as unknown.
+        let buf = [0x01, VERSION as u8, 0x40, 0x01, 0x02, 0x00];
+        let mut at = 0;
+        let error = decode_envelope::<RequestHeader>(Mode::Binary, &buf, &mut at).unwrap_err();
+        assert!(error.is_unknown_header(), "Unexpected error: {error}");
+        assert_eq!(at, 0);
+
+        let buf = b"version: 4\nserial: 7\nfuture: whatever\nid: Hello\n\n";
 
         let mut at = 0;
         let error = decode_envelope::<RequestHeader>(Mode::Text, buf, &mut at).unwrap_err();
@@ -1424,21 +1631,68 @@ mod tests {
                 .is_err()
         );
 
-        // A header whose value is cut short.
+        // An integer header whose value is cut short.
         let mut at = 0;
-        assert!(decode_envelope::<RequestHeader>(Mode::Binary, &[0x43, 1], &mut at).is_err());
+        assert!(decode_envelope::<RequestHeader>(Mode::Binary, &[0x42, 1], &mut at).is_err());
 
-        // A width class which is reserved, so the header cannot be skipped.
+        // A byte header whose length or payload is cut short.
         let mut at = 0;
-        assert!(decode_envelope::<RequestHeader>(Mode::Binary, &[0xc2, 1, 0x00], &mut at).is_err());
+        assert!(decode_envelope::<RequestHeader>(Mode::Binary, &[0xc3], &mut at).is_err());
+        let mut at = 0;
+        assert!(
+            decode_envelope::<RequestHeader>(Mode::Binary, &[0xc3, 3, b'H', b'i'], &mut at)
+                .is_err()
+        );
 
-        // A value which does not fit the header it is written to: `id` holds a
-        // `u16`, and this writes 65536 into it.
+        // Byte class sent for an integer header (`serial`, id 2).
         let mut at = 0;
         assert!(
             decode_envelope::<RequestHeader>(
                 Mode::Binary,
-                &[0x01, VERSION as u8, 0x83, 0, 0, 1, 0, 0x00],
+                &[0x01, VERSION as u8, 0xc2, 1, b'1', 0x00],
+                &mut at
+            )
+            .is_err()
+        );
+
+        // Integer class sent for a `MessageId` header (`id`, id 3).
+        let mut at = 0;
+        assert!(
+            decode_envelope::<RequestHeader>(
+                Mode::Binary,
+                &[0x01, VERSION as u8, 0x03, 1, 0x00],
+                &mut at
+            )
+            .is_err()
+        );
+
+        // Invalid `MessageId` bytes (empty or containing whitespace).
+        let mut at = 0;
+        assert!(
+            decode_envelope::<RequestHeader>(
+                Mode::Binary,
+                &[0x01, VERSION as u8, 0xc3, 0, 0x00],
+                &mut at
+            )
+            .is_err()
+        );
+        let mut at = 0;
+        assert!(
+            decode_envelope::<RequestHeader>(
+                Mode::Binary,
+                &[0x01, VERSION as u8, 0xc3, 3, b'a', b' ', b'b', 0x00],
+                &mut at
+            )
+            .is_err()
+        );
+
+        // A value which does not fit the header it is written to: `format`
+        // holds a `u8`, and this writes 256 into it.
+        let mut at = 0;
+        assert!(
+            decode_envelope::<RequestHeader>(
+                Mode::Binary,
+                &[0x01, VERSION as u8, 0x44, 0, 1, 0x00],
                 &mut at
             )
             .is_err()
@@ -1451,23 +1705,30 @@ mod tests {
     fn text_envelope_rejects_malformed_input() {
         // No empty line, so the envelope never ends.
         let mut at = 0;
-        assert!(decode_envelope::<RequestHeader>(Mode::Text, b"version: 3\n", &mut at).is_err());
+        assert!(decode_envelope::<RequestHeader>(Mode::Text, b"version: 4\n", &mut at).is_err());
 
         // A value which does not fit the header it is written to.
         let mut at = 0;
         assert!(
-            decode_envelope::<RequestHeader>(Mode::Text, b"version: 3\nid: 65536\n\n", &mut at)
+            decode_envelope::<RequestHeader>(Mode::Text, b"version: 4\nformat: 256\n\n", &mut at)
                 .is_err()
         );
 
         // A line which is not a field.
         let mut at = 0;
-        assert!(decode_envelope::<RequestHeader>(Mode::Text, b"id 11\n\n", &mut at).is_err());
+        assert!(decode_envelope::<RequestHeader>(Mode::Text, b"id Hello\n\n", &mut at).is_err());
 
-        // A field whose value is not a number.
+        // An integer field whose value is not a number.
         let mut at = 0;
         assert!(
-            decode_envelope::<RequestHeader>(Mode::Text, b"version: 3\nid: none\n\n", &mut at)
+            decode_envelope::<RequestHeader>(Mode::Text, b"version: 4\nserial: none\n\n", &mut at)
+                .is_err()
+        );
+
+        // A `MessageId` field whose value has invalid characters.
+        let mut at = 0;
+        assert!(
+            decode_envelope::<RequestHeader>(Mode::Text, b"version: 4\nid: bad id\n\n", &mut at)
                 .is_err()
         );
 
@@ -1518,8 +1779,9 @@ mod tests {
         }
     }
 
-    /// The version is what explains which headers may appear, so a version
-    /// which does not match is reported ahead of a header we do not know.
+    /// The version is what explains which headers may appear and how they are
+    /// shaped, so a version which does not match is reported ahead of unknown
+    /// headers or changed header types/ranges (such as v3 integer ids).
     #[test]
     fn the_version_is_reported_before_an_unknown_header() {
         // Both wrong at once: a version from the future, and a header from it.
@@ -1534,6 +1796,54 @@ mod tests {
             !error.is_unknown_header(),
             "The version explains the header, so it is the more useful error"
         );
+
+        // v3 binary SERVER_HELLO sent `broadcast` as a 2-byte integer.
+        let v3_hello = [0x01, 3, 0x43, 0x03, 0x80, 0x00];
+        let mut at = 0;
+        let error =
+            decode_envelope::<ResponseHeader>(Mode::Binary, &v3_hello, &mut at).unwrap_err();
+        assert_eq!(error.unsupported_version(), Some(3));
+        assert_eq!(at, 0);
+
+        // v3 binary NEGOTIATE sent `id` as a 2-byte integer.
+        let v3_negotiate = [0x01, 3, 0x02, 1, 0x43, 0x04, 0x80, 0x04, 3, 0x00];
+        let mut at = 0;
+        let error =
+            decode_envelope::<RequestHeader>(Mode::Binary, &v3_negotiate, &mut at).unwrap_err();
+        assert_eq!(error.unsupported_version(), Some(3));
+        assert_eq!(at, 0);
+
+        // v3 text error response sent `error: 32769` (exceeds v4 `u8`).
+        let v3_text_error = b"version: 3\nserial: 1\nbroadcast: 0\nerror: 32769\nformat: 5\n\n";
+        let mut at = 0;
+        let error =
+            decode_envelope::<ResponseHeader>(Mode::Text, v3_text_error, &mut at).unwrap_err();
+        assert_eq!(error.unsupported_version(), Some(3));
+        assert_eq!(at, 0);
+    }
+
+    /// A `MessageId` containing `:` must round-trip cleanly in text envelopes.
+    #[test]
+    fn text_envelope_colon_in_message_id() {
+        for raw_id in ["ns:v1:Hello", ":Leading", "a/b:c.d_e-f"] {
+            let id = msg(raw_id);
+            let header = RequestHeader {
+                version: VERSION,
+                serial: 1,
+                id: Some(id),
+                format: 0,
+                channel: ChannelId::NONE,
+                app: 0,
+            };
+
+            let mut buf = Vec::new();
+            encode_envelope(Mode::Text, &mut buf, &header).unwrap();
+
+            let mut at = 0;
+            let decoded: RequestHeader = decode_envelope(Mode::Text, &buf, &mut at).unwrap();
+            assert_eq!(decoded.id, Some(id));
+            assert_eq!(at, buf.len());
+        }
     }
 
     /// Only a human readable format can be carried in a text frame, since the
@@ -1586,7 +1896,7 @@ mod tests {
             let header = RequestHeader {
                 version: VERSION,
                 serial: 1,
-                id: 2,
+                id: Some(MessageId::NEGOTIATE),
                 format: Format::DEFAULT.to_u8(),
                 channel: ChannelId::NONE,
                 app: 0,

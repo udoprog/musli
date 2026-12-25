@@ -4,16 +4,18 @@ use musli::{Decode, Encode};
 struct Body;
 
 musli_net_macros::define! {
+    #![musli(namespace = "app")]
+
     type Before;
 
     impl Endpoint for Before {
         type Response<'de> = ();
     }
 
-    #[musli(id = 100)]
+    #[musli(id = "custom")]
     type Pinned;
 
-    #[musli(id = 4)]
+    #[musli(id = "other.id")]
     type Taken;
 
     type After;
@@ -26,10 +28,10 @@ musli_net_macros::define! {
 }
 
 fn main() {
-    // Implicit ids start after the number of pinned ones and skip those,
-    // wherever in the list the pinned ids are declared.
-    assert_eq!(Before::ID.get(), 3);
-    assert_eq!(Pinned::ID.get(), 100);
-    assert_eq!(Taken::ID.get(), 4);
-    assert_eq!(After::ID.get(), 5);
+    // Pinning an id never shifts any other default id.
+    assert_eq!(Before::ID.as_str(), "app.Before");
+    assert_eq!(Pinned::ID.as_str(), "custom");
+    assert_eq!(Taken::ID.as_str(), "other.id");
+    assert_eq!(After::ID.as_str(), "app.After");
+    assert_eq!(Last::ID.as_str(), "app.Last");
 }

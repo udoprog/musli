@@ -98,7 +98,7 @@
 //!                 Some(())
 //!             }
 //!             api::Request::Unknown(id) => {
-//!                 tracing::info!("Unknown request id: {}", id.get());
+//!                 tracing::info!("Unknown request id: {id}");
 //!                 None
 //!             }
 //!         }
@@ -507,7 +507,7 @@ enum ErrorKind {
     NotNegotiated,
     /// The client sent a message other than a negotiation as its first message.
     ExpectedNegotiate {
-        id: u16,
+        id: Option<MessageId>,
     },
     /// The client sent a malformed envelope during negotiation.
     NegotiateHeader {
@@ -644,12 +644,16 @@ impl fmt::Display for Error {
             ErrorKind::NotNegotiated => {
                 write!(f, "Connection closed before the format was negotiated")
             }
-            ErrorKind::ExpectedNegotiate { id } => {
-                write!(
+            ErrorKind::ExpectedNegotiate { id } => match id {
+                Some(id) => write!(
                     f,
-                    "Expected a negotiation as the first message, but got message id {id}"
-                )
-            }
+                    "Expected a negotiation as the first message, but got message id `{id}`"
+                ),
+                None => write!(
+                    f,
+                    "Expected a negotiation as the first message, but got no message id"
+                ),
+            },
             ErrorKind::NegotiateHeader { .. } => {
                 write!(f, "Encoding error when decoding negotiation header")
             }
@@ -1294,13 +1298,13 @@ where
 /// mod b {
 ///     # use musli::{Decode, Encode};
 ///     # use musli_net::api;
-///     # #[derive(Encode, Decode)] pub struct LoginRequest;
-///     // Its id is 1, just like `a::Hello`.
+///     # #[derive(Encode, Decode)] pub struct HelloRequest;
+///     // Its default id is `"Hello"`, just like `a::Hello`.
 ///     api::define! {
-///         pub type Login;
+///         pub type Hello;
 ///
-///         impl Endpoint for Login {
-///             impl Request for LoginRequest;
+///         impl Endpoint for Hello {
+///             impl Request for HelloRequest;
 ///             type Response<'de> = ();
 ///         }
 ///     }
@@ -1329,8 +1333,8 @@ where
 /// ```
 /// use musli_net::ws::{self, Handler};
 ///
-/// /// A library with its own list, which pins its ids to a band which the
-/// /// application does not use.
+/// /// A library with its own list, scoped with a namespace so it does not
+/// /// clash with the application's own names.
 /// mod auth {
 ///     use musli::{Decode, Encode};
 ///     use musli_net::{api, ws};
@@ -1346,7 +1350,8 @@ where
 ///     }
 ///
 ///     api::define! {
-///         #[musli(id = 32000)]
+///         #![musli(namespace = "auth")]
+///
 ///         pub type Login;
 ///
 ///         impl Endpoint for Login {
@@ -1446,7 +1451,8 @@ where
 /// # mod auth {
 /// #     #[derive(musli::Encode, musli::Decode)] pub struct LoginRequest;
 /// #     musli_net::api::define! {
-/// #         #[musli(id = 32000)] pub type Login;
+/// #         #![musli(namespace = "auth")]
+/// #         pub type Login;
 /// #         impl Endpoint for Login { impl Request for LoginRequest; type Response<'de> = (); }
 /// #     }
 /// # }
@@ -2661,7 +2667,7 @@ where
             }
         };
 
-        if MessageId::new(header.id) != Some(MessageId::NEGOTIATE) {
+        if header.id != Some(MessageId::NEGOTIATE) {
             self.close(
                 CLOSE_PROTOCOL_ERROR,
                 "Expected a negotiation as the first message",
@@ -2785,7 +2791,7 @@ where
                 &ResponseHeader {
                     version: VERSION,
                     serial: header.serial,
-                    broadcast: 0,
+                    broadcast: None,
                     error: 0,
                     format,
                     channel,
@@ -2962,14 +2968,15 @@ where
                     return Ok(ControlFlow::Continue(()));
                 };
 
+                let req_id = header.id.as_ref().map_or("", MessageId::as_str);
+
                 let err = 'err: {
                     let (result, written, buf) = match output {
                         Ok(output) => output,
                         Err(error) => {
-                            tracing::error!(id = header.id, %error, "Request handler failed");
+                            tracing::error!(id = req_id, %error, "Request handler failed");
                             self.format_error_message(format_args!(
-                                "Handler for request {} failed",
-                                header.id
+                                "Handler for request `{req_id}` failed",
                             ))?;
                             break 'err true;
                         }
@@ -2993,8 +3000,7 @@ where
 
                     if !res.handled {
                         self.format_error_message(format_args!(
-                            "No support for request {}",
-                            header.id
+                            "No support for request `{req_id}`",
                         ))?;
                         break 'err true;
                     }
@@ -3003,8 +3009,7 @@ where
                     // the client waits for a response forever.
                     if !written {
                         self.format_error_message(format_args!(
-                            "Handler for request {} wrote no response",
-                            header.id
+                            "Handler for request `{req_id}` wrote no response",
                         ))?;
                         break 'err true;
                     }
@@ -3098,7 +3103,7 @@ where
                     &ResponseHeader {
                         version: VERSION,
                         serial: 0,
-                        broadcast: <T::Broadcast as Broadcast>::ID.get(),
+                        broadcast: Some(<T::Broadcast as Broadcast>::ID),
                         error: 0,
                         format: format.to_u8(),
                         channel: origin,
@@ -3135,7 +3140,7 @@ where
                     &ResponseHeader {
                         version: VERSION,
                         serial: 0,
-                        broadcast: MessageId::SERVER_HELLO.get(),
+                        broadcast: Some(MessageId::SERVER_HELLO),
                         error: 0,
                         // NB: Carries no body, so no format applies.
                         format: 0,
@@ -3246,8 +3251,8 @@ where
         };
 
         let err = 'err: {
-            let Some(id) = MessageId::new(header.id) else {
-                self.format_error_message(format_args!("Unsupported message id {}", header.id))?;
+            let Some(id) = header.id else {
+                self.format_error_message("Missing message id")?;
                 break 'err true;
             };
 
@@ -3418,9 +3423,9 @@ where
         let typed = mem::take(&mut self.error_typed);
 
         let error = if typed {
-            MessageId::TYPED_ERROR_MESSAGE
+            ResponseHeader::TYPED_ERROR_MESSAGE
         } else {
-            MessageId::ERROR_MESSAGE
+            ResponseHeader::ERROR_MESSAGE
         };
 
         let buf = self.pool.with(|buf| {
@@ -3432,8 +3437,8 @@ where
                 &ResponseHeader {
                     version: VERSION,
                     serial: header.serial,
-                    broadcast: 0,
-                    error: error.get(),
+                    broadcast: None,
+                    error,
                     format: format.to_u8(),
                     channel: header.channel,
                     app: 0,
@@ -3958,7 +3963,7 @@ impl Outgoing<'_> {
             &ResponseHeader {
                 version: VERSION,
                 serial,
-                broadcast: 0,
+                broadcast: None,
                 error: 0,
                 format: self.format.to_u8(),
                 channel: self.channel,
@@ -4518,7 +4523,7 @@ mod tests {
                         &ResponseHeader {
                             version: VERSION,
                             serial: 1,
-                            broadcast: 0,
+                            broadcast: None,
                             error: 0,
                             format: Format::DEFAULT.to_u8(),
                             channel: ChannelId::NONE,
@@ -4856,16 +4861,21 @@ mod tests {
 
     /// A request as a peer would send it.
     fn request(mode: Mode, serial: u32) -> Message {
-        message(mode, serial, 1, ChannelId::NONE)
+        message(
+            mode,
+            serial,
+            MessageId::new("Test").unwrap(),
+            ChannelId::NONE,
+        )
     }
 
-    fn message(mode: Mode, serial: u32, id: u16, channel: ChannelId) -> Message {
+    fn message(mode: Mode, serial: u32, id: MessageId, channel: ChannelId) -> Message {
         let mut out = Vec::new();
 
         let header = RequestHeader {
             version: VERSION,
             serial,
-            id,
+            id: Some(id),
             format: Format::DEFAULT.to_u8(),
             channel,
             app: 0,
@@ -5358,7 +5368,7 @@ mod tests {
         let header = RequestHeader {
             version: VERSION,
             serial: 1,
-            id: MessageId::NEGOTIATE.get(),
+            id: Some(MessageId::NEGOTIATE),
             format,
             channel: ChannelId::NONE,
             app: 0,
@@ -5661,7 +5671,7 @@ mod tests {
         };
 
         assert_eq!(response.serial, 3);
-        assert_eq!(response.error, MessageId::ERROR_MESSAGE.get());
+        assert_eq!(response.error, ResponseHeader::ERROR_MESSAGE);
         assert!(close_reasons().is_empty());
         assert_eq!(server.set.len(), 1);
         assert_eq!(server.requests.len(), 1);
@@ -5726,16 +5736,11 @@ mod tests {
     }
 
     fn connect_message(serial: u32) -> Message {
-        message(
-            Mode::Binary,
-            serial,
-            MessageId::CONNECT.get(),
-            ChannelId::NONE,
-        )
+        message(Mode::Binary, serial, MessageId::CONNECT, ChannelId::NONE)
     }
 
     fn disconnect_message(channel: ChannelId) -> Message {
-        message(Mode::Binary, 100, MessageId::DISCONNECT.get(), channel)
+        message(Mode::Binary, 100, MessageId::DISCONNECT, channel)
     }
 
     /// Take the headers of the responses which have been sent to the peer.
@@ -5846,7 +5851,7 @@ mod tests {
 
         assert_eq!((opened.serial, opened.error), (2, 0));
         assert_eq!(refused.serial, 3);
-        assert_eq!(refused.error, MessageId::ERROR_MESSAGE.get());
+        assert_eq!(refused.error, ResponseHeader::ERROR_MESSAGE);
         assert_eq!(
             *server.handler.log.lock().unwrap(),
             [
@@ -5897,7 +5902,7 @@ mod tests {
         };
 
         assert_eq!(response.serial, 2);
-        assert_eq!(response.error, MessageId::ERROR_MESSAGE.get());
+        assert_eq!(response.error, ResponseHeader::ERROR_MESSAGE);
         assert_eq!(pool.lock().free.len(), 1);
 
         push(&mut server, disconnect_message(channel));

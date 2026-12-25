@@ -36,7 +36,7 @@
 /// ```
 ///
 /// This method can be used to debug a message id, unknown message ids will be
-/// identified with an `Unknown(<number>)` debug printing.
+/// identified with an `Unknown("<id>")` debug printing.
 ///
 /// Each type-level marker will implement either [`api::Endpoint`] or
 /// [`api::Broadcast`]. And they will have an associated constant named `ID`
@@ -76,17 +76,21 @@
 /// ```
 ///
 /// Implementing a `Broadcast` can define events, which are messages sent from
-/// the server to the client. At least one event type is required, which will be
-/// used as the default. Any number of events can be specified which allows for
-/// different "sender types" to be defined, but their over the wire format has
-/// to be the same.
+/// the server to the client. At least one event type is required. Any number of
+/// events can be specified which allows for different "sender types" to be
+/// defined, but their over the wire format has to be the same.
+///
+/// The primary decoded event type can be declared explicitly with
+/// `type Event<'de> = ...;`. If omitted, the first non-generic `impl Event`
+/// (with at most one lifetime parameter) is used as the primary event.
 ///
 /// ```text
 /// (#[musli(..)])?
 /// pub type Tick;
 ///
-/// impl Broadcast for Tick {
+/// impl Broadcast for Tick (where <bounds>)? {
 ///     impl(<'lt>)? Event for OwnedTickEvent (where <bounds>)?;
+///     type Event<'de> = TickEvent<'de>;
 /// }
 /// ```
 ///
@@ -94,22 +98,36 @@
 ///
 /// # Attributes
 ///
-/// * `#[musli(id = ..)]` - Explicitly sets the message id of an endpoint or
-///   broadcast, in the range 1-32767. Without it an unused id is picked.
+/// ## List-level inner attributes
 ///
-/// Ids which are not pinned are picked in declaration order, counting up from
-/// one more than the number of pinned ids in the list and skipping the pinned
-/// ones. Pinning an id anywhere in a list, even after the others, therefore
-/// moves the ids which are not pinned. Since both ends of a connection have to
-/// agree on every id, pin all ids of a list or none of them.
+/// Inner attributes may appear at the top of `define!` before any items:
+///
+/// * `#![musli(namespace = "<ns>")]` - Prefixes every default message id in the
+///   list with `<ns>.`, such as `"auth.Login"`. Useful for libraries meant to
+///   be included on a shared connection without risking name clashes.
+/// * `#![musli(vis = <vis>)]` - Sets the visibility of the generated `Request`
+///   and `Event` enums and `debug_id` function (for example `pub(crate)` or
+///   empty for private). When omitted, visibility is derived from the declared
+///   `type` items (or `pub` when no `type` items are declared).
+/// * `#![musli(crate = <path>)]` - Overrides the path used to resolve
+///   `musli-net-core` support items.
+///
+/// ## Item attributes
+///
+/// * `#[musli(id = "<id>")]` - Explicitly sets the wire [`MessageId`] of an
+///   endpoint or broadcast (1 to 31 bytes of `a-z`, `A-Z`, `0-9`, `.`, `_`,
+///   `-`, `/` and `:`; cannot start with `$`). Overrides both the type name and
+///   any list-level `namespace`. Without it, the default id is `<TypeName>` (or
+///   `<namespace>.<TypeName>`), which must fit within 31 bytes.
 ///
 /// ```text
-/// #[musli(id = 100)]
+/// #[musli(id = "tick")]
 /// pub type Tick;
 ///
 /// impl Broadcast for Tick {
 ///     impl Event for OwnedTickEvent;
 ///     impl<'de> Event for TickEvent<'de>;
+///     type Event<'de> = TickEvent<'de>;
 /// }
 /// ```
 ///
@@ -198,10 +216,9 @@
 /// Every id of every list on a connection must be unique, since it is all
 /// the client and the server use to tell messages apart. This is checked at
 /// compile time: an id of the list which is also used by a list it includes,
-/// or an id shared by two included lists, fails the build. Since a list
-/// cannot see the ids of the lists which include it, a library list which is
-/// meant to be included should pin its ids with `#[musli(id = ..)]` to a band
-/// applications leave alone, since implicit ids are picked from the low numbers.
+/// or an id shared by two included lists, fails the build. A library list
+/// which is meant to be included should set `#![musli(namespace = "...")]` so
+/// its default ids never clash with an application's own names.
 ///
 /// On the server, the composed `Request` enum is used as the [`ws::Handler::Id`]
 /// as usual, and the requests of the included list are routed by matching on
@@ -226,7 +243,8 @@
 ///     pub struct SessionEvent;
 ///
 ///     api::define! {
-///         #[musli(id = 32000)]
+///         #![musli(namespace = "auth")]
+///
 ///         pub type Login;
 ///
 ///         impl Endpoint for Login {
@@ -234,7 +252,6 @@
 ///             type Response<'de> = bool;
 ///         }
 ///
-///         #[musli(id = 32100)]
 ///         pub type Session;
 ///
 ///         impl Broadcast for Session {
@@ -258,6 +275,7 @@
 ///     include auth as Auth;
 /// }
 ///
+/// assert_eq!(auth::Login::ID.as_str(), "auth.Login");
 /// assert_eq!(Request::from_id(Hello::ID), Request::Hello);
 /// assert_eq!(Request::from_id(auth::Login::ID), Request::Auth(auth::Request::Login));
 /// assert_eq!(Event::from_id(auth::Session::ID), Event::Auth(auth::Event::Session));
@@ -277,13 +295,13 @@
 ///     # use musli::{Decode, Encode};
 ///     # use musli_net_core::api;
 ///     # #[derive(Encode, Decode)]
-///     # pub struct LoginRequest;
+///     # pub struct HelloRequest;
 ///     api::define! {
-///         // Implicitly `1`, just like `Hello` below.
-///         pub type Login;
+///         // Same default id `"Hello"` as the outer list below.
+///         pub type Hello;
 ///
-///         impl Endpoint for Login {
-///             impl Request for LoginRequest;
+///         impl Endpoint for Hello {
+///             impl Request for HelloRequest;
 ///             type Response<'de> = bool;
 ///         }
 ///     }
@@ -375,15 +393,18 @@
 ///         type Response<'de> = HelloResponse<'de>;
 ///     }
 ///
-///     #[musli(id = 100)]
+///     #[musli(id = "tick")]
 ///     pub type Tick;
 ///
 ///     impl Broadcast for Tick {
 ///         impl Event for OwnedTickEvent;
 ///         impl<'de> Event for TickEvent<'de>;
+///         type Event<'de> = TickEvent<'de>;
 ///     }
 /// }
 ///
+/// assert_eq!(Hello::ID.as_str(), "Hello");
+/// assert_eq!(Tick::ID.as_str(), "tick");
 /// assert_eq!(format!("{:?}", debug_id(Hello::ID)), "Hello");
 /// assert_eq!(format!("{:?}", debug_id(Tick::ID)), "Tick");
 /// ```
@@ -393,6 +414,7 @@
 /// [`ws::Handler::or`]: <https://docs.rs/musli-net/latest/musli_net/ws/trait.Handler.html#method.or>
 /// [`api::Broadcast`]: <https://docs.rs/musli-net-core/latest/musli_net_core/api/trait.Broadcast.html>
 /// [`api::Endpoint`]: <https://docs.rs/musli-net-core/latest/musli_net_core/api/trait.Endpoint.html>
+/// [`MessageId`]: <https://docs.rs/musli-net-core/latest/musli_net_core/api/struct.MessageId.html>
 /// [`musli::Decode`]: <https://docs.rs/musli/latest/musli/trait.Decode.html>
 /// [`musli::Encode`]: <https://docs.rs/musli/latest/musli/trait.Encode.html>
 /// [`web::Listener`]: <https://docs.rs/musli-net/latest/musli_net/web/struct.Listener.html>
@@ -400,12 +422,10 @@
 /// [`yew022`]: <https://docs.rs/musli-net/latest/musli_net/yew022/>
 /// [`yew023`]: <https://docs.rs/musli-net/latest/musli_net/yew023/>
 #[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 #[macro_export]
 macro_rules! define {
-    (#![musli(crate = $path:path)] $($rest:tt)*) => {
-        $crate::__macros::define! { #![musli(crate = $path)] $($rest)* }
-    };
     ($($input:tt)*) => {
-        $crate::__macros::define! { #![musli(crate = $crate)] $($input)* }
+        $crate::__macros::define! { #![musli(__crate = $crate)] $($input)* }
     };
 }

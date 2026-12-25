@@ -2117,7 +2117,7 @@ where
         let header = api::RequestHeader {
             version: api::VERSION,
             serial: 0,
-            id: MessageId::DISCONNECT.get(),
+            id: Some(MessageId::DISCONNECT),
             // NB: Carries no body.
             format: 0,
             channel,
@@ -2169,19 +2169,19 @@ where
         Ok(format)
     }
 
-    /// Decode the body of an error response, whose `error` header is `id`.
+    /// Decode the body of an error response, whose `error` header is `code`.
     ///
-    /// An error id which carries no message is reported with `unsupported`.
+    /// An error code which carries no message is reported with `unsupported`.
     fn server_error(
-        id: MessageId,
+        code: u8,
         header: &api::ResponseHeader,
         bytes: &Bytes,
         mut at: usize,
         unsupported: &str,
     ) -> Result<ServerError> {
-        let typed = match id {
-            MessageId::ERROR_MESSAGE => false,
-            MessageId::TYPED_ERROR_MESSAGE => true,
+        let typed = match code {
+            api::ResponseHeader::ERROR_MESSAGE => false,
+            api::ResponseHeader::TYPED_ERROR_MESSAGE => true,
             _ => return Ok(ServerError::message(unsupported)),
         };
 
@@ -2221,7 +2221,7 @@ where
             Err(error) => return Err(Error::decode_response_header(error)),
         };
 
-        if let Some(broadcast) = MessageId::new(header.broadcast) {
+        if let Some(broadcast) = header.broadcast {
             tracing::debug!(?header, "Got broadcast");
 
             if broadcast == MessageId::SERVER_HELLO {
@@ -2236,8 +2236,9 @@ where
                 return Ok(Post::Negotiate);
             }
 
-            if let Some(id) = MessageId::new(header.error) {
-                let error = Self::server_error(id, &header, &bytes, at, "Unsupported broadcast")?;
+            if header.error != 0 {
+                let error =
+                    Self::server_error(header.error, &header, &bytes, at, "Unsupported broadcast")?;
                 self.dispatch(broadcast, || Err(Error::server(error.clone())));
                 return Ok(Post::None);
             }
@@ -2265,8 +2266,14 @@ where
             return Ok(Post::None);
         };
 
-        if let Some(id) = MessageId::new(header.error) {
-            let error = match Self::server_error(id, &header, &bytes, at, "Unsupported request") {
+        if header.error != 0 {
+            let error = match Self::server_error(
+                header.error,
+                &header,
+                &bytes,
+                at,
+                "Unsupported request",
+            ) {
                 Ok(error) => error,
                 Err(error) => match pending {
                     Pending::Negotiate { .. } => return Err(error),
@@ -2355,7 +2362,7 @@ where
         let header = api::RequestHeader {
             version: api::VERSION,
             serial,
-            id: MessageId::NEGOTIATE.get(),
+            id: Some(MessageId::NEGOTIATE),
             format: format.to_u8(),
             channel: ChannelId::NONE,
             app: self.app,
@@ -2565,7 +2572,7 @@ impl Handle {
         let header = api::RequestHeader {
             version: api::VERSION,
             serial,
-            id: MessageId::CONNECT.get(),
+            id: Some(MessageId::CONNECT),
             // NB: Carries no body.
             format: 0,
             channel: ChannelId::NONE,
@@ -2929,7 +2936,7 @@ where
         let header = api::RequestHeader {
             version: api::VERSION,
             serial,
-            id: id.get(),
+            id: Some(id),
             format: format.to_u8(),
             channel: self.channel,
             app: 0,
