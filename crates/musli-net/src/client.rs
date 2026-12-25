@@ -2124,7 +2124,9 @@ where
             app: 0,
         };
 
-        format::encode_envelope(mode, &mut data, &header).map_err(Error::encoding_header)?;
+        header
+            .encode(mode, &mut data)
+            .map_err(Error::encoding_header)?;
 
         tracing::debug!(?channel, "Sending disconnect");
 
@@ -2207,7 +2209,7 @@ where
     fn message(&mut self, mode: Mode, bytes: Bytes) -> Result<Post> {
         let mut at = 0;
 
-        let header: api::ResponseHeader = match format::decode_envelope(mode, &bytes, &mut at) {
+        let header: api::ResponseHeader = match api::ResponseHeader::decode(mode, &bytes, &mut at) {
             Ok(header) => header,
             // NB: The server speaks a protocol this build does not have, so
             // there is nothing to be gained by carrying on with the session.
@@ -2363,7 +2365,7 @@ where
 
         // NB: The frame this goes out in is what asks for the mode, so the
         // envelope has to be spelled the same way.
-        if let Err(error) = format::encode_envelope(mode, &mut data, &header) {
+        if let Err(error) = header.encode(mode, &mut data) {
             self.on_error.call(Error::encoding_header(error));
             return;
         }
@@ -2572,7 +2574,9 @@ impl Handle {
 
         let mode = self.shared.mode();
         let mut data = Vec::new();
-        format::encode_envelope(mode, &mut data, &header).map_err(Error::encoding_header)?;
+        header
+            .encode(mode, &mut data)
+            .map_err(Error::encoding_header)?;
 
         let (reply, rx) = oneshot::channel();
 
@@ -2932,7 +2936,9 @@ where
         };
 
         let mut data = Vec::new();
-        format::encode_envelope(mode, &mut data, &header).map_err(Error::encoding_header)?;
+        header
+            .encode(mode, &mut data)
+            .map_err(Error::encoding_header)?;
         format
             .encode(&mut data, &self.body)
             .map_err(Error::encoding_body)?;

@@ -7,4 +7,4 @@ crates = ["musli-zerocopy", "musli-zerocopy-macros"]
 crates = ["musli-core", "musli-macros"]
 
 [[version_group]]
-crates = ["musli-net", "musli-net-macros"]
+crates = ["musli-net-core", "musli-net-macros"]

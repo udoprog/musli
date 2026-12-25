@@ -169,7 +169,7 @@ jobs:
     - run: cargo check --lib -p musli --no-default-features --features ${{matrix.base}},simdutf8
     - run: cargo check --lib -p musli --no-default-features --features ${{matrix.base}},parse-full
 
-  web_feature:
+  net_feature:
     needs: [rustfmt, clippy]
     runs-on: ubuntu-latest
     strategy:
@@ -210,6 +210,27 @@ jobs:
     - run: cargo check --lib -p musli-net --no-default-features --features ${{matrix.features}}
     - run: cargo check --lib -p musli-net --no-default-features --features ${{matrix.features}},alloc
     - run: cargo check --lib -p musli-net --no-default-features --features ${{matrix.features}},std
+
+  net_core_feature:
+    needs: [rustfmt, clippy]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+        - ''
+        - alloc
+        - std
+        - format-wire
+        - format-packed
+        - format-storage
+        - format-descriptive
+        - format-json
+        - formats
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
+    - run: cargo check --lib -p musli-net-core --no-default-features --features '${{matrix.features}}'
 
   recursive:
     runs-on: ubuntu-latest

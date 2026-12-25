@@ -7,8 +7,8 @@ use core::ops::Range;
 
 use alloc::vec::Vec;
 
-use crate::api::{EncodeBody, Format, Mode};
-use crate::format::{self, Envelope};
+use crate::api::{EncodeBody, Format, Mode, ResponseHeader};
+use crate::format;
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -70,11 +70,12 @@ impl Writer<'_> {
     ///
     /// [wire format]: crate::api#wire-format
     #[inline]
-    pub(crate) fn envelope<T>(&mut self, mode: Mode, value: &T) -> Result<(), format::Error>
-    where
-        T: Envelope,
-    {
-        format::encode_envelope(mode, &mut self.buf.buffer, value)
+    pub(crate) fn envelope(
+        &mut self,
+        mode: Mode,
+        value: &ResponseHeader,
+    ) -> Result<(), format::Error> {
+        value.encode(mode, &mut self.buf.buffer)
     }
 
     /// Write the body of a message to the current frame using `format`.

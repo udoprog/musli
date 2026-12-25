@@ -54,6 +54,8 @@ pub(crate) trait HeaderValue
 where
     Self: Copy,
 {
+    const ZERO: Self;
+
     /// Widen the value so it can be written.
     fn to_u32(self) -> u32;
 
@@ -65,6 +67,7 @@ macro_rules! header_value {
     ($($ty:ty),* $(,)?) => {
         $(
             impl HeaderValue for $ty {
+                const ZERO: Self = 0;
                 #[inline]
                 fn to_u32(self) -> u32 {
                     u32::from(self)
@@ -82,6 +85,7 @@ macro_rules! header_value {
 header_value!(u8, u16);
 
 impl HeaderValue for u32 {
+    const ZERO: Self = 0;
     #[inline]
     fn to_u32(self) -> u32 {
         self
@@ -94,6 +98,7 @@ impl HeaderValue for u32 {
 }
 
 impl HeaderValue for ChannelId {
+    const ZERO: Self = ChannelId::NONE;
     #[inline]
     fn to_u32(self) -> u32 {
         u32::from(self.raw())
@@ -111,10 +116,6 @@ impl HeaderValue for ChannelId {
 ///
 /// [wire format]: crate::api#wire-format
 // NB: Only the modules which speak the protocol have any use for envelopes.
-#[cfg_attr(
-    not(any(feature = "ws", feature = "client", feature = "web03")),
-    allow(dead_code)
-)]
 pub(crate) trait Envelope
 where
     Self: Sized,
@@ -146,7 +147,7 @@ macro_rules! envelope {
             #[inline]
             fn empty() -> Self {
                 Self {
-                    $($field: HeaderValue::from_u32(0).expect("Zero fits every header"),)*
+                    $($field: HeaderValue::ZERO,)*
                 }
             }
 
@@ -164,7 +165,7 @@ macro_rules! envelope {
                     $(
                         $id => {
                             let Some(value) = HeaderValue::from_u32(value) else {
-                                return Err(Error::new(ErrorKind::HeaderRange {
+                                return Err(Error::new(Message::HeaderRange {
                                     name: stringify!($field),
                                     value,
                                 }));
@@ -176,7 +177,7 @@ macro_rules! envelope {
                     // NB: Callers only ever pass an id which came out of
                     // `HEADERS`, an unknown one is reported before it gets
                     // here.
-                    _ => return Err(Error::new(ErrorKind::UnknownHeader { id, name: None })),
+                    _ => return Err(Error::new(Message::UnknownHeader { id })),
                 }
 
                 Ok(())
@@ -184,6 +185,25 @@ macro_rules! envelope {
         }
     };
 }
+
+macro_rules! envelope_codec {
+    ($ty:ident) => {
+        impl $ty {
+            /// Append this envelope in the selected socket mode.
+            pub fn encode(&self, mode: Mode, out: &mut Vec<u8>) -> Result<(), Error> {
+                encode_envelope(mode, out, self)
+            }
+
+            /// Decode an envelope, advancing `at` on success.
+            pub fn decode(mode: Mode, buf: &[u8], at: &mut usize) -> Result<Self, Error> {
+                decode_envelope(mode, buf, at)
+            }
+        }
+    };
+}
+
+envelope_codec!(RequestHeader);
+envelope_codec!(ResponseHeader);
 
 // NB: `version` is first in both, and its id is fixed forever. It is the one
 // header which has to keep meaning what it means across every version of the
@@ -254,8 +274,6 @@ impl Write for Utf8Writer<'_> {
 /// reader can step over a header it does not know rather than losing its place.
 #[inline]
 fn write_binary_header(out: &mut Vec<u8>, id: u8, value: u32) {
-    debug_assert!(id != END_OF_HEADERS && id & ID_MASK == id);
-
     // NB: The narrowest class which holds the value, so a small value costs no
     // more than it has to.
     if let Ok(value) = u8::try_from(value) {
@@ -278,10 +296,6 @@ fn write_binary_header(out: &mut Vec<u8>, id: u8, value: u32) {
 ///
 /// [wire format]: crate::api#wire-format
 // NB: Only the modules which speak the protocol have any use for envelopes.
-#[cfg_attr(
-    not(any(feature = "ws", feature = "client", feature = "web03")),
-    allow(dead_code)
-)]
 #[inline]
 pub(crate) fn encode_envelope<T>(mode: Mode, out: &mut Vec<u8>, value: &T) -> Result<(), Error>
 where
@@ -312,7 +326,7 @@ where
                 let field = value.get(header.id);
 
                 if writeln!(writer, "{}: {field}", header.name).is_err() {
-                    return Err(Error::new(ErrorKind::TextWrite));
+                    return Err(Error::new(Message::TextWrite));
                 }
             }
 
@@ -328,12 +342,7 @@ where
 /// [connection metadata].
 ///
 /// [connection metadata]: crate::api#connection-metadata
-#[cfg_attr(not(any(feature = "client", feature = "web03")), allow(dead_code))]
-pub(crate) fn encode_metadata(
-    mode: Mode,
-    out: &mut Vec<u8>,
-    metadata: &Metadata,
-) -> Result<(), Error> {
+pub fn encode_metadata(mode: Mode, out: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
     metadata.validate().map_err(Error::invalid_metadata)?;
 
     for (name, value) in metadata.iter() {
@@ -358,8 +367,7 @@ pub(crate) fn encode_metadata(
 }
 
 /// Decode a [`Metadata`] block, which is everything in `buf`.
-#[cfg_attr(not(feature = "ws"), allow(dead_code))]
-pub(crate) fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error> {
+pub fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error> {
     let mut metadata = Metadata::new();
 
     if buf.len() > METADATA_MAX_BYTES {
@@ -398,8 +406,12 @@ pub(crate) fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error>
                     return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
                 };
 
-                let line = &rest[..end];
-                rest = &rest[end + 1..];
+                let (line, next) = rest
+                    .split_at_checked(end)
+                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
+                rest = next
+                    .strip_prefix(b"\n")
+                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
 
                 // NB: Tolerated like it is in the envelope. A value cannot
                 // contain a carriage return, so this never eats into one.
@@ -409,8 +421,14 @@ pub(crate) fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error>
                     return Err(Error::invalid_metadata(InvalidMetadata::Separator));
                 };
 
+                let (name, value) = line
+                    .split_at_checked(split)
+                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
+                let value = value
+                    .strip_prefix(b": ")
+                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
                 metadata
-                    .push_decoded(&line[..split], &line[split + 2..])
+                    .push_decoded(name, value)
                     .map_err(Error::invalid_metadata)?;
             }
         }
@@ -424,16 +442,12 @@ pub(crate) fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error>
 /// A header which this build does not know about is stepped over and then
 /// reported, since a peer which speaks headers we do not is a peer we cannot
 /// safely act on.
-#[cfg_attr(
-    not(any(feature = "ws", feature = "client", feature = "web03")),
-    allow(dead_code)
-)]
 pub(crate) fn decode_envelope<T>(mode: Mode, buf: &[u8], at: &mut usize) -> Result<T, Error>
 where
     T: Envelope,
 {
     let Some(tail) = buf.get(*at..) else {
-        return Err(Error::new(ErrorKind::Overflow {
+        return Err(Error::new(Message::Overflow {
             at: *at,
             len: buf.len(),
         }));
@@ -451,7 +465,7 @@ where
 
             loop {
                 let Some((&tag, next)) = rest.split_first() else {
-                    return Err(Error::new(ErrorKind::HeadersUnterminated));
+                    return Err(Error::new(Message::HeadersUnterminated));
                 };
 
                 rest = next;
@@ -468,24 +482,26 @@ where
                     2 => 4,
                     // NB: Reserved for a future width, which cannot be stepped
                     // over since nothing says how wide it is.
-                    _ => return Err(Error::new(ErrorKind::HeaderWidth { id })),
+                    _ => return Err(Error::new(Message::HeaderWidth { id })),
                 };
 
                 let Some((value, next)) = rest.split_at_checked(width) else {
-                    return Err(Error::new(ErrorKind::HeaderTruncated { id, width }));
+                    return Err(Error::new(Message::HeaderTruncated { id, width }));
                 };
 
                 rest = next;
 
                 let mut bytes = [0; 4];
-                bytes[..width].copy_from_slice(value);
+                for (out, byte) in bytes.iter_mut().zip(value) {
+                    *out = *byte;
+                }
                 let value = u32::from_le_bytes(bytes);
 
                 // NB: The tag said how wide this is, so an unknown header has
                 // already been stepped over by the time we get here.
                 if header_by_id::<T>(id).is_none() {
                     if unknown.is_none() {
-                        unknown = Some(ErrorKind::UnknownHeader { id, name: None });
+                        unknown = Some(Message::UnknownHeader { id });
                     }
 
                     continue;
@@ -494,18 +510,18 @@ where
                 header.set(id, value)?;
             }
 
-            tail.len() - rest.len()
+            tail.len().saturating_sub(rest.len())
         }
         Mode::Text => {
             let Ok(text) = str::from_utf8(tail) else {
-                return Err(Error::new(ErrorKind::TextNotUtf8));
+                return Err(Error::new(Message::TextNotUtf8));
             };
 
             let mut rest = text;
 
             loop {
                 let Some((line, next)) = rest.split_once('\n') else {
-                    return Err(Error::new(ErrorKind::HeadersUnterminated));
+                    return Err(Error::new(Message::HeadersUnterminated));
                 };
 
                 rest = next;
@@ -519,7 +535,7 @@ where
                 }
 
                 let Some((name, value)) = line.split_once(':') else {
-                    return Err(Error::new(ErrorKind::TextSeparator));
+                    return Err(Error::new(Message::TextSeparator));
                 };
 
                 let name = name.trim();
@@ -527,9 +543,8 @@ where
 
                 let Some(found) = header_by_name::<T>(name) else {
                     if unknown.is_none() {
-                        unknown = Some(ErrorKind::UnknownHeader {
-                            id: 0,
-                            name: Some(name.to_string()),
+                        unknown = Some(Message::UnknownHeaderName {
+                            name: name.to_string(),
                         });
                     }
 
@@ -537,13 +552,13 @@ where
                 };
 
                 let Ok(value) = value.parse::<u32>() else {
-                    return Err(Error::new(ErrorKind::TextField { key: found.name }));
+                    return Err(Error::new(Message::TextField { key: found.name }));
                 };
 
                 header.set(found.id, value)?;
             }
 
-            tail.len() - rest.len()
+            tail.len().saturating_sub(rest.len())
         }
     };
 
@@ -555,14 +570,19 @@ where
     let version = header.get(VERSION_ID);
 
     if version != VERSION {
-        return Err(Error::new(ErrorKind::UnsupportedVersion { version }));
+        return Err(Error::new(Message::UnsupportedVersion { version }));
     }
 
     if let Some(kind) = unknown {
         return Err(Error::new(kind));
     }
 
-    *at += consumed;
+    *at = at.checked_add(consumed).ok_or_else(|| {
+        Error::new(Message::Overflow {
+            at: *at,
+            len: buf.len(),
+        })
+    })?;
     Ok(header)
 }
 
@@ -581,7 +601,14 @@ macro_rules! decode_with {
     ($module:ident, $tail:expr, $at:expr, $len:expr, $variant:ident) => {{
         let mut reader = SliceReader::new($tail);
         let value = musli::$module::decode(&mut reader).map_err(Error::$variant)?;
-        *$at += $tail.len() - reader.remaining();
+        *$at = $at
+            .checked_add($tail.len().saturating_sub(reader.remaining()))
+            .ok_or_else(|| {
+                Error::new(Message::Overflow {
+                    at: *$at,
+                    len: $len,
+                })
+            })?;
         let _ = $len;
         Ok(value)
     }};
@@ -599,7 +626,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// // The default format is always available.
     /// assert!(Format::DEFAULT.is_supported());
@@ -609,7 +636,7 @@ impl Format {
         match self {
             Format::Packed => cfg!(feature = "format-packed"),
             Format::Storage => cfg!(feature = "format-storage"),
-            Format::Wire => cfg!(feature = "format-wire"),
+            Format::Wire => true,
             Format::Descriptive => cfg!(feature = "format-descriptive"),
             Format::Json => cfg!(feature = "format-json"),
         }
@@ -620,7 +647,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert!(Format::supported().any(|f| f == Format::DEFAULT));
     /// ```
@@ -630,11 +657,7 @@ impl Format {
     }
 
     /// Encode `value` with this format, appending it to `out`.
-    #[cfg_attr(
-        not(any(feature = "ws", feature = "client", feature = "web03")),
-        allow(dead_code)
-    )]
-    pub(crate) fn encode<T>(self, out: &mut Vec<u8>, value: &T) -> Result<(), Error>
+    pub fn encode<T>(self, out: &mut Vec<u8>, value: &T) -> Result<(), Error>
     where
         T: ?Sized + EncodeBody,
     {
@@ -643,7 +666,6 @@ impl Format {
             Format::Packed => encode_with!(packed, out, value, packed),
             #[cfg(feature = "format-storage")]
             Format::Storage => encode_with!(storage, out, value, storage),
-            #[cfg(feature = "format-wire")]
             Format::Wire => encode_with!(wire, out, value, wire),
             #[cfg(feature = "format-descriptive")]
             Format::Descriptive => encode_with!(descriptive, out, value, descriptive),
@@ -661,16 +683,12 @@ impl Format {
     ///
     /// Advancing `at` is what allows several payloads to be decoded in sequence
     /// out of a single message.
-    #[cfg_attr(
-        not(any(feature = "ws", feature = "client", feature = "web03")),
-        allow(dead_code)
-    )]
-    pub(crate) fn decode<'de, T>(self, buf: &'de [u8], at: &mut usize) -> Result<T, Error>
+    pub fn decode<'de, T>(self, buf: &'de [u8], at: &mut usize) -> Result<T, Error>
     where
         T: DecodeBody<'de>,
     {
         let Some(tail) = buf.get(*at..) else {
-            return Err(Error::new(ErrorKind::Overflow {
+            return Err(Error::new(Message::Overflow {
                 at: *at,
                 len: buf.len(),
             }));
@@ -681,7 +699,6 @@ impl Format {
             Format::Packed => decode_with!(packed, tail, at, buf.len(), packed),
             #[cfg(feature = "format-storage")]
             Format::Storage => decode_with!(storage, tail, at, buf.len(), storage),
-            #[cfg(feature = "format-wire")]
             Format::Wire => decode_with!(wire, tail, at, buf.len(), wire),
             #[cfg(feature = "format-descriptive")]
             Format::Descriptive => decode_with!(descriptive, tail, at, buf.len(), descriptive),
@@ -696,7 +713,14 @@ impl Format {
                 let mut rest = tail;
                 let cursor = &mut rest;
                 let value = musli::json::decode(cursor).map_err(Error::json)?;
-                *at += tail.len() - rest.len();
+                *at = at
+                    .checked_add(tail.len().saturating_sub(rest.len()))
+                    .ok_or_else(|| {
+                        Error::new(Message::Overflow {
+                            at: *at,
+                            len: buf.len(),
+                        })
+                    })?;
                 Ok(value)
             }
             #[allow(unreachable_patterns)]
@@ -706,27 +730,36 @@ impl Format {
 }
 
 /// An error raised when encoding or decoding a message.
-#[derive(Debug)]
+#[derive(because::Error)]
 pub struct Error {
-    kind: ErrorKind,
+    message: Message,
+    source: Option<Source>,
 }
 
 impl Error {
     #[inline]
-    const fn new(kind: ErrorKind) -> Self {
-        Self { kind }
+    const fn new(message: Message) -> Self {
+        Self {
+            message,
+            source: None,
+        }
+    }
+
+    /// Construct an error for a socket mode an integration cannot handle.
+    pub const fn unsupported_mode(mode: Mode) -> Self {
+        Self::new(Message::UnsupportedMode { mode })
     }
 
     /// Construct an error indicating that the given format is not supported by
     /// this build of the crate.
     #[inline]
     pub(crate) const fn unsupported(format: Format) -> Self {
-        Self::new(ErrorKind::Unsupported(format))
+        Self::new(Message::Unsupported(format))
     }
 
     #[inline]
     pub(crate) const fn invalid_metadata(invalid: InvalidMetadata) -> Self {
-        Self::new(ErrorKind::InvalidMetadata(invalid))
+        Self::new(Message::InvalidMetadata(invalid))
     }
 
     /// Test if the error is caused by an invalid [`Metadata`] block, see
@@ -735,15 +768,15 @@ impl Error {
     /// [connection metadata]: crate::api#connection-metadata
     #[inline]
     pub fn is_invalid_metadata(&self) -> bool {
-        matches!(self.kind, ErrorKind::InvalidMetadata(..))
+        matches!(self.message, Message::InvalidMetadata(..))
     }
 
     /// Test if the error is caused by a format which is not supported, and if
     /// so return it.
     #[inline]
     pub fn unsupported_format(&self) -> Option<Format> {
-        match self.kind {
-            ErrorKind::Unsupported(format) => Some(format),
+        match self.message {
+            Message::Unsupported(format) => Some(format),
             _ => None,
         }
     }
@@ -758,8 +791,8 @@ impl Error {
     /// [the protocol version]: crate::api#the-protocol-version
     #[inline]
     pub fn unsupported_version(&self) -> Option<u32> {
-        match self.kind {
-            ErrorKind::UnsupportedVersion { version } => Some(version),
+        match self.message {
+            Message::UnsupportedVersion { version } => Some(version),
             _ => None,
         }
     }
@@ -770,114 +803,75 @@ impl Error {
     /// seen, which is never something to carry on through.
     #[inline]
     pub fn is_unknown_header(&self) -> bool {
-        matches!(self.kind, ErrorKind::UnknownHeader { .. })
+        matches!(
+            self.message,
+            Message::UnknownHeader { .. } | Message::UnknownHeaderName { .. }
+        )
     }
 }
 
-macro_rules! error_kinds {
+#[derive(because::Message)]
+enum Message {
+    #[message("Socket mode `{mode}` is not supported")]
+    UnsupportedMode { mode: Mode },
+    #[message("Format `{0}` is not supported")]
+    Unsupported(Format),
+    #[message("Offset {at} is out of bounds for a message of {len} bytes")]
+    Overflow { at: usize, len: usize },
+    #[message("Failed to write text envelope")]
+    TextWrite,
+    #[message("Text envelope is not valid UTF-8")]
+    TextNotUtf8,
+    #[message("Text envelope has a line without a `:` separator")]
+    TextSeparator,
+    #[message("Text envelope header `{key}` is not a valid number")]
+    TextField { key: &'static str },
+    #[message("Envelope is missing its end of headers marker")]
+    HeadersUnterminated,
+    #[message("Header {id} uses a width this build cannot skip over")]
+    HeaderWidth { id: u8 },
+    #[message("Header {id} is missing its {width} byte value")]
+    HeaderTruncated { id: u8, width: usize },
+    #[message("Header `{name}` cannot hold the value {value}")]
+    HeaderRange { name: &'static str, value: u32 },
+    #[message("Unknown header with id {id}")]
+    UnknownHeader { id: u8 },
+    #[message("Unknown header `{name}`")]
+    UnknownHeaderName { name: String },
+    #[message("Peer speaks protocol version {version}, this build speaks {supported}", supported = VERSION)]
+    UnsupportedVersion { version: u32 },
+    #[message("Invalid metadata: {0}")]
+    InvalidMetadata(InvalidMetadata),
+    #[message("Error in the `{format}` format")]
+    Codec { format: &'static str },
+}
+
+macro_rules! sources {
     ($($(#[$meta:meta])* $variant:ident, $ctor:ident, $ty:path;)*) => {
-        #[derive(Debug)]
-        enum ErrorKind {
-            Unsupported(Format),
-            Overflow { at: usize, len: usize },
-            TextWrite,
-            TextNotUtf8,
-            TextSeparator,
-            TextField { key: &'static str },
-            HeadersUnterminated,
-            HeaderWidth { id: u8 },
-            HeaderTruncated { id: u8, width: usize },
-            HeaderRange { name: &'static str, value: u32 },
-            UnknownHeader { id: u8, name: Option<String> },
-            UnsupportedVersion { version: u32 },
-            InvalidMetadata(InvalidMetadata),
+        #[derive(Debug, because::Source)]
+        enum Source {
             $($(#[$meta])* $variant($ty),)*
         }
 
         impl Error {
             $(
                 $(#[$meta])*
-                #[inline]
                 fn $ctor(error: $ty) -> Self {
-                    Self::new(ErrorKind::$variant(error))
+                    Self {
+                        message: Message::Codec { format: stringify!($ctor) },
+                        source: Some(Source::$variant(error)),
+                    }
                 }
             )*
-        }
-
-        impl fmt::Display for Error {
-            #[inline]
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match &self.kind {
-                    ErrorKind::Unsupported(format) => {
-                        write!(f, "Format `{format}` is not supported")
-                    }
-                    ErrorKind::Overflow { at, len } => {
-                        write!(f, "Offset {at} is out of bounds for a message of {len} bytes")
-                    }
-                    ErrorKind::TextWrite => {
-                        write!(f, "Failed to write text envelope")
-                    }
-                    ErrorKind::TextNotUtf8 => {
-                        write!(f, "Text envelope is not valid UTF-8")
-                    }
-                    ErrorKind::TextSeparator => {
-                        write!(f, "Text envelope has a line without a `:` separator")
-                    }
-                    ErrorKind::TextField { key } => {
-                        write!(f, "Text envelope header `{key}` is not a valid number")
-                    }
-                    ErrorKind::HeadersUnterminated => {
-                        write!(f, "Envelope is missing its end of headers marker")
-                    }
-                    ErrorKind::HeaderWidth { id } => {
-                        write!(f, "Header {id} uses a width this build cannot skip over")
-                    }
-                    ErrorKind::HeaderTruncated { id, width } => {
-                        write!(f, "Header {id} is missing its {width} byte value")
-                    }
-                    ErrorKind::HeaderRange { name, value } => {
-                        write!(f, "Header `{name}` cannot hold the value {value}")
-                    }
-                    ErrorKind::UnknownHeader { name: Some(name), .. } => {
-                        write!(f, "Unknown header `{name}`")
-                    }
-                    ErrorKind::UnknownHeader { id, name: None } => {
-                        write!(f, "Unknown header with id {id}")
-                    }
-                    ErrorKind::UnsupportedVersion { version } => {
-                        write!(
-                            f,
-                            "Peer speaks protocol version {version}, this build speaks {VERSION}"
-                        )
-                    }
-                    ErrorKind::InvalidMetadata(invalid) => {
-                        write!(f, "Invalid metadata: {invalid}")
-                    }
-                    $($(#[$meta])* ErrorKind::$variant(..) => {
-                        write!(f, concat!("Error in the `", stringify!($ctor), "` format"))
-                    })*
-                }
-            }
-        }
-
-        impl core::error::Error for Error {
-            #[inline]
-            fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-                match &self.kind {
-                    $($(#[$meta])* ErrorKind::$variant(error) => Some(error),)*
-                    _ => None,
-                }
-            }
         }
     };
 }
 
-error_kinds! {
+sources! {
     #[cfg(feature = "format-packed")]
     Packed, packed, musli::packed::Error;
     #[cfg(feature = "format-storage")]
     Storage, storage, musli::storage::Error;
-    #[cfg(feature = "format-wire")]
     Wire, wire, musli::wire::Error;
     #[cfg(feature = "format-descriptive")]
     Descriptive, descriptive, musli::descriptive::Error;

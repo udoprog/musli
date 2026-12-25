@@ -1576,7 +1576,9 @@ where
         };
 
         self.send_frame(mode, |out| {
-            format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
+            header
+                .encode(mode, &mut *out)
+                .map_err(Error::encoding_header)?;
             format
                 .encode(&mut *out, body)
                 .map_err(Error::encoding_body)?;
@@ -1607,7 +1609,9 @@ where
         };
 
         self.send_frame(mode, |out| {
-            format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
+            header
+                .encode(mode, &mut *out)
+                .map_err(Error::encoding_header)?;
 
             tracing::debug!(
                 header.serial,
@@ -1649,7 +1653,9 @@ where
         self.send_frame(mode, |out| {
             // NB: The frame this goes out in is what asks for the mode, so the
             // envelope and the metadata have to be spelled the same way.
-            format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
+            header
+                .encode(mode, &mut *out)
+                .map_err(Error::encoding_header)?;
 
             if let Some(metadata) = &metadata {
                 format::encode_metadata(mode, &mut *out, metadata)
@@ -1702,7 +1708,9 @@ where
         };
 
         self.send_frame(mode, |out| {
-            format::encode_envelope(mode, &mut *out, &header).map_err(Error::encoding_header)?;
+            header
+                .encode(mode, &mut *out)
+                .map_err(Error::encoding_header)?;
 
             tracing::debug!(
                 header.serial,
@@ -1788,7 +1796,7 @@ where
 
         // NB: The frame type is the mode, so a message can always be read
         // regardless of what has been agreed on.
-        let header: api::ResponseHeader = match format::decode_envelope(mode, &buf, &mut at) {
+        let header: api::ResponseHeader = match api::ResponseHeader::decode(mode, &buf, &mut at) {
             Ok(header) => header,
             // NB: The server speaks a protocol this build does not have, so
             // there is nothing to be gained by carrying on with the session.

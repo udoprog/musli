@@ -8,6 +8,13 @@
 This crate provides a set of utilities for working with various web-based
 APIs and [Müsli].
 
+Shared API crates can depend on [musli-net-core] alone. This crate re-exports
+its API types through [`mod@api`], so the same definitions work with browser
+clients, native clients and servers. Framework integrations can evolve
+independently of the shared definitions and protocol codecs.
+
+[musli-net-core]: https://docs.rs/musli-net-core
+
 It includes support for:
 - [`axum`] [`Json`] integration, allowing you to use Müsli for serialization
   and deserialization in your Axum applications.
@@ -96,7 +103,7 @@ crate that performs the encoding. `format-wire` is on wherever `api` is, so
 
 | Role | Features to enable | Notes |
 |-|-|-|
-| Shared api crate | `api` | Enables `format-wire`. Nothing else is needed to define requests and broadcasts. |
+| Shared API crate | `musli-net-core` | The default features provide the API definitions and wire codec without framework dependencies. |
 | Server | `axum08` | Enables `format-storage` and `format-wire`. Add `format-descriptive`, `format-json` or `format-packed` for each further format it should accept. |
 | Browser client | `yew022`, `yew023` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 | Native client | `tungstenite029` or `tungstenite030` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
@@ -151,6 +158,7 @@ cd examples/server && cargo run
 [`axum`]: <https://docs.rs/axum>
 [`client`]: <https://github.com/udoprog/musli/tree/main/crates/musli-net/examples/client/>
 [`Json`]: https://docs.rs/musli-net/latest/musli_net/struct.Json.html
+[`mod@api`]: https://docs.rs/musli-net/latest/musli_net/api/index.html
 [`server`]: <https://github.com/udoprog/musli/tree/main/crates/musli-net/examples/server/>
 [`tokio-tungstenite`]: <https://docs.rs/tokio-tungstenite>
 [`tungstenite029`]: https://docs.rs/musli-net/latest/musli_net/tungstenite029/index.html
