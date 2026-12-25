@@ -75,7 +75,7 @@ impl Writer<'_> {
         mode: Mode,
         value: &ResponseHeader,
     ) -> Result<(), format::Error> {
-        value.encode(mode, &mut self.buf.buffer)
+        format::encode_response_header(mode, &mut self.buf.buffer, value)
     }
 
     /// Write the body of a message to the current frame using `format`.
@@ -84,7 +84,7 @@ impl Writer<'_> {
     where
         T: ?Sized + EncodeBody,
     {
-        format.encode(&mut self.buf.buffer, value)
+        format::encode(format, &mut self.buf.buffer, value)
     }
 
     /// Write bytes which have already been encoded to the current frame.

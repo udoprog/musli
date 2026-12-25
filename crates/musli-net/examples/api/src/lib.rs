@@ -1,4 +1,4 @@
-use musli::{Decode, Encode};
+use musli_core::{Decode, Encode};
 use musli_net_core::api::{self, EncodeBody};
 
 #[derive(Encode, Decode)]

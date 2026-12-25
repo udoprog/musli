@@ -221,12 +221,6 @@ jobs:
         - ''
         - alloc
         - std
-        - format-wire
-        - format-packed
-        - format-storage
-        - format-descriptive
-        - format-json
-        - formats
     steps:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable

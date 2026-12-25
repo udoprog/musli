@@ -943,7 +943,7 @@ impl ErrorPayload<'_> {
     {
         self.out.clear();
 
-        if let Err(error) = self.format.encode(self.out, value) {
+        if let Err(error) = format::encode(self.format, self.out, value) {
             self.out.clear();
             return Err(Error::new(ErrorKind::EncodeErrorPayload { error }));
         }
@@ -2359,7 +2359,7 @@ fn gone(failure: Option<Error>) -> Error {
 /// Test if `formats` is willing to negotiate `format`.
 #[inline]
 fn accepts(formats: Option<&'static [Format]>, format: Format) -> bool {
-    format.is_supported() && formats.is_none_or(|f| f.contains(&format))
+    format::is_supported(format) && formats.is_none_or(|f| f.contains(&format))
 }
 
 /// The server side handle of the websocket protocol.
@@ -2642,7 +2642,7 @@ where
     async fn handle_negotiate(&mut self, mode: Mode, bytes: Bytes) -> Result<(), Error> {
         let mut at = 0;
 
-        let header: RequestHeader = match RequestHeader::decode(mode, &bytes, &mut at) {
+        let header: RequestHeader = match format::decode_request_header(mode, &bytes, &mut at) {
             Ok(header) => header,
             // NB: The version is what says which headers may appear, so a peer
             // which does not agree on it is refused before anything else about
@@ -2690,7 +2690,10 @@ where
         }
 
         // NB: The rest of the frame is the metadata block.
-        let metadata = match bytes.get(at..).map(|rest| Metadata::decode(mode, rest)) {
+        let metadata = match bytes
+            .get(at..)
+            .map(|rest| format::decode_metadata(mode, rest))
+        {
             Some(Ok(metadata)) => metadata,
             Some(Err(error)) => {
                 self.close(CLOSE_PROTOCOL_ERROR, "Invalid metadata");
@@ -3214,7 +3217,8 @@ where
     fn handle_message(&mut self, bytes: Bytes) -> Result<(), Error> {
         let mut at = 0;
 
-        let header: RequestHeader = match RequestHeader::decode(self.mode, &bytes, &mut at) {
+        let header: RequestHeader = match format::decode_request_header(self.mode, &bytes, &mut at)
+        {
             Ok(header) => header,
             // NB: A header this build does not know about means the peer is
             // speaking a protocol this one does not have, so the rest of the
@@ -3893,7 +3897,7 @@ impl<'de> Incoming<'de> {
     where
         T: DecodeBody<'de>,
     {
-        match self.format.decode(self.buf, &mut self.at) {
+        match format::decode(self.format, self.buf, &mut self.at) {
             Ok(value) => Some(value),
             Err(error) => {
                 self.error = Some(error);
@@ -4245,7 +4249,7 @@ impl fmt::Display for SupportedFormats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
 
-        for format in Format::supported() {
+        for format in format::supported() {
             if self.0.is_some_and(|formats| !formats.contains(&format)) {
                 continue;
             }
@@ -4874,7 +4878,7 @@ mod tests {
             app: 0,
         };
 
-        header.encode(mode, &mut out).unwrap();
+        format::encode_request_header(mode, &mut out, &header).unwrap();
 
         match mode {
             Mode::Binary => Message::Binary(Bytes::from(out)),
@@ -5367,7 +5371,7 @@ mod tests {
             app: 0,
         };
 
-        header.encode(mode, &mut out).unwrap();
+        format::encode_request_header(mode, &mut out, &header).unwrap();
         out.extend_from_slice(body);
 
         match mode {
@@ -5379,7 +5383,7 @@ mod tests {
 
     fn encoded(mode: Mode, metadata: &Metadata) -> Vec<u8> {
         let mut out = Vec::new();
-        metadata.encode(mode, &mut out).unwrap();
+        format::encode_metadata(mode, &mut out, metadata).unwrap();
         out
     }
 
@@ -5412,7 +5416,7 @@ mod tests {
     async fn connect_hook_receives_metadata() {
         for (mode, format) in [(Mode::Binary, Format::DEFAULT), (Mode::Text, Format::Json)] {
             // NB: Text mode needs a format this may have been built without.
-            if !format.is_supported() {
+            if !format::is_supported(format) {
                 continue;
             }
 
@@ -5745,7 +5749,7 @@ mod tests {
             .into_iter()
             .filter_map(|m| match m {
                 TestMessage::Binary(data) => {
-                    Some(ResponseHeader::decode(Mode::Binary, &data, &mut 0).unwrap())
+                    Some(format::decode_response_header(Mode::Binary, &data, &mut 0).unwrap())
                 }
                 _ => None,
             })

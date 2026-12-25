@@ -382,31 +382,31 @@ pub const VERSION: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Format {
-    /// The [`musli::packed`] format.
+    /// The `musli::packed` format.
     ///
     /// The most compact format, but it requires that both peers use exactly the
     /// same model. Suitable when client and server are deployed together.
     Packed,
-    /// The [`musli::storage`] format.
+    /// The `musli::storage` format.
     ///
     /// Tolerates missing fields, but cannot skip fields it does not know about.
     Storage,
-    /// The [`musli::wire`] format.
+    /// The `musli::wire` format.
     ///
     /// Fully upgrade safe, so peers built against different versions of the
     /// model can talk to each other. This is the default.
     Wire,
-    /// The [`musli::descriptive`] format.
+    /// The `musli::descriptive` format.
     ///
     /// Fully upgrade safe and self-descriptive, at the cost of a larger
     /// payload.
     Descriptive,
-    /// The [`musli::json`] format.
+    /// The `musli::json` format.
     ///
     /// Human readable, which is useful when the traffic has to be inspected by
     /// hand. Encoded using the [`Text`] mode so that fields are keyed by name.
     ///
-    /// [`Text`]: musli::mode::Text
+    /// [`Text`]: musli_core::mode::Text
     Json,
 }
 
@@ -427,8 +427,7 @@ impl Format {
 
     /// Every format in order of increasing capability.
     ///
-    /// Note that this includes formats which the crate might not have been
-    /// built with support for, see [`Format::is_supported`].
+    /// Note that a runtime build may only support a subset of these formats.
     ///
     /// # Examples
     ///
@@ -599,14 +598,18 @@ impl fmt::Display for Format {
 /// let error = "yaml".parse::<Format>().unwrap_err();
 /// assert_eq!(error.to_string(), "unknown format, expected one of: packed, storage, wire, descriptive, json");
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, Hash, because::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParseFormatError {
-    message: ParseFormatMessage,
+    _private: (),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, because::Message)]
-#[message("unknown format, expected one of: packed, storage, wire, descriptive, json")]
-struct ParseFormatMessage;
+impl fmt::Display for ParseFormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("unknown format, expected one of: packed, storage, wire, descriptive, json")
+    }
+}
+
+impl core::error::Error for ParseFormatError {}
 
 impl FromStr for Format {
     type Err = ParseFormatError;
@@ -637,9 +640,7 @@ impl FromStr for Format {
             }
         }
 
-        Err(ParseFormatError {
-            message: ParseFormatMessage,
-        })
+        Err(ParseFormatError { _private: () })
     }
 }
 
@@ -818,14 +819,18 @@ impl fmt::Display for Mode {
 /// let error = "both".parse::<Mode>().unwrap_err();
 /// assert_eq!(error.to_string(), "unknown mode, expected one of: binary, text");
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, Hash, because::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParseModeError {
-    message: ParseModeMessage,
+    _private: (),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, because::Message)]
-#[message("unknown mode, expected one of: binary, text")]
-struct ParseModeMessage;
+impl fmt::Display for ParseModeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("unknown mode, expected one of: binary, text")
+    }
+}
+
+impl core::error::Error for ParseModeError {}
 
 impl FromStr for Mode {
     type Err = ParseModeError;
@@ -856,9 +861,7 @@ impl FromStr for Mode {
             }
         }
 
-        Err(ParseModeError {
-            message: ParseModeMessage,
-        })
+        Err(ParseModeError { _private: () })
     }
 }
 
@@ -917,7 +920,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use musli::{Decode, Encode};
+    /// use musli_core::{Decode, Encode};
     /// use musli_net_core::api::{self, Id};
     ///
     /// #[derive(Encode, Decode)]
@@ -963,7 +966,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use musli::{Decode, Encode};
+    /// use musli_core::{Decode, Encode};
     /// use musli_net_core::api::{self, Id, MessageId};
     ///
     /// #[derive(Encode, Decode)]
@@ -1002,11 +1005,11 @@ where
 /// share an id:
 ///
 /// ```
-/// use musli::{Decode, Encode};
+/// use musli_core::{Decode, Encode};
 /// use musli_net_core::api::Id;
 ///
 /// mod app {
-///     # use musli::{Decode, Encode};
+///     # use musli_core::{Decode, Encode};
 ///     # use musli_net_core::api;
 ///     #[derive(Encode, Decode)]
 ///     pub struct HelloRequest;
@@ -1022,7 +1025,7 @@ where
 /// }
 ///
 /// mod lib {
-///     # use musli::{Decode, Encode};
+///     # use musli_core::{Decode, Encode};
 ///     # use musli_net_core::api;
 ///     #[derive(Encode, Decode)]
 ///     pub struct LoginRequest;
@@ -1519,23 +1522,25 @@ impl AsRef<str> for MessageId {
 /// assert!("Hello".parse::<MessageId>().is_ok());
 /// assert!("has space".parse::<MessageId>().is_err());
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, Hash, because::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParseMessageIdError {
-    message: ParseMessageIdMessage,
+    _private: (),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, because::Message)]
-#[message("invalid message id")]
-struct ParseMessageIdMessage;
+impl fmt::Display for ParseMessageIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid message id")
+    }
+}
+
+impl core::error::Error for ParseMessageIdError {}
 
 impl FromStr for MessageId {
     type Err = ParseMessageIdError;
 
     #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::new(s).ok_or(ParseMessageIdError {
-            message: ParseMessageIdMessage,
-        })
+        Self::new(s).ok_or(ParseMessageIdError { _private: () })
     }
 }
 
@@ -1884,53 +1889,46 @@ pub struct ErrorMessage<'de> {
     pub message: &'de str,
 }
 
-/// The longest name a [`Metadata`] entry may have, in bytes.
-pub(crate) const METADATA_MAX_NAME: usize = 255;
+/// Error returned when a [`Metadata`] entry or block violates protocol limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MetadataError {
+    kind: MetadataErrorKind,
+}
 
-/// The longest value a [`Metadata`] entry may have, in bytes.
-pub(crate) const METADATA_MAX_VALUE: usize = u16::MAX as usize;
-
-/// The most entries a [`Metadata`] block may hold.
-pub(crate) const METADATA_MAX_ENTRIES: usize = 64;
-
-/// The most bytes an encoded [`Metadata`] block may take.
-pub(crate) const METADATA_MAX_BYTES: usize = 16 * 1024;
-
-/// The bytes an entry costs on top of its name and value, which is the same in
-/// both modes: `u8` + `u16` lengths in binary, `": "` + `"\n"` in text.
-pub(crate) const METADATA_ENTRY_OVERHEAD: usize = 3;
-
-/// Why a [`Metadata`] block is invalid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InvalidMetadata {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MetadataErrorKind {
     Name,
     Value,
     Duplicate,
     TooManyEntries,
     TooLarge,
-    Truncated,
-    Separator,
 }
 
-impl fmt::Display for InvalidMetadata {
+impl fmt::Display for MetadataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Name => write!(
+        match self.kind {
+            MetadataErrorKind::Name => write!(
                 f,
-                "a name is not 1 to {METADATA_MAX_NAME} bytes of `a-z`, `0-9`, `.`, `_` or `-`"
+                "a name is not 1 to {} bytes of `a-z`, `0-9`, `.`, `_` or `-`",
+                Metadata::MAX_NAME
             ),
-            Self::Value => write!(
+            MetadataErrorKind::Value => write!(
                 f,
-                "a value is not UTF-8 without control characters of at most {METADATA_MAX_VALUE} bytes"
+                "a value is not UTF-8 without control characters of at most {} bytes",
+                Metadata::MAX_VALUE
             ),
-            Self::Duplicate => write!(f, "a name appears more than once"),
-            Self::TooManyEntries => write!(f, "more than {METADATA_MAX_ENTRIES} entries"),
-            Self::TooLarge => write!(f, "the block is larger than {METADATA_MAX_BYTES} bytes"),
-            Self::Truncated => write!(f, "an entry is truncated"),
-            Self::Separator => write!(f, "a line has no `: ` separator"),
+            MetadataErrorKind::Duplicate => write!(f, "a name appears more than once"),
+            MetadataErrorKind::TooManyEntries => {
+                write!(f, "more than {} entries", Metadata::MAX_ENTRIES)
+            }
+            MetadataErrorKind::TooLarge => {
+                write!(f, "the block is larger than {} bytes", Metadata::MAX_BYTES)
+            }
         }
     }
 }
+
+impl core::error::Error for MetadataError {}
 
 /// Connection metadata, the named values a client states when it negotiates,
 /// see [connection metadata].
@@ -1960,10 +1958,26 @@ impl fmt::Display for InvalidMetadata {
 pub struct Metadata {
     entries: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>,
     /// The first invalid insert, which makes the whole block invalid.
-    invalid: Option<InvalidMetadata>,
+    invalid: Option<MetadataError>,
 }
 
 impl Metadata {
+    /// The longest name a [`Metadata`] entry may have, in bytes.
+    pub const MAX_NAME: usize = 255;
+
+    /// The longest value a [`Metadata`] entry may have, in bytes.
+    pub const MAX_VALUE: usize = u16::MAX as usize;
+
+    /// The most entries a [`Metadata`] block may hold.
+    pub const MAX_ENTRIES: usize = 64;
+
+    /// The most bytes an encoded [`Metadata`] block may take.
+    pub const MAX_BYTES: usize = 16 * 1024;
+
+    /// The bytes an entry costs on top of its name and value, which is the same
+    /// in both modes: `u8` + `u16` lengths in binary, `": "` + `"\n"` in text.
+    pub const ENTRY_OVERHEAD: usize = 3;
+
     /// Construct empty metadata.
     #[inline]
     pub const fn new() -> Self {
@@ -1980,12 +1994,16 @@ impl Metadata {
     /// entry.
     pub fn insert(&mut self, name: &str, value: &str) {
         if !is_metadata_name(name.as_bytes()) {
-            self.invalid.get_or_insert(InvalidMetadata::Name);
+            self.invalid.get_or_insert(MetadataError {
+                kind: MetadataErrorKind::Name,
+            });
             return;
         }
 
         if !is_metadata_value(value) {
-            self.invalid.get_or_insert(InvalidMetadata::Value);
+            self.invalid.get_or_insert(MetadataError {
+                kind: MetadataErrorKind::Value,
+            });
             return;
         }
 
@@ -1996,6 +2014,40 @@ impl Metadata {
         }
 
         self.entries.push((name.into(), value.into()));
+    }
+
+    /// Insert a unique entry, refusing invalid names or values, duplicate
+    /// names, and exceeding [`Metadata::MAX_ENTRIES`].
+    ///
+    /// Unlike [`Metadata::insert`], this returns an error immediately without
+    /// modifying the metadata block.
+    pub fn try_insert_unique(&mut self, name: &str, value: &str) -> Result<(), MetadataError> {
+        if !is_metadata_name(name.as_bytes()) {
+            return Err(MetadataError {
+                kind: MetadataErrorKind::Name,
+            });
+        }
+
+        if !is_metadata_value(value) {
+            return Err(MetadataError {
+                kind: MetadataErrorKind::Value,
+            });
+        }
+
+        if self.get(name).is_some() {
+            return Err(MetadataError {
+                kind: MetadataErrorKind::Duplicate,
+            });
+        }
+
+        if self.entries.len() == Self::MAX_ENTRIES {
+            return Err(MetadataError {
+                kind: MetadataErrorKind::TooManyEntries,
+            });
+        }
+
+        self.entries.push((name.into(), value.into()));
+        Ok(())
     }
 
     /// Get the value of the entry named `name`.
@@ -2038,14 +2090,16 @@ impl Metadata {
         self.invalid = None;
     }
 
-    /// Check that the block can be sent.
-    pub(crate) fn validate(&self) -> Result<(), InvalidMetadata> {
+    /// Check that the block is valid and within wire limits.
+    pub fn validate(&self) -> Result<(), MetadataError> {
         if let Some(invalid) = self.invalid {
             return Err(invalid);
         }
 
-        if self.entries.len() > METADATA_MAX_ENTRIES {
-            return Err(InvalidMetadata::TooManyEntries);
+        if self.entries.len() > Self::MAX_ENTRIES {
+            return Err(MetadataError {
+                kind: MetadataErrorKind::TooManyEntries,
+            });
         }
 
         let bytes = self
@@ -2055,50 +2109,18 @@ impl Metadata {
                 total
                     .checked_add(n.len())?
                     .checked_add(v.len())?
-                    .checked_add(METADATA_ENTRY_OVERHEAD)
+                    .checked_add(Self::ENTRY_OVERHEAD)
             })
-            .ok_or(InvalidMetadata::TooLarge)?;
+            .ok_or(MetadataError {
+                kind: MetadataErrorKind::TooLarge,
+            })?;
 
-        if bytes > METADATA_MAX_BYTES {
-            return Err(InvalidMetadata::TooLarge);
+        if bytes > Self::MAX_BYTES {
+            return Err(MetadataError {
+                kind: MetadataErrorKind::TooLarge,
+            });
         }
 
-        Ok(())
-    }
-
-    /// Add an entry read off the wire, refusing anything a valid block cannot
-    /// contain.
-    pub(crate) fn push_decoded(
-        &mut self,
-        name: &[u8],
-        value: &[u8],
-    ) -> Result<(), InvalidMetadata> {
-        if !is_metadata_name(name) {
-            return Err(InvalidMetadata::Name);
-        }
-
-        let Ok(value) = core::str::from_utf8(value) else {
-            return Err(InvalidMetadata::Value);
-        };
-
-        if !is_metadata_value(value) {
-            return Err(InvalidMetadata::Value);
-        }
-
-        // NB: Checked by the caller to be ASCII.
-        let Ok(name) = core::str::from_utf8(name) else {
-            return Err(InvalidMetadata::Name);
-        };
-
-        if self.get(name).is_some() {
-            return Err(InvalidMetadata::Duplicate);
-        }
-
-        if self.entries.len() == METADATA_MAX_ENTRIES {
-            return Err(InvalidMetadata::TooManyEntries);
-        }
-
-        self.entries.push((name.into(), value.into()));
         Ok(())
     }
 }
@@ -2116,14 +2138,14 @@ impl fmt::Debug for Metadata {
 }
 
 fn is_metadata_name(name: &[u8]) -> bool {
-    (1..=METADATA_MAX_NAME).contains(&name.len())
+    (1..=Metadata::MAX_NAME).contains(&name.len())
         && name
             .iter()
             .all(|&b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
 fn is_metadata_value(value: &str) -> bool {
-    value.len() <= METADATA_MAX_VALUE && !value.chars().any(char::is_control)
+    value.len() <= Metadata::MAX_VALUE && !value.chars().any(char::is_control)
 }
 
 /// A request header.
@@ -2253,14 +2275,5 @@ mod from_str_tests {
         }
         assert_eq!(hash_of(&a), hash_of("Hello"));
         assert_eq!(hash_of(&c), hash_of("auth.Login"));
-
-        for format in Format::supported() {
-            let mut buf = alloc::vec::Vec::new();
-            format.encode(&mut buf, &c).unwrap();
-            let mut at = 0;
-            let decoded: MessageId = format.decode(&buf, &mut at).unwrap();
-            assert_eq!(decoded, c);
-            assert_eq!(at, buf.len());
-        }
     }
 }

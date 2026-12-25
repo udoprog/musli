@@ -731,9 +731,8 @@ impl Error {
             return Ok(None);
         };
 
-        let value = format
-            .decode(payload, &mut 0)
-            .map_err(Error::decode_error_message)?;
+        let value =
+            format::decode(*format, payload, &mut 0).map_err(Error::decode_error_message)?;
 
         Ok(Some(value))
     }
@@ -1576,12 +1575,9 @@ where
         };
 
         self.send_frame(mode, |out| {
-            header
-                .encode(mode, &mut *out)
+            format::encode_request_header(mode, &mut *out, &header)
                 .map_err(Error::encoding_header)?;
-            format
-                .encode(&mut *out, body)
-                .map_err(Error::encoding_body)?;
+            format::encode(format, &mut *out, body).map_err(Error::encoding_body)?;
 
             tracing::debug!(
                 header.serial,
@@ -1609,8 +1605,7 @@ where
         };
 
         self.send_frame(mode, |out| {
-            header
-                .encode(mode, &mut *out)
+            format::encode_request_header(mode, &mut *out, &header)
                 .map_err(Error::encoding_header)?;
 
             tracing::debug!(
@@ -1653,13 +1648,11 @@ where
         self.send_frame(mode, |out| {
             // NB: The frame this goes out in is what asks for the mode, so the
             // envelope and the metadata have to be spelled the same way.
-            header
-                .encode(mode, &mut *out)
+            format::encode_request_header(mode, &mut *out, &header)
                 .map_err(Error::encoding_header)?;
 
             if let Some(metadata) = &metadata {
-                metadata
-                    .encode(mode, &mut *out)
+                format::encode_metadata(mode, &mut *out, metadata)
                     .map_err(Error::encoding_metadata)?;
             }
 
@@ -1709,8 +1702,7 @@ where
         };
 
         self.send_frame(mode, |out| {
-            header
-                .encode(mode, &mut *out)
+            format::encode_request_header(mode, &mut *out, &header)
                 .map_err(Error::encoding_header)?;
 
             tracing::debug!(
@@ -1772,9 +1764,8 @@ where
 
         let format = Self::body_format(header)?;
 
-        let error: api::ErrorMessage<'_> = format
-            .decode(buf, &mut at)
-            .map_err(Error::decode_error_message)?;
+        let error: api::ErrorMessage<'_> =
+            format::decode(format, buf, &mut at).map_err(Error::decode_error_message)?;
 
         // NB: The payload is only decoded once the caller says what type it
         // is, see `Error::server_error`.
@@ -1797,7 +1788,8 @@ where
 
         // NB: The frame type is the mode, so a message can always be read
         // regardless of what has been agreed on.
-        let header: api::ResponseHeader = match api::ResponseHeader::decode(mode, &buf, &mut at) {
+        let header: api::ResponseHeader = match format::decode_response_header(mode, &buf, &mut at)
+        {
             Ok(header) => header,
             // NB: The server speaks a protocol this build does not have, so
             // there is nothing to be gained by carrying on with the session.
@@ -4006,7 +3998,7 @@ impl RawPacket {
 
         let mut at = self.at.get();
 
-        match self.format.decode(self.as_slice(), &mut at) {
+        match format::decode(self.format, self.as_slice(), &mut at) {
             Ok(value) => {
                 self.at.set(at);
                 Ok(value)

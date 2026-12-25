@@ -5,7 +5,7 @@ authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2024"
 rust-version = "1.85"
 description = """
-Shared API types and protocol codecs for Müsli networking.
+Shared API definitions and wire protocol types for Müsli networking.
 """
 documentation = "https://docs.rs/musli-net-core"
 readme = "README.md"
@@ -23,24 +23,13 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(doc_cfg)'] }
 
 [features]
 default = ["std"]
-alloc = ["musli-core/alloc", "musli/alloc"]
-std = ["alloc", "musli-core/std", "musli/std"]
-format-packed = ["alloc"]
-format-storage = ["alloc", "musli/storage"]
-format-wire = ["alloc"]
-format-descriptive = ["alloc", "musli/descriptive"]
-format-json = ["alloc", "musli/json"]
-formats = ["format-packed", "format-storage", "format-wire", "format-descriptive", "format-json"]
+alloc = ["musli-core/alloc"]
+std = ["alloc", "musli-core/std"]
 
 [dependencies]
 musli-net-macros = { path = "../musli-net-macros", version = "0.7.1" }
 musli-core = { path = "../musli-core", version = "0.2.1", default-features = false }
-musli = { path = "../musli", version = "0.2.1", default-features = false, features = ["wire"] }
-because = { version = "0.2.3", default-features = false }
 
 # Macro expansions use private implementation details of this exact core release.
 [target.'cfg(any())'.dependencies]
 musli-net-macros = { path = "../musli-net-macros", version = "=0.7.1" }
-
-[dev-dependencies]
-musli-net-core = { path = ".", features = ["formats"] }

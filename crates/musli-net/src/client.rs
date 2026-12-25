@@ -652,9 +652,8 @@ impl Error {
             return Ok(None);
         };
 
-        let value = format
-            .decode(payload, &mut 0)
-            .map_err(Error::decode_error_message)?;
+        let value =
+            format::decode(*format, payload, &mut 0).map_err(Error::decode_error_message)?;
 
         Ok(Some(value))
     }
@@ -2124,9 +2123,7 @@ where
             app: 0,
         };
 
-        header
-            .encode(mode, &mut data)
-            .map_err(Error::encoding_header)?;
+        format::encode_request_header(mode, &mut data, &header).map_err(Error::encoding_header)?;
 
         tracing::debug!(?channel, "Sending disconnect");
 
@@ -2187,9 +2184,8 @@ where
 
         let format = Self::body_format(header)?;
 
-        let error: api::ErrorMessage<'_> = format
-            .decode(bytes, &mut at)
-            .map_err(Error::decode_error_message)?;
+        let error: api::ErrorMessage<'_> =
+            format::decode(format, bytes, &mut at).map_err(Error::decode_error_message)?;
 
         // NB: The payload is only decoded once the caller says what type it
         // is, see `Error::server_error`.
@@ -2209,17 +2205,18 @@ where
     fn message(&mut self, mode: Mode, bytes: Bytes) -> Result<Post> {
         let mut at = 0;
 
-        let header: api::ResponseHeader = match api::ResponseHeader::decode(mode, &bytes, &mut at) {
-            Ok(header) => header,
-            // NB: The server speaks a protocol this build does not have, so
-            // there is nothing to be gained by carrying on with the session.
-            // The connection is dropped rather than negotiated.
-            Err(error) if error.unsupported_version().is_some() => {
-                self.on_error.call(Error::decode_response_header(error));
-                return Ok(Post::Reject);
-            }
-            Err(error) => return Err(Error::decode_response_header(error)),
-        };
+        let header: api::ResponseHeader =
+            match format::decode_response_header(mode, &bytes, &mut at) {
+                Ok(header) => header,
+                // NB: The server speaks a protocol this build does not have, so
+                // there is nothing to be gained by carrying on with the session.
+                // The connection is dropped rather than negotiated.
+                Err(error) if error.unsupported_version().is_some() => {
+                    self.on_error.call(Error::decode_response_header(error));
+                    return Ok(Post::Reject);
+                }
+                Err(error) => return Err(Error::decode_response_header(error)),
+            };
 
         if let Some(broadcast) = header.broadcast {
             tracing::debug!(?header, "Got broadcast");
@@ -2372,7 +2369,7 @@ where
 
         // NB: The frame this goes out in is what asks for the mode, so the
         // envelope has to be spelled the same way.
-        if let Err(error) = header.encode(mode, &mut data) {
+        if let Err(error) = format::encode_request_header(mode, &mut data, &header) {
             self.on_error.call(Error::encoding_header(error));
             return;
         }
@@ -2383,7 +2380,7 @@ where
             let mut metadata = Metadata::new();
             build(&mut metadata);
 
-            if let Err(error) = metadata.encode(mode, &mut data) {
+            if let Err(error) = format::encode_metadata(mode, &mut data, &metadata) {
                 let error = Arc::new(error);
                 self.on_error.call(Error::invalid_metadata(error.clone()));
                 self.stop(Stopped::InvalidMetadata(error), State::Closed)
@@ -2581,9 +2578,7 @@ impl Handle {
 
         let mode = self.shared.mode();
         let mut data = Vec::new();
-        header
-            .encode(mode, &mut data)
-            .map_err(Error::encoding_header)?;
+        format::encode_request_header(mode, &mut data, &header).map_err(Error::encoding_header)?;
 
         let (reply, rx) = oneshot::channel();
 
@@ -2943,12 +2938,8 @@ where
         };
 
         let mut data = Vec::new();
-        header
-            .encode(mode, &mut data)
-            .map_err(Error::encoding_header)?;
-        format
-            .encode(&mut data, &self.body)
-            .map_err(Error::encoding_body)?;
+        format::encode_request_header(mode, &mut data, &header).map_err(Error::encoding_header)?;
+        format::encode(format, &mut data, &self.body).map_err(Error::encoding_body)?;
 
         tracing::debug!(
             serial,
@@ -3253,7 +3244,7 @@ impl RawPacket {
 
         let mut at = self.at.get();
 
-        match self.format.decode(&self.buf, &mut at) {
+        match format::decode(self.format, &self.buf, &mut at) {
             Ok(value) => {
                 self.at.set(at);
                 Ok(value)
