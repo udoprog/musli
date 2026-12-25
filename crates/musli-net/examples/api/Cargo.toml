@@ -1,0 +1,8 @@
+[package]
+name = "musli-net-api-example"
+edition = "2024"
+publish = false
+
+[dependencies]
+musli = { path = "../../../../crates/musli" }
+musli-net = { path = "../..", features = ["api"] }
