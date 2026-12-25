@@ -1,5 +1,5 @@
 use musli::{Decode, Encode};
-use musli_net::api::{self, EncodeBody};
+use musli_net_core::api::{self, EncodeBody};
 
 #[derive(Encode, Decode)]
 pub struct HelloRequest<'de> {

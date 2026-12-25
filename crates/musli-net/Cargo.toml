@@ -23,18 +23,16 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(doc_cfg, loom)'] }
 
 [features]
 default = ["alloc", "std"]
-alloc = ["musli?/alloc", "rand?/alloc", "futures-core03?/alloc", "futures-sink03?/alloc"]
-std = ["alloc", "musli?/std", "bytes?/std", "http?/std", "rand?/std", "tracing?/std", "slab?/std", "futures-core03?/std", "futures-sink03?/std", "wasm-bindgen02?/std", "web-sys03?/std"]
-api = ["alloc", "dep:musli", "dep:musli-net-macros", "format-wire"]
+alloc = ["musli?/alloc", "musli-net-core?/alloc", "rand?/alloc", "futures-core03?/alloc", "futures-sink03?/alloc"]
+std = ["alloc", "musli?/std", "musli-net-core?/std", "bytes?/std", "http?/std", "rand?/std", "tracing?/std", "slab?/std", "futures-core03?/std", "futures-sink03?/std", "wasm-bindgen02?/std", "web-sys03?/std"]
+api = ["alloc", "dep:musli", "dep:musli-net-core", "format-wire"]
 axum08 = ["dep:axum08", "axum-core05", "dep:bytes", "dep:futures-core03", "dep:futures-sink03", "ws", "dep:tracing"]
 
-# Body formats which can be negotiated. `format-wire` backs `Format::DEFAULT`
-# and is therefore always enabled.
-format-packed = []
-format-storage = ["musli/storage"]
-format-wire = ["musli/wire"]
-format-descriptive = ["musli/descriptive"]
-format-json = ["musli/json"]
+format-packed = ["musli-net-core/format-packed"]
+format-storage = ["musli-net-core/format-storage"]
+format-wire = ["musli-net-core/format-wire"]
+format-descriptive = ["musli-net-core/format-descriptive"]
+format-json = ["musli-net-core/format-json"]
 formats = ["format-packed", "format-storage", "format-wire", "format-descriptive", "format-json"]
 
 client = ["std", "api", "format-storage", "dep:slab", "dep:bytes", "dep:rand", "dep:tracing", "dep:tokio", "tokio/sync", "tokio/time", "tokio/macros"]
@@ -51,7 +49,7 @@ wasm_bindgen02 = ["dep:wasm-bindgen02"]
 test = ["api", "json", "ws", "yew022", "yew023", "axum08", "tungstenite029", "tungstenite030", "formats"]
 
 [dependencies]
-musli-net-macros = { path = "../musli-net-macros", optional = true, version = "0.7.1" }
+musli-net-core = { version = "0.7.1", path = "../musli-net-core", default-features = false, optional = true }
 
 musli = { path = "../musli", version = "0.2.1", default-features = false, optional = true }
 http = { version = "1.6.0", default-features = false, optional = true }
@@ -102,12 +100,3 @@ tracing = "0.1.45"
 # without a browser.
 yew022 = { package = "yew", version = "0.22.0", features = ["ssr"] }
 yew023 = { package = "yew", version = "0.23.0", features = ["ssr"] }
-
-# This cfg cannot be enabled, but it still forces Cargo to keep
-# musli-net-macros's version in lockstep with musli-net's, even if someone
-# depends on the two crates separately with musli-net's "macros" feature
-# disabled. Every musli-net-macros release is compatible with exactly one
-# musli-net release because the generated code involves nonpublic APIs which are
-# not bound by semver.
-[target.'cfg(any())'.dependencies]
-musli-net-macros = { path = "../musli-net-macros", version = "=0.7.1" }

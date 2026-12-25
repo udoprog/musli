@@ -167,6 +167,11 @@ impl SocketImpl for WebSocket {
                 // path is never taken.
                 self.send_with_str(&String::from_utf8_lossy(data))?;
             }
+            _ => {
+                return Err(Error::encoding_header(
+                    crate::format::Error::unsupported_mode(mode),
+                ));
+            }
         }
 
         Ok(())

@@ -291,7 +291,7 @@ use musli::mode::{Binary, Text};
 use musli::{Decode, Encode};
 
 #[doc(inline)]
-pub use musli_net_macros::define;
+pub use crate::define;
 
 /// The version of the wire protocol this build speaks.
 ///
@@ -315,7 +315,7 @@ pub use musli_net_macros::define;
 /// # Examples
 ///
 /// ```
-/// use musli_net::api::VERSION;
+/// use musli_net_core::api::VERSION;
 ///
 /// assert_eq!(VERSION, 3);
 /// ```
@@ -358,7 +358,7 @@ pub const VERSION: u32 = 3;
 /// # Examples
 ///
 /// ```
-/// use musli_net::api::Format;
+/// use musli_net_core::api::Format;
 ///
 /// assert_eq!(Format::default(), Format::Wire);
 /// assert!(Format::Wire.is_upgrade_safe());
@@ -405,7 +405,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert_eq!(Format::DEFAULT, Format::Wire);
     /// ```
@@ -419,7 +419,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert!(Format::ALL.contains(&Format::Json));
     /// ```
@@ -438,7 +438,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert_eq!(Format::Wire.to_u8(), 3);
     /// assert_eq!(Format::from_u8(3), Some(Format::Wire));
@@ -463,7 +463,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert_eq!(Format::from_u8(1), Some(Format::Packed));
     /// assert_eq!(Format::from_u8(0), None);
@@ -486,7 +486,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert_eq!(Format::Wire.name(), "wire");
     /// ```
@@ -507,7 +507,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert!(Format::Wire.is_upgrade_safe());
     /// assert!(!Format::Packed.is_upgrade_safe());
@@ -523,7 +523,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert!(Format::Descriptive.is_self_descriptive());
     /// assert!(!Format::Wire.is_self_descriptive());
@@ -538,7 +538,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert!(Format::Json.is_human_readable());
     /// assert!(!Format::Wire.is_human_readable());
@@ -555,7 +555,7 @@ impl Default for Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert_eq!(Format::default(), Format::Wire);
     /// ```
@@ -580,23 +580,19 @@ impl fmt::Display for Format {
 /// # Examples
 ///
 /// ```
-/// use musli_net::api::Format;
+/// use musli_net_core::api::Format;
 ///
 /// let error = "yaml".parse::<Format>().unwrap_err();
 /// assert_eq!(error.to_string(), "unknown format, expected one of: packed, storage, wire, descriptive, json");
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ParseFormatError;
-
-impl fmt::Display for ParseFormatError {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("unknown format, expected one of: packed, storage, wire, descriptive, json")
-    }
+#[derive(Clone, Copy, PartialEq, Eq, because::Error)]
+pub struct ParseFormatError {
+    message: ParseFormatMessage,
 }
 
-impl core::error::Error for ParseFormatError {}
+#[derive(Clone, Copy, PartialEq, Eq, because::Message)]
+#[message("unknown format, expected one of: packed, storage, wire, descriptive, json")]
+struct ParseFormatMessage;
 
 impl FromStr for Format {
     type Err = ParseFormatError;
@@ -611,7 +607,7 @@ impl FromStr for Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net_core::api::Format;
     ///
     /// assert_eq!("wire".parse::<Format>(), Ok(Format::Wire));
     /// assert!("Wire".parse::<Format>().is_err());
@@ -627,7 +623,9 @@ impl FromStr for Format {
             }
         }
 
-        Err(ParseFormatError)
+        Err(ParseFormatError {
+            message: ParseFormatMessage,
+        })
     }
 }
 
@@ -642,7 +640,7 @@ impl FromStr for Format {
 /// # Examples
 ///
 /// ```
-/// use musli_net::api::Mode;
+/// use musli_net_core::api::Mode;
 ///
 /// assert_eq!(Mode::default(), Mode::Binary);
 /// assert!(Mode::Text.is_text());
@@ -676,7 +674,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Mode;
+    /// use musli_net_core::api::Mode;
     ///
     /// assert_eq!(Mode::DEFAULT, Mode::Binary);
     /// ```
@@ -687,7 +685,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Mode;
+    /// use musli_net_core::api::Mode;
     ///
     /// assert!(Mode::ALL.contains(&Mode::Text));
     /// ```
@@ -698,7 +696,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Mode;
+    /// use musli_net_core::api::Mode;
     ///
     /// assert_eq!(Mode::Text.name(), "text");
     /// ```
@@ -715,7 +713,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Mode;
+    /// use musli_net_core::api::Mode;
     ///
     /// assert!(Mode::Text.is_text());
     /// assert!(!Mode::Binary.is_text());
@@ -733,7 +731,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::{Format, Mode};
+    /// use musli_net_core::api::{Format, Mode};
     ///
     /// assert!(Mode::Binary.accepts(Format::Wire));
     /// assert!(Mode::Text.accepts(Format::Json));
@@ -752,8 +750,7 @@ impl Mode {
     /// This is not a wire representation, the frame type is what carries the
     /// mode between peers.
     #[inline]
-    #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) const fn to_index(self) -> u8 {
+    pub const fn to_index(self) -> u8 {
         match self {
             Mode::Binary => 0,
             Mode::Text => 1,
@@ -762,8 +759,7 @@ impl Mode {
 
     /// Recover a mode from [`Mode::to_index`].
     #[inline]
-    #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) const fn from_index(index: u8) -> Option<Self> {
+    pub const fn from_index(index: u8) -> Option<Self> {
         match index {
             0 => Some(Mode::Binary),
             1 => Some(Mode::Text),
@@ -778,7 +774,7 @@ impl Default for Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Mode;
+    /// use musli_net_core::api::Mode;
     ///
     /// assert_eq!(Mode::default(), Mode::Binary);
     /// ```
@@ -803,23 +799,19 @@ impl fmt::Display for Mode {
 /// # Examples
 ///
 /// ```
-/// use musli_net::api::Mode;
+/// use musli_net_core::api::Mode;
 ///
 /// let error = "both".parse::<Mode>().unwrap_err();
 /// assert_eq!(error.to_string(), "unknown mode, expected one of: binary, text");
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ParseModeError;
-
-impl fmt::Display for ParseModeError {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("unknown mode, expected one of: binary, text")
-    }
+#[derive(Clone, Copy, PartialEq, Eq, because::Error)]
+pub struct ParseModeError {
+    message: ParseModeMessage,
 }
 
-impl core::error::Error for ParseModeError {}
+#[derive(Clone, Copy, PartialEq, Eq, because::Message)]
+#[message("unknown mode, expected one of: binary, text")]
+struct ParseModeMessage;
 
 impl FromStr for Mode {
     type Err = ParseModeError;
@@ -834,7 +826,7 @@ impl FromStr for Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Mode;
+    /// use musli_net_core::api::Mode;
     ///
     /// assert_eq!("text".parse::<Mode>(), Ok(Mode::Text));
     /// assert!("Text".parse::<Mode>().is_err());
@@ -850,7 +842,9 @@ impl FromStr for Mode {
             }
         }
 
-        Err(ParseModeError)
+        Err(ParseModeError {
+            message: ParseModeMessage,
+        })
     }
 }
 
@@ -910,7 +904,7 @@ where
     ///
     /// ```
     /// use musli::{Decode, Encode};
-    /// use musli_net::api::{self, Id};
+    /// use musli_net_core::api::{self, Id};
     ///
     /// #[derive(Encode, Decode)]
     /// pub struct HelloRequest;
@@ -956,7 +950,7 @@ where
     ///
     /// ```
     /// use musli::{Decode, Encode};
-    /// use musli_net::api::{self, Id, MessageId};
+    /// use musli_net_core::api::{self, Id, MessageId};
     ///
     /// #[derive(Encode, Decode)]
     /// pub struct HelloRequest;
@@ -998,11 +992,11 @@ where
 ///
 /// ```
 /// use musli::{Decode, Encode};
-/// use musli_net::api::Id;
+/// use musli_net_core::api::Id;
 ///
 /// mod app {
 ///     # use musli::{Decode, Encode};
-///     # use musli_net::api;
+///     # use musli_net_core::api;
 ///     #[derive(Encode, Decode)]
 ///     pub struct HelloRequest;
 ///
@@ -1018,7 +1012,7 @@ where
 ///
 /// mod lib {
 ///     # use musli::{Decode, Encode};
-///     # use musli_net::api;
+///     # use musli_net_core::api;
 ///     #[derive(Encode, Decode)]
 ///     pub struct LoginRequest;
 ///
@@ -1053,24 +1047,22 @@ impl IdSet {
 
     /// Test if the set contains `id`.
     pub const fn contains(&self, id: MessageId) -> bool {
-        let mut n = 0;
+        let mut ids = self.__ids;
 
-        while n < self.__ids.len() {
-            if self.__ids[n].get() == id.get() {
+        while let Some((candidate, rest)) = ids.split_first() {
+            if candidate.get() == id.get() {
                 return true;
             }
-
-            n += 1;
+            ids = rest;
         }
 
-        let mut n = 0;
+        let mut includes = self.__includes;
 
-        while n < self.__includes.len() {
-            if self.__includes[n].contains(id) {
+        while let Some((include, rest)) = includes.split_first() {
+            if include.contains(id) {
                 return true;
             }
-
-            n += 1;
+            includes = rest;
         }
 
         false
@@ -1084,26 +1076,22 @@ impl IdSet {
 
     /// Find the first id in this set which is also in `other`, if any.
     pub const fn first_shared(&self, other: &IdSet) -> Option<MessageId> {
-        let mut n = 0;
+        let mut ids = self.__ids;
 
-        while n < self.__ids.len() {
-            let id = self.__ids[n];
-
+        while let Some((&id, rest)) = ids.split_first() {
             if other.contains(id) {
                 return Some(id);
             }
-
-            n += 1;
+            ids = rest;
         }
 
-        let mut n = 0;
+        let mut includes = self.__includes;
 
-        while n < self.__includes.len() {
-            if let Some(id) = self.__includes[n].first_shared(other) {
+        while let Some((include, rest)) = includes.split_first() {
+            if let Some(id) = include.first_shared(other) {
                 return Some(id);
             }
-
-            n += 1;
+            includes = rest;
         }
 
         None
@@ -1115,14 +1103,13 @@ impl IdSet {
             return false;
         }
 
-        let mut n = 0;
+        let mut includes = self.__includes;
 
-        while n < self.__includes.len() {
-            if !self.__includes[n].is_empty() {
+        while let Some((include, rest)) = includes.split_first() {
+            if !include.is_empty() {
                 return false;
             }
-
-            n += 1;
+            includes = rest;
         }
 
         true
@@ -1166,12 +1153,12 @@ impl ChannelId {
     /// custom [`ChannelAllocator`] the allocator must avoid constructing
     /// identifiers with this value since it is equivalent to no channel.
     ///
-    /// [`ChannelAllocator`]: crate::ws::ChannelAllocator
+    /// [`ChannelAllocator`]: https://docs.rs/musli-net/latest/musli_net/ws/trait.ChannelAllocator.html
     ///
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::ChannelId;
+    /// use musli_net_core::api::ChannelId;
     /// let id = ChannelId::from_u16(0);
     /// assert_eq!(id, ChannelId::NONE);
     /// ```
@@ -1182,11 +1169,7 @@ impl ChannelId {
 
     /// Get the raw channel identifier.
     #[inline]
-    #[cfg_attr(
-        not(any(feature = "ws", feature = "client", feature = "web03")),
-        allow(dead_code)
-    )]
-    pub(crate) const fn raw(&self) -> u16 {
+    pub const fn raw(&self) -> u16 {
         self.repr
     }
 }
@@ -1215,7 +1198,7 @@ impl fmt::Debug for ChannelId {
 /// ```
 /// use core::sync::atomic::Ordering;
 ///
-/// use musli_net::api::{AtomicChannelId, ChannelId};
+/// use musli_net_core::api::{AtomicChannelId, ChannelId};
 ///
 /// let channel = AtomicChannelId::NONE;
 /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::NONE);
@@ -1242,7 +1225,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::NONE;
     /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::NONE);
@@ -1257,7 +1240,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::from_u16(1));
@@ -1278,25 +1261,24 @@ impl AtomicChannelId {
     /// [`Acquire`]: Ordering::Acquire
     /// [`Relaxed`]: Ordering::Relaxed
     ///
-    /// # Panics
-    ///
-    /// Panics if `ordering` is [`Release`] or [`AcqRel`].
-    ///
-    /// [`Release`]: Ordering::Release
-    /// [`AcqRel`]: Ordering::AcqRel
+    /// Other orderings are promoted to [`Ordering::SeqCst`].
     ///
     /// # Examples
     ///
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::from_u16(1));
     /// ```
     #[inline]
     pub fn load(&self, ordering: Ordering) -> ChannelId {
+        let ordering = match ordering {
+            Ordering::Relaxed | Ordering::Acquire | Ordering::SeqCst => ordering,
+            _ => Ordering::SeqCst,
+        };
         ChannelId::from_u16(self.repr.load(ordering))
     }
 
@@ -1309,19 +1291,14 @@ impl AtomicChannelId {
     /// [`Release`]: Ordering::Release
     /// [`Relaxed`]: Ordering::Relaxed
     ///
-    /// # Panics
-    ///
-    /// Panics if `ordering` is [`Acquire`] or [`AcqRel`].
-    ///
-    /// [`Acquire`]: Ordering::Acquire
-    /// [`AcqRel`]: Ordering::AcqRel
+    /// Other orderings are promoted to [`Ordering::SeqCst`].
     ///
     /// # Examples
     ///
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::NONE;
     /// channel.store(ChannelId::from_u16(1), Ordering::Release);
@@ -1329,6 +1306,10 @@ impl AtomicChannelId {
     /// ```
     #[inline]
     pub fn store(&self, id: ChannelId, ordering: Ordering) {
+        let ordering = match ordering {
+            Ordering::Relaxed | Ordering::Release | Ordering::SeqCst => ordering,
+            _ => Ordering::SeqCst,
+        };
         self.repr.store(id.repr, ordering);
     }
 
@@ -1348,7 +1329,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     ///
@@ -1373,7 +1354,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     ///
@@ -1393,7 +1374,7 @@ impl AtomicChannelId {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     /// assert_eq!(channel.into_inner(), ChannelId::from_u16(1));
@@ -1412,7 +1393,7 @@ impl Default for AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::default();
     /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::NONE);
@@ -1441,12 +1422,14 @@ impl fmt::Debug for AtomicChannelId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 #[repr(transparent)]
 #[musli(transparent)]
-pub struct MessageId(NonZeroU16);
+pub struct MessageId {
+    repr: NonZeroU16,
+}
 
 impl fmt::Display for MessageId {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.repr.fmt(f)
     }
 }
 
@@ -1479,24 +1462,7 @@ impl MessageId {
     /// See [error responses](crate::api#error-responses).
     pub const TYPED_ERROR_MESSAGE: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 6) };
 
-    /// The message id for an empty packet constructed using [`Packet::empty`]
-    /// or [`RawPacket::empty`].
-    ///
-    /// [`Packet::empty`]: crate::web::Packet::empty
-    /// [`RawPacket::empty`]: crate::web::RawPacket::empty
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net::api::MessageId;
-    /// use musli_net::web::{RawPacket, Packet};
-    ///
-    /// let packet = RawPacket::empty();
-    /// assert_eq!(packet.id(), MessageId::EMPTY);
-    ///
-    /// let packet = Packet::<()>::empty();
-    /// assert_eq!(packet.id(), MessageId::EMPTY);
-    /// ```
+    /// The message id reserved for empty packets.
     pub const EMPTY: Self = unsafe { Self::new_unchecked(u16::MAX) };
 
     /// Construct a raw message id.
@@ -1506,13 +1472,13 @@ impl MessageId {
             return None;
         };
 
-        Some(Self(value))
+        Some(Self { repr: value })
     }
 
     /// Get a raw message identifier.
     #[inline]
     pub const fn get(&self) -> u16 {
-        self.0.get()
+        self.repr.get()
     }
 
     /// Construct a new message ID.
@@ -1522,7 +1488,9 @@ impl MessageId {
     /// The caller must ensure that the provided `id` is non-zero.
     #[inline]
     pub const unsafe fn new_unchecked(id: u16) -> Self {
-        Self(unsafe { NonZeroU16::new_unchecked(id) })
+        Self {
+            repr: unsafe { NonZeroU16::new_unchecked(id) },
+        }
     }
 }
 
@@ -1614,7 +1582,6 @@ where
 
 /// A request to connect.
 #[derive(Debug, Clone, Copy, Encode, Decode)]
-#[doc(hidden)]
 #[musli(packed)]
 pub struct Connect;
 
@@ -1625,7 +1592,6 @@ pub struct Connect;
 ///
 /// [wire format]: crate::api#wire-format
 #[derive(Debug, Clone)]
-#[doc(hidden)]
 pub struct ResponseHeader {
     /// The version of the protocol this envelope was written against, which is
     /// always [`VERSION`].
@@ -1657,7 +1623,6 @@ pub struct ResponseHeader {
 /// payload follows it in the same body, see [error
 /// responses](crate::api#error-responses).
 #[derive(Debug, Clone, Encode, Decode)]
-#[doc(hidden)]
 #[musli(packed)]
 pub struct ErrorMessage<'de> {
     /// The error message.
@@ -1682,7 +1647,6 @@ pub(crate) const METADATA_ENTRY_OVERHEAD: usize = 3;
 
 /// Why a [`Metadata`] block is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(feature = "ws"), allow(dead_code))]
 pub(crate) enum InvalidMetadata {
     Name,
     Value,
@@ -1728,7 +1692,7 @@ impl fmt::Display for InvalidMetadata {
 /// # Examples
 ///
 /// ```
-/// use musli_net::api::Metadata;
+/// use musli_net_core::api::Metadata;
 ///
 /// let mut metadata = Metadata::new();
 /// metadata.insert("session", "abc");
@@ -1819,8 +1783,13 @@ impl Metadata {
         let bytes = self
             .entries
             .iter()
-            .map(|(n, v)| n.len() + v.len() + METADATA_ENTRY_OVERHEAD)
-            .sum::<usize>();
+            .try_fold(0usize, |total, (n, v)| {
+                total
+                    .checked_add(n.len())?
+                    .checked_add(v.len())?
+                    .checked_add(METADATA_ENTRY_OVERHEAD)
+            })
+            .ok_or(InvalidMetadata::TooLarge)?;
 
         if bytes > METADATA_MAX_BYTES {
             return Err(InvalidMetadata::TooLarge);
@@ -1831,7 +1800,6 @@ impl Metadata {
 
     /// Add an entry read off the wire, refusing anything a valid block cannot
     /// contain.
-    #[cfg_attr(not(feature = "ws"), allow(dead_code))]
     pub(crate) fn push_decoded(
         &mut self,
         name: &[u8],
@@ -1897,7 +1865,6 @@ fn is_metadata_value(value: &str) -> bool {
 ///
 /// [wire format]: crate::api#wire-format
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct RequestHeader {
     /// The version of the protocol this envelope was written against, which is
     /// always [`VERSION`].
@@ -1921,9 +1888,9 @@ pub struct RequestHeader {
 
 #[cfg(test)]
 mod from_str_tests {
-    use crate::std::string::ToString;
+    use alloc::string::ToString;
 
-    use super::{Format, Mode, ParseFormatError, ParseModeError};
+    use super::{Format, Mode};
 
     #[test]
     fn format_round_trips() {
@@ -1946,7 +1913,7 @@ mod from_str_tests {
         for s in [
             "", " wire", "wire ", "Wire", "WIRE", "json\n", "binary", "w", "wire\0",
         ] {
-            assert_eq!(s.parse::<Format>(), Err(ParseFormatError), "{s:?}");
+            assert!(s.parse::<Format>().is_err(), "{s:?}");
         }
     }
 
@@ -1955,7 +1922,7 @@ mod from_str_tests {
         for s in [
             "", " text", "text ", "Text", "BINARY", "wire", "bin", "text\0",
         ] {
-            assert_eq!(s.parse::<Mode>(), Err(ParseModeError), "{s:?}");
+            assert!(s.parse::<Mode>().is_err(), "{s:?}");
         }
     }
 }

@@ -322,7 +322,7 @@ fn builder(connect: Connect) -> (ServiceBuilder<MockImpl, impl Callback<Error>>,
 /// Deliver a frame to the client the way the socket would.
 fn deliver(service: &Service<MockImpl>, mode: Mode, header: &api::ResponseHeader, body: &[u8]) {
     let mut out = Vec::new();
-    format::encode_envelope(mode, &mut out, header).unwrap();
+    header.encode(mode, &mut out).unwrap();
     out.extend_from_slice(body);
 
     let result = match mode {
@@ -334,6 +334,7 @@ fn deliver(service: &Service<MockImpl>, mode: Mode, header: &api::ResponseHeader
             buf.data.extend_from_slice(&out);
             service.shared.message(mode, buf)
         }
+        _ => panic!("Unsupported test mode"),
     };
 
     result.unwrap();
@@ -421,7 +422,7 @@ fn open_session(service: &Service<MockImpl>) {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_envelope(mode, &bytes, &mut at).unwrap();
+    let request: api::RequestHeader = api::RequestHeader::decode(mode, &bytes, &mut at).unwrap();
     assert_eq!(request.id, MessageId::NEGOTIATE.get());
 
     let response = api::ResponseHeader {
@@ -786,7 +787,7 @@ fn assert_sends_cleanly(service: &Service<MockImpl>) {
     };
 
     let mut expected = Vec::new();
-    format::encode_envelope(Mode::Binary, &mut expected, &header).unwrap();
+    header.encode(Mode::Binary, &mut expected).unwrap();
     Format::DEFAULT.encode(&mut expected, &Hello).unwrap();
 
     assert_eq!(take_ops(), vec![Op::Send(Mode::Binary, expected)]);
@@ -920,7 +921,7 @@ fn last_serial() -> u32 {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_envelope(mode, &bytes, &mut at).unwrap();
+    let request: api::RequestHeader = api::RequestHeader::decode(mode, &bytes, &mut at).unwrap();
     request.serial
 }
 
@@ -1478,7 +1479,7 @@ fn unreadable_broadcast_calls_nobody() {
         };
 
         let mut buf = service.shared.next_buffer(0);
-        format::encode_envelope(Mode::Binary, &mut buf.data, &header).unwrap();
+        header.encode(Mode::Binary, &mut buf.data).unwrap();
         let error = service.shared.message(Mode::Binary, buf).unwrap_err();
         assert_kind(&error, "decode");
     }
@@ -1506,7 +1507,7 @@ fn unknown_format_is_decode() {
     };
 
     let mut out = Vec::new();
-    format::encode_envelope(Mode::Binary, &mut out, &header).unwrap();
+    header.encode(Mode::Binary, &mut out).unwrap();
     let mut buf = service.shared.next_buffer(out.len());
     buf.data.extend_from_slice(&out);
 
@@ -1736,7 +1737,7 @@ fn take_connect() -> u32 {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_envelope(mode, &bytes, &mut at).unwrap();
+    let request: api::RequestHeader = api::RequestHeader::decode(mode, &bytes, &mut at).unwrap();
     assert_eq!(request.id, MessageId::CONNECT.get());
     request.serial
 }
@@ -1770,7 +1771,8 @@ fn connects(ops: &[Op]) -> bool {
         };
 
         let mut at = 0;
-        let request: api::RequestHeader = format::decode_envelope(*mode, bytes, &mut at).unwrap();
+        let request: api::RequestHeader =
+            api::RequestHeader::decode(*mode, bytes, &mut at).unwrap();
         request.id == MessageId::CONNECT.get()
     })
 }
@@ -1783,7 +1785,8 @@ fn disconnects(ops: &[Op], channel: u16) -> bool {
         };
 
         let mut at = 0;
-        let request: api::RequestHeader = format::decode_envelope(*mode, bytes, &mut at).unwrap();
+        let request: api::RequestHeader =
+            api::RequestHeader::decode(*mode, bytes, &mut at).unwrap();
         request.id == MessageId::DISCONNECT.get() && request.channel == ChannelId::from_u16(channel)
     })
 }
@@ -1816,7 +1819,7 @@ fn last_channel() -> ChannelId {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_envelope(mode, &bytes, &mut at).unwrap();
+    let request: api::RequestHeader = api::RequestHeader::decode(mode, &bytes, &mut at).unwrap();
     request.channel
 }
 
@@ -2532,7 +2535,7 @@ fn hello_app(service: &Service<MockImpl>, app: u32) -> api::RequestHeader {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_envelope(*mode, bytes, &mut at).unwrap();
+    let request: api::RequestHeader = api::RequestHeader::decode(*mode, bytes, &mut at).unwrap();
     assert_eq!(request.id, MessageId::NEGOTIATE.get());
 
     // NB: Whatever else happened is checked by the caller.
@@ -2963,7 +2966,7 @@ fn hello_metadata(service: &Service<MockImpl>) -> (api::RequestHeader, Vec<(Stri
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_envelope(*mode, bytes, &mut at).unwrap();
+    let request: api::RequestHeader = api::RequestHeader::decode(*mode, bytes, &mut at).unwrap();
     assert_eq!(request.id, MessageId::NEGOTIATE.get());
 
     let metadata = format::decode_metadata(*mode, &bytes[at..]).unwrap();
@@ -3033,7 +3036,7 @@ fn no_metadata_sends_no_body() {
     };
 
     let mut at = 0;
-    let _: api::RequestHeader = format::decode_envelope(mode, &bytes, &mut at).unwrap();
+    let _: api::RequestHeader = api::RequestHeader::decode(mode, &bytes, &mut at).unwrap();
     assert_eq!(at, bytes.len());
 }
 

@@ -1,0 +1,43 @@
+[package]
+name = "musli-net-core"
+version = "0.7.1"
+authors = ["John-John Tedro <udoprog@tedro.se>"]
+edition = "2024"
+rust-version = "1.85"
+description = """
+Shared API types and protocol codecs for Müsli networking.
+"""
+documentation = "https://docs.rs/musli-net-core"
+readme = "README.md"
+repository = "https://github.com/udoprog/musli"
+license = "MIT OR Apache-2.0"
+keywords = ["framework", "http", "web"]
+categories = ["asynchronous", "network-programming", "web-programming::http-server"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "doc_cfg", "--generate-link-to-definition"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(doc_cfg, loom)'] }
+
+[features]
+default = ["std"]
+alloc = ["musli/alloc"]
+std = ["alloc", "musli/std"]
+format-packed = ["alloc"]
+format-storage = ["alloc", "musli/storage"]
+format-wire = ["alloc"]
+format-descriptive = ["alloc", "musli/descriptive"]
+format-json = ["alloc", "musli/json"]
+formats = ["format-packed", "format-storage", "format-wire", "format-descriptive", "format-json"]
+test = ["std", "formats"]
+
+[dependencies]
+musli-net-macros = { path = "../musli-net-macros", version = "0.7.1" }
+musli = { path = "../musli", version = "0.2.1", default-features = false, features = ["wire"] }
+because = { version = "0.2.3", default-features = false }
+
+# Macro expansions use private implementation details of this exact core release.
+[target.'cfg(any())'.dependencies]
+musli-net-macros = { path = "../musli-net-macros", version = "=0.7.1" }

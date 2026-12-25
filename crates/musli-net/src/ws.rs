@@ -2642,7 +2642,7 @@ where
     async fn handle_negotiate(&mut self, mode: Mode, bytes: Bytes) -> Result<(), Error> {
         let mut at = 0;
 
-        let header: RequestHeader = match format::decode_envelope(mode, &bytes, &mut at) {
+        let header: RequestHeader = match RequestHeader::decode(mode, &bytes, &mut at) {
             Ok(header) => header,
             // NB: The version is what says which headers may appear, so a peer
             // which does not agree on it is refused before anything else about
@@ -3218,7 +3218,7 @@ where
     fn handle_message(&mut self, bytes: Bytes) -> Result<(), Error> {
         let mut at = 0;
 
-        let header: RequestHeader = match format::decode_envelope(self.mode, &bytes, &mut at) {
+        let header: RequestHeader = match RequestHeader::decode(self.mode, &bytes, &mut at) {
             Ok(header) => header,
             // NB: A header this build does not know about means the peer is
             // speaking a protocol this one does not have, so the rest of the
@@ -3666,6 +3666,7 @@ where
             let message = match self.mode {
                 Mode::Binary => S::binary(frame),
                 Mode::Text => S::text(frame),
+                _ => return Err(Error::outgoing(format::Error::unsupported_mode(self.mode))),
             };
 
             socket.as_mut().start_send(message)?;
@@ -4870,11 +4871,12 @@ mod tests {
             app: 0,
         };
 
-        format::encode_envelope(mode, &mut out, &header).unwrap();
+        header.encode(mode, &mut out).unwrap();
 
         match mode {
             Mode::Binary => Message::Binary(Bytes::from(out)),
             Mode::Text => Message::Text(Bytes::from(out)),
+            _ => panic!("Unsupported test mode"),
         }
     }
 
@@ -5362,12 +5364,13 @@ mod tests {
             app: 0,
         };
 
-        format::encode_envelope(mode, &mut out, &header).unwrap();
+        header.encode(mode, &mut out).unwrap();
         out.extend_from_slice(body);
 
         match mode {
             Mode::Binary => Message::Binary(Bytes::from(out)),
             Mode::Text => Message::Text(Bytes::from(out)),
+            _ => panic!("Unsupported test mode"),
         }
     }
 
@@ -5744,7 +5747,7 @@ mod tests {
             .into_iter()
             .filter_map(|m| match m {
                 TestMessage::Binary(data) => {
-                    Some(format::decode_envelope(Mode::Binary, &data, &mut 0).unwrap())
+                    Some(ResponseHeader::decode(Mode::Binary, &data, &mut 0).unwrap())
                 }
                 _ => None,
             })

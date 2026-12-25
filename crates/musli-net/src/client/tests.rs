@@ -16,7 +16,6 @@ use tokio::sync::oneshot;
 use tokio::time::{Duration, Instant, Interval};
 
 use crate::api::{self, ChannelId, Format, MessageId, Mode};
-use crate::format;
 
 use super::{
     ClientImpl, Command, EmptyCallback, Error, ErrorKind, INITIAL_TIMEOUT, Message, Pending,
@@ -311,7 +310,7 @@ fn negotiated(service: &mut Service<MockImpl>) {
     };
 
     let mut buf = Vec::new();
-    format::encode_envelope(Mode::Binary, &mut buf, &header).unwrap();
+    header.encode(Mode::Binary, &mut buf).unwrap();
     let post = service.message(Mode::Binary, Bytes::from(buf));
     assert!(matches!(post, Ok(super::Post::None)));
     assert!(service.handle.state().is_open());
@@ -753,7 +752,7 @@ async fn receives_while_sending() {
         app: 0,
     };
 
-    format::encode_envelope(Mode::Binary, &mut incoming, &header).unwrap();
+    header.encode(Mode::Binary, &mut incoming).unwrap();
     let socket = service.socket.as_mut().unwrap();
     socket
         .incoming
@@ -831,7 +830,7 @@ async fn channel_nobody_took_is_closed() {
         app: 0,
     };
 
-    format::encode_envelope(Mode::Binary, &mut buf, &header).unwrap();
+    header.encode(Mode::Binary, &mut buf).unwrap();
     assert!(service.message(Mode::Binary, Bytes::from(buf)).is_ok());
     assert!(service.rx.try_recv().is_err());
 
@@ -864,7 +863,7 @@ async fn unknown_format_fails_the_request() {
         app: 0,
     };
 
-    format::encode_envelope(Mode::Binary, &mut buf, &header).unwrap();
+    header.encode(Mode::Binary, &mut buf).unwrap();
     assert!(service.message(Mode::Binary, Bytes::from(buf)).is_ok());
 
     let error = rx.try_recv().unwrap().unwrap_err();

@@ -282,6 +282,12 @@ macro_rules! tungstenite_impl {
                         Ok(text) => Utf8Bytes::from(text),
                         Err(error) => Utf8Bytes::from(&*String::from_utf8_lossy(error.as_bytes())),
                     }),
+                    _ => {
+                        return Err(Error::Io(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            crate::format::Error::unsupported_mode(mode),
+                        )));
+                    }
                 };
 
                 match self {
