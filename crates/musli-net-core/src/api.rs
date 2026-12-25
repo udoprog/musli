@@ -1605,13 +1605,13 @@ impl MessageId {
     pub const MAX_LEN: usize = 31;
 
     /// A connect of a channel.
-    pub const CONNECT: Self = Self::__from_macro("$connect");
+    pub const CONNECT: Self = Self::const_new("$connect");
 
     /// A clean disconnect of a channel.
-    pub const DISCONNECT: Self = Self::__from_macro("$disconnect");
+    pub const DISCONNECT: Self = Self::const_new("$disconnect");
 
     /// The first message the server sends to indicate that a connection is open.
-    pub const SERVER_HELLO: Self = Self::__from_macro("$hello");
+    pub const SERVER_HELLO: Self = Self::const_new("$hello");
 
     /// A request from the client to use a particular [`Format`] for the
     /// remainder of the connection.
@@ -1619,10 +1619,10 @@ impl MessageId {
     /// See the [negotiation protocol] for how this is used.
     ///
     /// [negotiation protocol]: crate::api#negotiating-the-format
-    pub const NEGOTIATE: Self = Self::__from_macro("$negotiate");
+    pub const NEGOTIATE: Self = Self::const_new("$negotiate");
 
     /// The message id reserved for empty packets.
-    pub const EMPTY: Self = Self::__from_macro("$empty");
+    pub const EMPTY: Self = Self::const_new("$empty");
 
     /// Construct a message id from a string, returning `None` if it is empty,
     /// longer than [`MessageId::MAX_LEN`] bytes, or contains invalid
@@ -1658,7 +1658,7 @@ impl MessageId {
     /// compile time if invalid.
     #[doc(hidden)]
     #[inline]
-    pub const fn __from_macro(id: &str) -> Self {
+    pub(crate) const fn const_new(id: &str) -> Self {
         match Self::new(id) {
             Some(id) => id,
             None => panic!("invalid message id"),
@@ -1724,10 +1724,12 @@ const fn is_valid_message_id(bytes: &[u8]) -> bool {
         }
 
         let mut rest = rest;
+
         while let Some((&b, next)) = rest.split_first() {
             if !matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
                 return false;
             }
+
             rest = next;
         }
 
@@ -1735,6 +1737,7 @@ const fn is_valid_message_id(bytes: &[u8]) -> bool {
     }
 
     let mut rest = bytes;
+
     while let Some((&b, next)) = rest.split_first() {
         if !matches!(
             b,
