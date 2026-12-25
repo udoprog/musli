@@ -1,4 +1,4 @@
-extern crate musli_net as renamed;
+extern crate musli_net_core as renamed;
 
 use renamed::api::Id;
 
@@ -8,12 +8,28 @@ mod inner {
 
     musli_net_macros::define! {
         #![musli(crate = ::renamed)]
+        #![musli(namespace = "inner")]
 
-        #[musli(id = 30000)]
         pub type Inner;
 
         impl Endpoint for Inner {
             impl Request for Body1;
+            type Response<'de> = ();
+        }
+    }
+}
+
+mod hygienic {
+    #[derive(musli::Encode, musli::Decode)]
+    pub struct Body0;
+
+    renamed::api::define! {
+        #![musli(namespace = "hygienic")]
+
+        pub type Hygienic;
+
+        impl Endpoint for Hygienic {
+            impl Request for Body0;
             type Response<'de> = ();
         }
     }
@@ -42,11 +58,20 @@ musli_net_macros::define! {
     }
 
     include inner as Inner;
+    include hygienic as Hygienic;
 }
 
 fn main() {
     assert_eq!(Request::from_id(Hello::ID), Request::Hello);
     assert_eq!(Request::from_id(inner::Inner::ID), Request::Inner(inner::Request::Inner));
+    assert_eq!(
+        Request::from_id(hygienic::Hygienic::ID),
+        Request::Hygienic(hygienic::Request::Hygienic)
+    );
     assert_eq!(Event::from_id(Session::ID), Event::Session);
     assert_eq!(format!("{:?}", debug_id(inner::Inner::ID)), "Inner(Inner)");
+    assert_eq!(
+        format!("{:?}", debug_id(hygienic::Hygienic::ID)),
+        "Hygienic(Hygienic)"
+    );
 }

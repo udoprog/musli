@@ -3,7 +3,7 @@ mod a {
     pub struct Body1;
 
     musli_net_macros::define! {
-        #[musli(id = 10)]
+        #[musli(id = "shared")]
         pub type A1;
 
         impl Broadcast for A1 {
@@ -17,7 +17,7 @@ mod b {
     pub struct Body2;
 
     musli_net_macros::define! {
-        #[musli(id = 10)]
+        #[musli(id = "shared")]
         pub type B1;
 
         impl Endpoint for B1 {
@@ -32,7 +32,7 @@ mod c {
     pub struct Body3;
 
     musli_net_macros::define! {
-        #[musli(id = 20)]
+        #[musli(id = "taken")]
         pub type C1;
 
         impl Endpoint for C1 {
@@ -56,7 +56,7 @@ mod own {
     pub struct Body4;
 
     musli_net_macros::define! {
-        #[musli(id = 20)]
+        #[musli(id = "taken")]
         pub type Own;
 
         impl Endpoint for Own {

@@ -1,11 +1,12 @@
-use musli_net::api::Id;
+use musli_net_core::api::Id;
 
 mod inner {
     #[derive(musli::Encode, musli::Decode)]
     pub struct Body1;
 
     musli_net_macros::define! {
-        #[musli(id = 30000)]
+        #![musli(namespace = "inner")]
+
         pub type Inner;
 
         impl Endpoint for Inner {
@@ -22,7 +23,8 @@ mod lib {
     pub struct Body3;
 
     musli_net_macros::define! {
-        #[musli(id = 32000)]
+        #![musli(namespace = "lib")]
+
         pub type Login;
 
         impl Endpoint for Login {
@@ -30,7 +32,6 @@ mod lib {
             type Response<'de> = ();
         }
 
-        #[musli(id = 32100)]
         pub type Session;
 
         impl Broadcast for Session {

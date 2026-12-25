@@ -1,5 +1,3 @@
-use core::fmt;
-
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -7,55 +5,121 @@ use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::parse::{ParseStream, Parser};
 use syn::spanned::Spanned;
-use syn::{Attribute, Generics, Ident, LitInt, Path, Token, Type, Visibility};
+use syn::{
+    Attribute, GenericParam, Generics, Ident, LitStr, Path, Token, Type, Visibility, WhereClause,
+};
 
-/// Split the leading `#![musli(crate = <path>)]` inner attribute off the input.
-///
-/// Returns the path of the crate the generated code refers to (`::musli_net` if
-/// none was specified) and the remaining input.
-pub(super) fn split_crate(input: TokenStream) -> Result<(Path, TokenStream), syn::Error> {
+/// Maximum byte length of a `MessageId`, matching `musli_net_core::api::MessageId::MAX_LEN`.
+const MAX_ID_LEN: usize = 31;
+
+/// List-level options parsed from leading `#![musli(...)]` inner attributes.
+pub(super) struct Options {
+    path: Path,
+    namespace: Option<String>,
+    vis: Option<Visibility>,
+}
+
+/// Split leading `#![musli(...)]` inner attributes off the input.
+pub(super) fn split_options(input: TokenStream) -> Result<(Options, TokenStream), syn::Error> {
     let parser = |input: ParseStream| {
-        let mut path = None::<Path>;
+        let mut default_crate = None::<Path>;
+        let mut explicit_crate = None::<Path>;
+        let mut namespace = None::<String>;
+        let mut vis = None::<Visibility>;
 
         for attr in input.call(Attribute::parse_inner)? {
             if !attr.path().is_ident("musli") {
                 return Err(syn::Error::new(
                     attr.span(),
-                    "Unsupported inner attribute, expected `#![musli(crate = <path>)]`",
+                    "Unsupported inner attribute, expected `#![musli(...)]`",
                 ));
             }
 
-            let found = attr.parse_args_with(|input: ParseStream| {
-                if !input.peek(Token![crate]) {
-                    return Err(syn::Error::new(
-                        input.span(),
-                        "Unsupported attribute, expected `crate`",
-                    ));
+            attr.parse_args_with(|input: ParseStream| {
+                while !input.is_empty() {
+                    if input.peek(Token![crate]) {
+                        let kw = input.parse::<Token![crate]>()?;
+                        input.parse::<Token![=]>()?;
+                        let found = input.parse::<Path>()?;
+
+                        if explicit_crate.replace(found).is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                "`crate` is specified more than once",
+                            ));
+                        }
+                    } else {
+                        let key = input.parse::<Ident>()?;
+
+                        if key == "__crate" {
+                            input.parse::<Token![=]>()?;
+                            default_crate = Some(input.parse::<Path>()?);
+                        } else if key == "namespace" {
+                            input.parse::<Token![=]>()?;
+                            let lit = input.parse::<LitStr>()?;
+                            let value = lit.value();
+                            validate_namespace(&value, lit.span())?;
+
+                            if namespace.replace(value).is_some() {
+                                return Err(syn::Error::new(
+                                    key.span(),
+                                    "`namespace` is specified more than once",
+                                ));
+                            }
+                        } else if key == "vis" {
+                            input.parse::<Token![=]>()?;
+                            let found = input.parse::<Visibility>()?;
+
+                            if !input.is_empty() && !input.peek(Token![,]) {
+                                return Err(syn::Error::new(
+                                    input.span(),
+                                    "Expected a Rust visibility such as `pub`, `pub(crate)`, or empty for private",
+                                ));
+                            }
+
+                            if vis.replace(found).is_some() {
+                                return Err(syn::Error::new(
+                                    key.span(),
+                                    "`vis` is specified more than once",
+                                ));
+                            }
+                        } else {
+                            return Err(syn::Error::new(
+                                key.span(),
+                                "Unsupported attribute, expected `crate`, `namespace` or `vis`",
+                            ));
+                        }
+                    }
+
+                    if !input.is_empty() {
+                        input.parse::<Token![,]>()?;
+                    }
                 }
 
-                input.parse::<Token![crate]>()?;
-                input.parse::<Token![=]>()?;
-                input.parse::<Path>()
+                Ok(())
             })?;
-
-            if path.replace(found).is_some() {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    "`crate` is specified more than once",
-                ));
-            }
         }
 
         let rest = input.parse::<TokenStream>()?;
-        Ok((path, rest))
+        let path = explicit_crate
+            .or(default_crate)
+            .unwrap_or_else(|| syn::parse_quote!(::musli_net_core));
+
+        Ok((
+            Options {
+                path,
+                namespace,
+                vis,
+            },
+            rest,
+        ))
     };
 
-    let (path, rest) = parser.parse2(input)?;
-    let path = path.unwrap_or_else(|| syn::parse_quote!(::musli_net));
-    Ok((path, rest))
+    parser.parse2(input)
 }
 
-pub(super) fn cx(base: &Path) -> Context<'_> {
+pub(super) fn cx(opts: &Options) -> Context<'_> {
+    let base = &opts.path;
     let errors = Vec::new();
 
     macro_rules! path {
@@ -71,6 +135,7 @@ pub(super) fn cx(base: &Path) -> Context<'_> {
     }
 
     Context {
+        opts,
         t: Tokens {
             api: path!(api),
             message_id: path!(api::MessageId),
@@ -97,6 +162,7 @@ struct AssocType {
     generics: Generics,
     eq: Token![=],
     ty: Type,
+    where_clause: Option<WhereClause>,
     semi: Token![;],
 }
 
@@ -115,6 +181,7 @@ impl AssocType {
             generics: input.parse::<Generics>()?,
             eq: input.parse()?,
             ty: input.parse::<Type>()?,
+            where_clause: input.parse()?,
             semi: input.parse()?,
         })
     }
@@ -220,7 +287,7 @@ impl Include {
 
 #[derive(Default)]
 struct ParsedAttrs {
-    id: Option<(u16, Span)>,
+    id: Option<(String, Span)>,
 }
 
 impl ParsedAttrs {
@@ -235,9 +302,8 @@ impl ParsedAttrs {
 }
 
 struct TypeDeclBuilder {
-    id: Option<(u16, Span)>,
+    id: Option<(String, Span)>,
     attrs: Vec<Attribute>,
-    #[allow(dead_code)]
     vis: Visibility,
     #[allow(dead_code)]
     type_: Token![type],
@@ -276,9 +342,9 @@ impl TypeDeclBuilder {
 }
 
 struct TypeDecl {
-    id: (u16, Span),
+    id: String,
+    valid_id: bool,
     attrs: Vec<Attribute>,
-    #[allow(dead_code)]
     vis: Visibility,
     #[allow(dead_code)]
     type_: Token![type],
@@ -304,7 +370,7 @@ impl TypeDecl {
         self.name.to_tokens(t);
         cx.t.brace.surround(t, |t| {
             self.vis.to_tokens(t);
-            cx.define_id("ID", self.id.0, t);
+            cx.define_id("ID", &self.id, self.valid_id, t);
         });
     }
 }
@@ -436,7 +502,7 @@ impl Endpoint {
             where_clause.to_tokens(t);
 
             self.brace.surround(t, |t| {
-                cx.define_id("ID", ty.id.0, t);
+                cx.define_id("ID", &ty.id, ty.valid_id, t);
 
                 for attr in &self.res.attrs {
                     attr.to_tokens(t);
@@ -447,6 +513,7 @@ impl Endpoint {
                 self.res.generics.to_tokens(t);
                 self.res.eq.to_tokens(t);
                 self.res.ty.to_tokens(t);
+                self.res.where_clause.to_tokens(t);
                 self.res.semi.to_tokens(t);
 
                 cx.do_not_implement("__do_not_implement_endpoint", t);
@@ -479,6 +546,7 @@ impl Endpoint {
                 self.res.generics.to_tokens(t);
                 self.res.eq.to_tokens(t);
                 self.res.ty.to_tokens(t);
+                self.res.where_clause.to_tokens(t);
                 self.res.semi.to_tokens(t);
 
                 cx.do_not_implement("__do_not_implement_decodable", t);
@@ -486,6 +554,9 @@ impl Endpoint {
         }
 
         for req in &self.requests {
+            for attr in &self.attrs {
+                attr.to_tokens(t);
+            }
             for attr in &req.attrs {
                 attr.to_tokens(t);
             }
@@ -522,8 +593,8 @@ struct Broadcast {
     for_: Token![for],
     name: Ident,
     brace: syn::token::Brace,
-    first: ImplType,
-    remaining: Vec<ImplType>,
+    events: Vec<ImplType>,
+    event: Option<AssocType>,
 }
 
 impl Broadcast {
@@ -532,7 +603,7 @@ impl Broadcast {
         parsed_attrs: ParsedAttrs,
         attrs: Vec<Attribute>,
         impl_: Token![impl],
-        generics: Generics,
+        mut generics: Generics,
         what: Ident,
         input: ParseStream,
     ) -> syn::Result<Self> {
@@ -541,11 +612,13 @@ impl Broadcast {
         let for_ = input.parse()?;
         let name = input.parse::<Ident>()?;
 
+        generics.where_clause = input.parse()?;
+
         let content;
         let brace = syn::braced!(content in input);
 
-        let mut first = None;
-        let mut remaining = Vec::new();
+        let mut events = Vec::new();
+        let mut event = None::<AssocType>;
 
         while !content.is_empty() {
             let attrs = content.call(Attribute::parse_outer)?;
@@ -555,29 +628,46 @@ impl Broadcast {
                 let what = content.parse::<Ident>()?;
 
                 if what == "Event" {
-                    let impl_type = ImplType::parse(attrs, impl_, generics, what, &content)?;
-
-                    if first.is_none() {
-                        first = Some(impl_type);
-                    } else {
-                        remaining.push(impl_type);
-                    }
-
+                    events.push(ImplType::parse(attrs, impl_, generics, what, &content)?);
                     continue;
                 }
 
-                return Err(syn::Error::new(what.span(), "Expected `Event`"));
+                return Err(syn::Error::new(
+                    what.span(),
+                    "Unsupported impl type, expected `Event`",
+                ));
             }
 
-            return Err(syn::Error::new(content.span(), "Expected `impl`"));
+            if let Some(type_) = content.parse::<Option<Token![type]>>()? {
+                let what = content.parse::<Ident>()?;
+
+                if what == "Event" {
+                    if let Some(prev) = event.take() {
+                        cx.errors.borrow_mut().push(syn::Error::new(
+                            prev.span(),
+                            "Expected at most one `Event` type",
+                        ));
+                    }
+
+                    event = Some(AssocType::parse(attrs, type_, what, &content)?);
+                    continue;
+                }
+
+                return Err(syn::Error::new(
+                    what.span(),
+                    "Unsupported associated type, expected `Event`",
+                ));
+            }
+
+            return Err(syn::Error::new(content.span(), "Expected `impl` or `type`"));
         }
 
-        let Some(first) = first.take() else {
+        if events.is_empty() {
             return Err(syn::Error::new(
                 name.span(),
                 "Expected at least one `event`",
             ));
-        };
+        }
 
         Ok(Self {
             attrs,
@@ -587,8 +677,8 @@ impl Broadcast {
             for_,
             name,
             brace,
-            first,
-            remaining,
+            events,
+            event,
         })
     }
 
@@ -608,19 +698,6 @@ impl Broadcast {
 
         let (impl_generics, type_generics, where_clause) = self.generics.split_for_impl();
 
-        let first_ty = &self.first.ty;
-
-        let (decode_lt, first_has_generics) = if let Some(lt) = self
-            .first
-            .generics
-            .lifetimes()
-            .find(|lt| lt.lifetime.ident == "de")
-        {
-            (&lt.lifetime, self.first.generics.params.len() > 1)
-        } else {
-            (&cx.t.anon_de_lt, !self.first.generics.params.is_empty())
-        };
-
         {
             for attr in &self.attrs {
                 attr.to_tokens(t);
@@ -637,7 +714,7 @@ impl Broadcast {
             where_clause.to_tokens(t);
 
             self.brace.surround(t, |t| {
-                cx.define_id("ID", ty.id.0, t);
+                cx.define_id("ID", &ty.id, ty.valid_id, t);
 
                 t.extend(quote! {
                     fn __do_not_implement_broadcast() {}
@@ -645,26 +722,74 @@ impl Broadcast {
             });
         }
 
-        if !first_has_generics {
-            let api = &cx.t.api;
-            let name = &self.name;
+        let api = &cx.t.api;
+        let name = &self.name;
+        let broadcast_attrs = &self.attrs;
+
+        if let Some(ev) = &self.event {
+            let ev_attrs = &ev.attrs;
+            let ev_ty = &ev.ty;
+
+            let lt = ev
+                .generics
+                .lifetimes()
+                .next()
+                .map(|lt| &lt.lifetime)
+                .unwrap_or(&cx.t.anon_de_lt);
+
+            let event_where = match &ev.where_clause {
+                Some(wc) => quote!(#wc),
+                None => quote!(where Self: #lt),
+            };
+
+            let ev_generics = if ev.generics.params.is_empty() {
+                quote!(<#lt>)
+            } else {
+                let g = &ev.generics;
+                quote!(#g)
+            };
 
             t.extend(quote! {
+                #(#broadcast_attrs)*
                 impl #impl_generics #api::BroadcastWithEvent for #name #type_generics #where_clause {
-                    type Event<#decode_lt> = #first_ty where Self: #decode_lt;
+                    #(#ev_attrs)*
+                    type Event #ev_generics = #ev_ty #event_where;
 
                     fn __do_not_implement_broadcast_with_event() {}
                 }
 
+                #(#broadcast_attrs)*
                 impl #impl_generics #api::Decodable for #name #type_generics #where_clause {
-                    type Type<#decode_lt> = #first_ty where Self: #decode_lt;
+                    #(#ev_attrs)*
+                    type Type #ev_generics = #ev_ty;
+
+                    fn __do_not_implement_decodable() {}
+                }
+            });
+        } else if let Some((decode_lt, primary_ty, ev_attrs)) = self.infer_primary_event(cx) {
+            t.extend(quote! {
+                #(#broadcast_attrs)*
+                impl #impl_generics #api::BroadcastWithEvent for #name #type_generics #where_clause {
+                    #(#ev_attrs)*
+                    type Event<#decode_lt> = #primary_ty where Self: #decode_lt;
+
+                    fn __do_not_implement_broadcast_with_event() {}
+                }
+
+                #(#broadcast_attrs)*
+                impl #impl_generics #api::Decodable for #name #type_generics #where_clause {
+                    #(#ev_attrs)*
+                    type Type<#decode_lt> = #primary_ty;
 
                     fn __do_not_implement_decodable() {}
                 }
             });
         }
 
-        for ev in [&self.first].into_iter().chain(&self.remaining) {
+        for ev in &self.events {
+            for attr in &self.attrs {
+                attr.to_tokens(t);
+            }
             for attr in &ev.attrs {
                 attr.to_tokens(t);
             }
@@ -691,6 +816,47 @@ impl Broadcast {
             });
         }
     }
+
+    /// Infer the primary event when no explicit `type Event` was given.
+    ///
+    /// Picks the first `impl Event` with no type or const generic parameters,
+    /// no where clause, and at most one unbounded lifetime parameter (with any
+    /// lifetime name).
+    fn infer_primary_event<'a>(
+        &'a self,
+        cx: &'a Context<'_>,
+    ) -> Option<(&'a syn::Lifetime, &'a Type, &'a [Attribute])> {
+        for ev in &self.events {
+            if ev.generics.where_clause.is_some() {
+                continue;
+            }
+
+            let mut lifetime = None;
+            let mut usable = true;
+
+            for param in &ev.generics.params {
+                match param {
+                    GenericParam::Lifetime(lt) if lifetime.is_none() && lt.bounds.is_empty() => {
+                        lifetime = Some(&lt.lifetime);
+                    }
+                    _ => {
+                        usable = false;
+                        break;
+                    }
+                }
+            }
+
+            if usable {
+                return Some((
+                    lifetime.unwrap_or(&cx.t.anon_de_lt),
+                    &ev.ty,
+                    ev.attrs.as_slice(),
+                ));
+            }
+        }
+
+        None
+    }
 }
 
 pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
@@ -715,9 +881,17 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
 
                     if key == "id" {
                         input.parse::<Token![=]>()?;
-                        let lit = input.parse::<LitInt>()?;
-                        let id = lit.base10_parse()?;
-                        parsed_attrs.id = Some((id, lit.span()));
+                        let lit = input.parse::<LitStr>()?;
+                        let id = lit.value();
+                        if !input.is_empty() {
+                            input.parse::<Token![,]>()?;
+                        }
+                        if parsed_attrs.id.replace((id, lit.span())).is_some() {
+                            return Err(syn::Error::new(
+                                key.span(),
+                                "`id` is specified more than once",
+                            ));
+                        }
                         return Ok(());
                     }
 
@@ -817,40 +991,37 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
         cx.errors.borrow_mut().push(error);
     }
 
-    let mut alloc = Ids::new();
-
-    for ty in &builders {
-        let Some((id, span)) = ty.id else {
-            continue;
-        };
-
-        if let Err(e) = alloc.insert(id) {
-            cx.errors.borrow_mut().push(syn::Error::new(span, e));
-        }
-    }
-
+    let mut used = HashSet::new();
     let mut types = Vec::with_capacity(builders.len());
 
     for ty in builders {
-        let id = match ty.id {
-            Some((id, span)) => (id, span),
+        let (id, span, is_default) = match ty.id {
+            Some((id, span)) => (id, span, false),
             None => {
-                let id = match alloc.allocate() {
-                    Ok(id) => id,
-                    Err(e) => {
-                        cx.errors
-                            .borrow_mut()
-                            .push(syn::Error::new(ty.name.span(), e));
-                        continue;
-                    }
+                let id = match &cx.opts.namespace {
+                    Some(ns) => format!("{ns}.{}", ty.name),
+                    None => ty.name.to_string(),
                 };
-
-                (id, ty.name.span())
+                (id, ty.name.span(), true)
             }
         };
 
+        let mut valid_id = true;
+
+        if let Err(error) = validate_user_id(&id, span, is_default) {
+            cx.errors.borrow_mut().push(error);
+            valid_id = false;
+        } else if !used.insert(id.clone()) {
+            cx.errors.borrow_mut().push(syn::Error::new(
+                span,
+                format_args!("Message id `{id}` is already used"),
+            ));
+            valid_id = false;
+        }
+
         types.push(TypeDecl {
             id,
+            valid_id,
             attrs: ty.attrs,
             vis: ty.vis,
             type_: ty.type_,
@@ -860,6 +1031,8 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
             broadcast: false,
         });
     }
+
+    let gen_vis = resolve_visibility(cx, &types);
 
     let mut tokens = TokenStream::new();
 
@@ -894,28 +1067,22 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
     let fmt = &cx.t.fmt;
     let id = &cx.t.id;
 
-    let requests = types
-        .iter()
-        .filter(|ty| ty.endpoint)
-        .map(|ty| &ty.name)
-        .collect::<Vec<_>>();
+    let requests = types.iter().filter(|ty| ty.endpoint).collect::<Vec<_>>();
 
     tokens.extend(id_enum(
         cx,
+        &gen_vis,
         quote!(Request),
         "Enum of request types used in this protocol.",
         &requests,
         &includes,
     ));
 
-    let events = types
-        .iter()
-        .filter(|ty| ty.broadcast)
-        .map(|ty| &ty.name)
-        .collect::<Vec<_>>();
+    let events = types.iter().filter(|ty| ty.broadcast).collect::<Vec<_>>();
 
     tokens.extend(id_enum(
         cx,
+        &gen_vis,
         quote!(Event),
         "Enum of event types used in this protocol.",
         &events,
@@ -929,7 +1096,7 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
     //
     // Each check is its own constant spanned to the offending `include`, so
     // that is where the error is reported.
-    for ty in types.iter().filter(|ty| is_valid_id(ty.id.0)) {
+    for ty in types.iter().filter(|ty| ty.valid_id) {
         let name = &ty.name;
 
         for include in &includes {
@@ -975,7 +1142,12 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
         }
     }
 
-    let idents = types.iter().map(|ty| &ty.name).collect::<Vec<_>>();
+    let valid_types = types.iter().filter(|ty| ty.valid_id).collect::<Vec<_>>();
+    let idents = valid_types.iter().map(|ty| &ty.name).collect::<Vec<_>>();
+    let id_strs = valid_types
+        .iter()
+        .map(|ty| ty.id.as_str())
+        .collect::<Vec<_>>();
 
     // Ids of included lists are debugged through the composed enums, which
     // name the list and the endpoint or broadcast, like `Auth(Login)`.
@@ -1003,14 +1175,43 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
         )
     };
 
+    let debug_body = if idents.is_empty() {
+        quote! {
+            #included_lookup
+            __DebugId::Unknown(id)
+        }
+    } else {
+        quote! {
+            match id.as_str() {
+                #(#id_strs => __DebugId::Known(stringify!(#idents)),)*
+                _ => {
+                    #included_lookup
+                    __DebugId::Unknown(id)
+                }
+            }
+        }
+    };
+
+    let known_variant = if idents.is_empty() {
+        quote!()
+    } else {
+        quote!(Known(&'static str),)
+    };
+
+    let known_fmt = if idents.is_empty() {
+        quote!()
+    } else {
+        quote!(__DebugId::Known(name) => f.write_str(name),)
+    };
+
     tokens.extend(quote! {
         /// Debug a message id.
         ///
         /// This returns a type which implements `fmt::Debug` by writing the
         /// name of the message the identifier belongs to.
-        pub fn debug_id(id: #message_id) -> impl #fmt::Debug {
+        #gen_vis fn debug_id(id: #message_id) -> impl #fmt::Debug {
             enum __DebugId {
-                Known(&'static str),
+                #known_variant
                 #included_variants
                 Unknown(#message_id),
             }
@@ -1018,20 +1219,14 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
             impl #fmt::Debug for __DebugId {
                 fn fmt(&self, f: &mut #fmt::Formatter<'_>) -> #fmt::Result {
                     match *self {
-                        __DebugId::Known(name) => f.write_str(name),
+                        #known_fmt
                         #included_fmt
-                        __DebugId::Unknown(id) => f.debug_tuple("Unknown").field(&id.get()).finish(),
+                        __DebugId::Unknown(id) => f.debug_tuple("Unknown").field(&id.as_str()).finish(),
                     }
                 }
             }
 
-            match id {
-                #(#idents::ID => __DebugId::Known(stringify!(#idents)),)*
-                id => {
-                    #included_lookup
-                    __DebugId::Unknown(id)
-                }
-            }
+            #debug_body
         }
     });
 
@@ -1039,26 +1234,69 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
 }
 
 /// Generate one of the `Request` or `Event` enums, with a variant for each of
-/// `names` and for each included list.
+/// `types` and for each included list.
 fn id_enum(
     cx: &Context,
+    vis: &Visibility,
     ty: TokenStream,
     doc: &str,
-    names: &[&Ident],
+    types: &[&TypeDecl],
     includes: &[Include],
 ) -> TokenStream {
     let message_id = &cx.t.message_id;
     let id = &cx.t.id;
     let id_set = &cx.t.id_set;
 
+    let names = types.iter().map(|t| &t.name).collect::<Vec<_>>();
+    let valid_types = types.iter().filter(|t| t.valid_id).collect::<Vec<_>>();
+    let valid_names = valid_types.iter().map(|t| &t.name).collect::<Vec<_>>();
+    let valid_id_strs = valid_types
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect::<Vec<_>>();
+
     let include_attrs = includes.iter().map(|i| i.attrs.as_slice());
     let include_names = includes.iter().map(|i| &i.name).collect::<Vec<_>>();
     let include_paths = includes.iter().map(|i| &i.path).collect::<Vec<_>>();
 
+    let try_from_body = if valid_names.is_empty() {
+        if includes.is_empty() {
+            quote! {
+                let _ = id;
+                ::core::option::Option::None
+            }
+        } else {
+            quote! {
+                #(
+                    if let ::core::option::Option::Some(id) = <#include_paths::#ty as #id>::try_from_id(id) {
+                        return ::core::option::Option::Some(Self::#include_names(id));
+                    }
+                )*
+
+                ::core::option::Option::None
+            }
+        }
+    } else {
+        quote! {
+            match id.as_str() {
+                #(#valid_id_strs => ::core::option::Option::Some(Self::#valid_names),)*
+                _ => {
+                    #(
+                        if let ::core::option::Option::Some(id) = <#include_paths::#ty as #id>::try_from_id(id) {
+                            return ::core::option::Option::Some(Self::#include_names(id));
+                        }
+                    )*
+
+                    ::core::option::Option::None
+                }
+            }
+        }
+    };
+
     quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum #ty {
+        #vis enum #ty {
             #(#names,)*
             #(#(#include_attrs)* #include_names(#include_paths::#ty),)*
             /// A message id which is not part of this protocol.
@@ -1067,7 +1305,7 @@ fn id_enum(
 
         impl #id for #ty {
             const IDS: #id_set = #id_set {
-                __ids: &[#(#names::ID,)*],
+                __ids: &[#(#valid_names::ID,)*],
                 __includes: &[#(&<#include_paths::#ty as #id>::IDS,)*],
             };
 
@@ -1090,18 +1328,7 @@ fn id_enum(
 
             #[inline]
             fn try_from_id(id: #message_id) -> ::core::option::Option<Self> {
-                match id {
-                    #(#names::ID => ::core::option::Option::Some(Self::#names),)*
-                    _ => {
-                        #(
-                            if let ::core::option::Option::Some(id) = <#include_paths::#ty as #id>::try_from_id(id) {
-                                return ::core::option::Option::Some(Self::#include_names(id));
-                            }
-                        )*
-
-                        ::core::option::Option::None
-                    }
-                }
+                #try_from_body
             }
 
             #[doc(hidden)]
@@ -1110,8 +1337,43 @@ fn id_enum(
     }
 }
 
-fn is_valid_id(value: u16) -> bool {
-    value != 0 && value <= i16::MAX as u16
+fn resolve_visibility(cx: &Context<'_>, types: &[TypeDecl]) -> Visibility {
+    if let Some(vis) = &cx.opts.vis {
+        return vis.clone();
+    }
+
+    if types.is_empty()
+        || types
+            .iter()
+            .any(|ty| matches!(ty.vis, Visibility::Public(_)))
+    {
+        return syn::parse_quote!(pub);
+    }
+
+    let mut restricted: Option<(String, &Visibility)> = None;
+
+    for ty in types {
+        if let Visibility::Restricted(_) = &ty.vis {
+            let key = ty.vis.to_token_stream().to_string();
+
+            if let Some((prev_key, _)) = &restricted {
+                if prev_key != &key {
+                    cx.errors.borrow_mut().push(syn::Error::new(
+                        ty.vis.span(),
+                        "Cannot infer visibility from mixed restricted visibilities; specify `#![musli(vis = ...)]`",
+                    ));
+                    return Visibility::Inherited;
+                }
+            } else {
+                restricted = Some((key, &ty.vis));
+            }
+        }
+    }
+
+    match restricted {
+        Some((_, vis)) => vis.clone(),
+        None => Visibility::Inherited,
+    }
 }
 
 struct Tokens<'a> {
@@ -1131,6 +1393,7 @@ struct Tokens<'a> {
 }
 
 pub(super) struct Context<'a> {
+    opts: &'a Options,
     t: Tokens<'a>,
     errors: RefCell<Vec<syn::Error>>,
 }
@@ -1159,9 +1422,9 @@ impl Context<'_> {
         t.extend(quote!(fn #name() {}));
     }
 
-    fn define_id(&self, name: &str, value: u16, t: &mut TokenStream) {
-        // Already reported when the id was inserted.
-        if !is_valid_id(value) {
+    fn define_id(&self, name: &str, value: &str, valid: bool, t: &mut TokenStream) {
+        // Already reported during validation.
+        if !valid {
             return;
         }
 
@@ -1169,7 +1432,7 @@ impl Context<'_> {
         let message_id = &self.t.message_id;
 
         t.extend(quote! {
-            const #name: #message_id = unsafe { #message_id::new_unchecked(#value) };
+            const #name: #message_id = #message_id::__from_macro(#value);
         });
     }
 }
@@ -1193,60 +1456,86 @@ impl ToTokens for TraitPath<'_> {
     }
 }
 
-enum IdsError {
-    Used,
-    Unusable,
+fn validate_namespace(ns: &str, span: Span) -> Result<(), syn::Error> {
+    if ns.is_empty() {
+        return Err(syn::Error::new(span, "Namespace cannot be empty"));
+    }
+
+    if ns.starts_with('.') || ns.ends_with('.') {
+        return Err(syn::Error::new(
+            span,
+            "Namespace cannot start or end with `.`",
+        ));
+    }
+
+    if ns.starts_with('$') {
+        return Err(syn::Error::new(
+            span,
+            "Namespace cannot start with `$`, which is reserved for protocol control messages",
+        ));
+    }
+
+    if !ns.bytes().all(is_user_id_byte) {
+        return Err(syn::Error::new(
+            span,
+            "Namespace may only contain ASCII letters, digits, `.`, `_`, `-`, `/` and `:`",
+        ));
+    }
+
+    Ok(())
 }
 
-impl fmt::Display for IdsError {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            IdsError::Used => write!(f, "id already used"),
-            IdsError::Unusable => write!(f, "id not in usable range 1-32767"),
+fn validate_user_id(id: &str, span: Span, is_default: bool) -> Result<(), syn::Error> {
+    if id.is_empty() {
+        return Err(syn::Error::new(span, "Message id cannot be empty"));
+    }
+
+    if id.starts_with('$') {
+        return Err(syn::Error::new(
+            span,
+            format_args!(
+                "Message id `{id}` cannot start with `$`, which is reserved for protocol control messages"
+            ),
+        ));
+    }
+
+    if id.len() > MAX_ID_LEN {
+        if is_default {
+            return Err(syn::Error::new(
+                span,
+                format_args!(
+                    "Default message id `{id}` is {} bytes, exceeding the {MAX_ID_LEN} byte limit; specify a shorter id with `#[musli(id = \"...\")]`",
+                    id.len()
+                ),
+            ));
+        } else {
+            return Err(syn::Error::new(
+                span,
+                format_args!(
+                    "Message id `{id}` is {} bytes, exceeding the {MAX_ID_LEN} byte limit",
+                    id.len()
+                ),
+            ));
         }
     }
+
+    if !id.bytes().all(is_user_id_byte) {
+        return Err(syn::Error::new(
+            span,
+            format_args!(
+                "Message id `{id}` may only contain ASCII letters, digits, `.`, `_`, `-`, `/` and `:`"
+            ),
+        ));
+    }
+
+    Ok(())
 }
 
-struct Ids {
-    used: HashSet<u16>,
-    next: u16,
-}
-
-impl Ids {
-    fn new() -> Self {
-        Self {
-            used: HashSet::new(),
-            next: 1,
-        }
-    }
-
-    /// Insert a specific id, returning true if it can be used.
-    fn insert(&mut self, id: u16) -> Result<(), IdsError> {
-        if !is_valid_id(id) {
-            return Err(IdsError::Unusable);
-        }
-
-        if !self.used.insert(id) {
-            return Err(IdsError::Used);
-        }
-
-        self.next = self.next.wrapping_add(1);
-        Ok(())
-    }
-
-    /// Allocate a new id.
-    fn allocate(&mut self) -> Result<u16, IdsError> {
-        const MASK: u16 = i16::MAX as u16 + 1;
-
-        while self.used.contains(&self.next) {
-            self.next = self.next.wrapping_add(1) % MASK;
-        }
-
-        let id = self.next;
-        self.insert(id)?;
-        Ok(id)
-    }
+fn is_user_id_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b'/' | b':'
+    )
 }
 
 fn is_illegal(ident: &Ident) -> bool {

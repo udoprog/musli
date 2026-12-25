@@ -40,8 +40,9 @@
 //!
 //! # Headers
 //!
-//! Every header carries an unsigned integer and is addressed by a name. A
-//! header which is absent reads as zero, and headers may arrive in any order,
+//! Every header carries either an unsigned integer or a [`MessageId`] and is
+//! addressed by a name. An absent integer header reads as zero and an absent
+//! [`MessageId`] header reads as `None`, and headers may arrive in any order,
 //! so a message which has no use for a header simply does not write one.
 //!
 //! Both spellings are *self-delimiting*: a reader can find the end of a header
@@ -64,17 +65,22 @@
 //! tag byte of zero ends the block:
 //!
 //! ```text
-//! +-----+---------------+     +-----+
-//! | tag | value (1/2/4) | ... |  0  |
-//! +-----+---------------+     +-----+
+//! +-----+---------------------+     +-----+
+//! | tag | value (1/2/4/bytes) | ... |  0  |
+//! +-----+---------------------+     +-----+
 //! ```
 //!
 //! The low six bits of the tag are the header's id, which is never zero. The
-//! top two bits say how wide the value is — `0` for one byte, `1` for two and
-//! `2` for four, little endian — which is what lets an unknown header be
-//! stepped over. A value is written in the narrowest of those which holds it,
-//! so a small value costs no more than it has to. The remaining class is
-//! reserved, and a header which uses it cannot be skipped, so it is refused.
+//! top two bits say how the value is encoded:
+//!
+//! * `0` - one byte unsigned integer
+//! * `1` - two byte little endian unsigned integer
+//! * `2` - four byte little endian unsigned integer
+//! * `3` - one byte length followed by that many UTF-8 bytes
+//!
+//! This is what lets an unknown header be stepped over. An integer value is
+//! written in the narrowest of classes `0..=2` which holds it, so a small value
+//! costs no more than it has to.
 //!
 //! # The text envelope
 //!
@@ -82,9 +88,9 @@
 //! terminated by an empty line, carried in a text frame:
 //!
 //! ```text
-//! version: 3
+//! version: 4
 //! serial: 1
-//! id: 1
+//! id: Hello
 //! format: 5
 //! channel: 0
 //! app: 0
@@ -92,9 +98,10 @@
 //! {"message":"Hello!"}
 //! ```
 //!
-//! Every header is written, in the order it is declared, with its value in
-//! decimal. Being explicit is worth more than being terse in a spelling meant
-//! to be read by people, so a header which is zero is written out too.
+//! Every header is written, in the order it is declared, with integer values in
+//! decimal and [`MessageId`] values verbatim (empty when absent). Being
+//! explicit is worth more than being terse in a spelling meant to be read by
+//! people, so a header which is zero or absent is written out too.
 //!
 //! Nothing about the message is otherwise different, which means the mode only
 //! decides how the frame is *spelled*. Since a text frame has to be valid UTF-8
@@ -220,9 +227,9 @@
 //! the first `": "`:
 //!
 //! ```text
-//! version: 3
+//! version: 4
 //! serial: 1
-//! id: 32772
+//! id: $negotiate
 //! format: 5
 //! channel: 0
 //! app: 0
@@ -257,11 +264,11 @@
 //! negotiated (rather than the one the request declared, since the request
 //! might have failed precisely because its format is not supported):
 //!
-//! * [`MessageId::ERROR_MESSAGE`] - the body is an [`ErrorMessage`], which
+//! * [`ResponseHeader::ERROR_MESSAGE`] - the body is an [`ErrorMessage`], which
 //!   carries a human readable message and nothing else. This is what the server
 //!   sends when it fails a request on its own, such as one it does not support,
 //!   and for a handler error which is plain text.
-//! * [`MessageId::TYPED_ERROR_MESSAGE`] - the body is an [`ErrorMessage`]
+//! * [`ResponseHeader::TYPED_ERROR_MESSAGE`] - the body is an [`ErrorMessage`]
 //!   followed by a second value, the *payload*, which is the error the handler
 //!   returned encoded the same way a response body would be. The message is
 //!   still there so that a client which does not know the type of the payload
@@ -281,14 +288,18 @@
 //! [`ws::TypedError`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.TypedError.html>
 //! [`ws::Server`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Server.html>
 
+use core::borrow::Borrow;
 use core::fmt;
-use core::num::NonZeroU16;
+use core::hash::{Hash, Hasher};
+use core::num::NonZeroU8;
 use core::str::FromStr;
 use core::sync::atomic::{AtomicU16, Ordering};
 
 use musli::alloc::Global;
+use musli::de::{Decoder, UnsizedVisitor};
+use musli::en::Encoder;
 use musli::mode::{Binary, Text};
-use musli::{Decode, Encode};
+use musli::{Allocator, Context, Decode, Encode};
 
 #[doc(inline)]
 pub use crate::define;
@@ -303,6 +314,9 @@ pub use crate::define;
 ///
 /// # History
 ///
+/// * `4` - named [`MessageId`] headers carried as length-prefixed UTF-8 in
+///   binary envelopes and verbatim in text envelopes, and numeric response
+///   error codes.
 /// * `3` - a [`MessageId::NEGOTIATE`] request may carry [connection metadata].
 /// * `2` - a request may fail with a typed error, see [error responses], and
 ///   the handshake carries an [application version].
@@ -317,9 +331,9 @@ pub use crate::define;
 /// ```
 /// use musli_net_core::api::VERSION;
 ///
-/// assert_eq!(VERSION, 3);
+/// assert_eq!(VERSION, 4);
 /// ```
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The serialization format used for message bodies.
 ///
@@ -966,7 +980,7 @@ where
     ///
     /// assert_eq!(Request::try_from_id(Hello::ID), Some(Request::Hello));
     ///
-    /// let unknown = MessageId::new(1000).unwrap();
+    /// let unknown = MessageId::new("UnknownRequest").unwrap();
     /// assert_eq!(Request::try_from_id(unknown), None);
     /// assert_eq!(Request::from_id(unknown), Request::Unknown(unknown));
     /// ```
@@ -1017,7 +1031,8 @@ where
 ///     pub struct LoginRequest;
 ///
 ///     api::define! {
-///         #[musli(id = 32000)]
+///         #![musli(namespace = "auth")]
+///
 ///         pub type Login;
 ///
 ///         impl Endpoint for Login {
@@ -1050,7 +1065,7 @@ impl IdSet {
         let mut ids = self.__ids;
 
         while let Some((candidate, rest)) = ids.split_first() {
-            if candidate.get() == id.get() {
+            if candidate.eq_const(&id) {
                 return true;
             }
             ids = rest;
@@ -1119,7 +1134,7 @@ impl IdSet {
 impl fmt::Debug for IdSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fn entries(set: &IdSet, list: &mut fmt::DebugSet<'_, '_>) {
-            list.entries(set.__ids.iter().map(MessageId::get));
+            list.entries(set.__ids.iter().map(MessageId::as_str));
 
             for include in set.__includes {
                 entries(include, list);
@@ -1261,7 +1276,12 @@ impl AtomicChannelId {
     /// [`Acquire`]: Ordering::Acquire
     /// [`Relaxed`]: Ordering::Relaxed
     ///
-    /// Other orderings are promoted to [`Ordering::SeqCst`].
+    /// # Panics
+    ///
+    /// Panics if `ordering` is [`Release`] or [`AcqRel`].
+    ///
+    /// [`Release`]: Ordering::Release
+    /// [`AcqRel`]: Ordering::AcqRel
     ///
     /// # Examples
     ///
@@ -1275,10 +1295,6 @@ impl AtomicChannelId {
     /// ```
     #[inline]
     pub fn load(&self, ordering: Ordering) -> ChannelId {
-        let ordering = match ordering {
-            Ordering::Relaxed | Ordering::Acquire | Ordering::SeqCst => ordering,
-            _ => Ordering::SeqCst,
-        };
         ChannelId::from_u16(self.repr.load(ordering))
     }
 
@@ -1291,7 +1307,12 @@ impl AtomicChannelId {
     /// [`Release`]: Ordering::Release
     /// [`Relaxed`]: Ordering::Relaxed
     ///
-    /// Other orderings are promoted to [`Ordering::SeqCst`].
+    /// # Panics
+    ///
+    /// Panics if `ordering` is [`Acquire`] or [`AcqRel`].
+    ///
+    /// [`Acquire`]: Ordering::Acquire
+    /// [`AcqRel`]: Ordering::AcqRel
     ///
     /// # Examples
     ///
@@ -1306,10 +1327,6 @@ impl AtomicChannelId {
     /// ```
     #[inline]
     pub fn store(&self, id: ChannelId, ordering: Ordering) {
-        let ordering = match ordering {
-            Ordering::Relaxed | Ordering::Release | Ordering::SeqCst => ordering,
-            _ => Ordering::SeqCst,
-        };
         self.repr.store(id.repr, ordering);
     }
 
@@ -1418,35 +1435,170 @@ impl fmt::Debug for AtomicChannelId {
     }
 }
 
-/// A raw identifier for a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
-#[repr(transparent)]
-#[musli(transparent)]
+/// A named identifier for a message.
+///
+/// Message identifiers are inline, zero-allocation ASCII names of 1 to
+/// [`MessageId::MAX_LEN`] (31) bytes. User message identifiers consist of
+/// `a-z`, `A-Z`, `0-9`, `.`, `_`, `-`, `/` and `:`. Identifiers starting with
+/// `$` are reserved for protocol control messages such as
+/// [`MessageId::NEGOTIATE`] and [`MessageId::SERVER_HELLO`].
+///
+/// # Examples
+///
+/// ```
+/// use musli_net_core::api::MessageId;
+///
+/// let id = MessageId::new("Hello").unwrap();
+/// assert_eq!(id.as_str(), "Hello");
+/// assert!(id.is_user());
+/// assert!(!id.is_control());
+///
+/// assert!(MessageId::SERVER_HELLO.is_control());
+/// assert!(MessageId::new("").is_none());
+/// assert!(MessageId::new("has space").is_none());
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MessageId {
-    repr: NonZeroU16,
+    // NB: Unused trailing bytes are always zero, so derived `PartialEq`/`Eq`
+    // supports `match` patterns and derived `PartialOrd`/`Ord` matches
+    // lexicographical `&str` ordering.
+    bytes: [u8; Self::MAX_LEN],
+    len: NonZeroU8,
+}
+
+impl fmt::Debug for MessageId {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("MessageId").field(&self.as_str()).finish()
+    }
 }
 
 impl fmt::Display for MessageId {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.repr.fmt(f)
+        f.write_str(self.as_str())
+    }
+}
+
+impl Hash for MessageId {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl Borrow<str> for MessageId {
+    #[inline]
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for MessageId {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// The error returned when parsing a [`MessageId`] from an invalid string.
+///
+/// # Examples
+///
+/// ```
+/// use musli_net_core::api::MessageId;
+///
+/// assert!("Hello".parse::<MessageId>().is_ok());
+/// assert!("has space".parse::<MessageId>().is_err());
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, because::Error)]
+pub struct ParseMessageIdError {
+    message: ParseMessageIdMessage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, because::Message)]
+#[message("invalid message id")]
+struct ParseMessageIdMessage;
+
+impl FromStr for MessageId {
+    type Err = ParseMessageIdError;
+
+    #[inline]
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s).ok_or(ParseMessageIdError {
+            message: ParseMessageIdMessage,
+        })
+    }
+}
+
+impl<M> Encode<M> for MessageId {
+    const IS_BITWISE_ENCODE: bool = false;
+    type Encode = Self;
+
+    #[inline]
+    fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
+    where
+        E: Encoder<Mode = M>,
+    {
+        encoder.encode_string(self.as_str())
+    }
+
+    #[inline]
+    fn as_encode(&self) -> &Self::Encode {
+        self
+    }
+}
+
+impl<'de, M, A> Decode<'de, M, A> for MessageId
+where
+    A: Allocator,
+{
+    const IS_BITWISE_DECODE: bool = false;
+
+    #[inline]
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de, Mode = M, Allocator = A>,
+    {
+        struct Visitor;
+
+        #[musli::trait_defaults]
+        impl<C> UnsizedVisitor<'_, C, str> for Visitor
+        where
+            C: Context,
+        {
+            type Ok = MessageId;
+
+            #[inline]
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "a message id")
+            }
+
+            #[inline]
+            fn visit_ref(self, cx: C, string: &str) -> Result<Self::Ok, Self::Error> {
+                match MessageId::new(string) {
+                    Some(id) => Ok(id),
+                    None => Err(cx.message("invalid message id")),
+                }
+            }
+        }
+
+        decoder.decode_string(Visitor)
     }
 }
 
 impl MessageId {
-    /// The error id of a response whose body is an [`ErrorMessage`].
-    ///
-    /// See [error responses](crate::api#error-responses).
-    pub const ERROR_MESSAGE: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 1) };
+    /// The maximum length of a message identifier in bytes.
+    pub const MAX_LEN: usize = 31;
 
     /// A connect of a channel.
-    pub const CONNECT: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 2) };
+    pub const CONNECT: Self = Self::__from_macro("$connect");
 
     /// A clean disconnect of a channel.
-    pub const DISCONNECT: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 3) };
+    pub const DISCONNECT: Self = Self::__from_macro("$disconnect");
 
     /// The first message the server sends to indicate that a connection is open.
-    pub const SERVER_HELLO: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 4) };
+    pub const SERVER_HELLO: Self = Self::__from_macro("$hello");
 
     /// A request from the client to use a particular [`Format`] for the
     /// remainder of the connection.
@@ -1454,44 +1606,133 @@ impl MessageId {
     /// See the [negotiation protocol] for how this is used.
     ///
     /// [negotiation protocol]: crate::api#negotiating-the-format
-    pub const NEGOTIATE: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 5) };
-
-    /// The error id of a response whose body is an [`ErrorMessage`] followed by
-    /// a typed payload.
-    ///
-    /// See [error responses](crate::api#error-responses).
-    pub const TYPED_ERROR_MESSAGE: Self = unsafe { Self::new_unchecked((i16::MAX as u16) + 6) };
+    pub const NEGOTIATE: Self = Self::__from_macro("$negotiate");
 
     /// The message id reserved for empty packets.
-    pub const EMPTY: Self = unsafe { Self::new_unchecked(u16::MAX) };
+    pub const EMPTY: Self = Self::__from_macro("$empty");
 
-    /// Construct a raw message id.
+    /// Construct a message id from a string, returning `None` if it is empty,
+    /// longer than [`MessageId::MAX_LEN`] bytes, or contains invalid
+    /// characters.
     #[inline]
-    pub const fn new(id: u16) -> Option<Self> {
-        let Some(value) = NonZeroU16::new(id) else {
+    pub const fn new(id: &str) -> Option<Self> {
+        let src = id.as_bytes();
+
+        if src.is_empty() || src.len() > Self::MAX_LEN {
+            return None;
+        }
+
+        if !is_valid_message_id(src) {
+            return None;
+        }
+
+        let mut bytes = [0u8; Self::MAX_LEN];
+        let mut i = 0;
+
+        while i < src.len() {
+            bytes[i] = src[i];
+            i += 1;
+        }
+
+        let Some(len) = NonZeroU8::new(src.len() as u8) else {
             return None;
         };
 
-        Some(Self { repr: value })
+        Some(Self { bytes, len })
     }
 
-    /// Get a raw message identifier.
+    /// Construct a message id from a static string literal, panicking at
+    /// compile time if invalid.
+    #[doc(hidden)]
     #[inline]
-    pub const fn get(&self) -> u16 {
-        self.repr.get()
-    }
-
-    /// Construct a new message ID.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that the provided `id` is non-zero.
-    #[inline]
-    pub const unsafe fn new_unchecked(id: u16) -> Self {
-        Self {
-            repr: unsafe { NonZeroU16::new_unchecked(id) },
+    pub const fn __from_macro(id: &str) -> Self {
+        match Self::new(id) {
+            Some(id) => id,
+            None => panic!("invalid message id"),
         }
     }
+
+    /// View the identifier as a byte slice.
+    #[inline]
+    pub const fn as_bytes(&self) -> &[u8] {
+        self.bytes.split_at(self.len.get() as usize).0
+    }
+
+    /// View the identifier as a string slice.
+    #[inline]
+    pub const fn as_str(&self) -> &str {
+        match core::str::from_utf8(self.as_bytes()) {
+            Ok(s) => s,
+            Err(_) => "",
+        }
+    }
+
+    /// Test if this is a protocol control identifier (starts with `$`).
+    #[inline]
+    pub const fn is_control(&self) -> bool {
+        self.bytes[0] == b'$'
+    }
+
+    /// Test if this is a user message identifier (does not start with `$`).
+    #[inline]
+    pub const fn is_user(&self) -> bool {
+        !self.is_control()
+    }
+
+    /// Test equality in a `const` context.
+    #[inline]
+    pub const fn eq_const(&self, other: &Self) -> bool {
+        if self.len.get() != other.len.get() {
+            return false;
+        }
+
+        let len = self.len.get() as usize;
+        let mut i = 0;
+
+        while i < len {
+            if self.bytes[i] != other.bytes[i] {
+                return false;
+            }
+            i += 1;
+        }
+
+        true
+    }
+}
+
+const fn is_valid_message_id(bytes: &[u8]) -> bool {
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+
+    if first == b'$' {
+        if rest.is_empty() {
+            return false;
+        }
+
+        let mut rest = rest;
+        while let Some((&b, next)) = rest.split_first() {
+            if !matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
+                return false;
+            }
+            rest = next;
+        }
+
+        return true;
+    }
+
+    let mut rest = bytes;
+    while let Some((&b, next)) = rest.split_first() {
+        if !matches!(
+            b,
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b'/' | b':'
+        ) {
+            return false;
+        }
+        rest = next;
+    }
+
+    true
 }
 
 /// A trait implemented for types which can be decoded into something.
@@ -1591,19 +1832,19 @@ pub struct Connect;
 /// format].
 ///
 /// [wire format]: crate::api#wire-format
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct ResponseHeader {
     /// The version of the protocol this envelope was written against, which is
     /// always [`VERSION`].
     pub version: u32,
     /// The serial request this is a response to.
     pub serial: u32,
-    /// This is a broadcast over the specified type. If this is non-empty the
+    /// This is a broadcast over the specified type. If this is `Some`, the
     /// serial is 0.
-    pub broadcast: u16,
+    pub broadcast: Option<MessageId>,
     /// If non-zero, the response is an error and this says what its body
     /// carries, see [error responses](crate::api#error-responses).
-    pub error: u16,
+    pub error: u8,
     /// The [`Format`] the body of this response is encoded with, as given by
     /// [`Format::to_u8`]. Zero if the response carries no body.
     pub format: u8,
@@ -1617,9 +1858,22 @@ pub struct ResponseHeader {
     pub app: u32,
 }
 
+impl ResponseHeader {
+    /// The error code of a response whose body is an [`ErrorMessage`].
+    ///
+    /// See [error responses](crate::api#error-responses).
+    pub const ERROR_MESSAGE: u8 = 1;
+
+    /// The error code of a response whose body is an [`ErrorMessage`] followed
+    /// by a typed payload.
+    ///
+    /// See [error responses](crate::api#error-responses).
+    pub const TYPED_ERROR_MESSAGE: u8 = 2;
+}
+
 /// The body of an error response.
 ///
-/// When the response carries [`MessageId::TYPED_ERROR_MESSAGE`] the typed
+/// When the response carries [`ResponseHeader::TYPED_ERROR_MESSAGE`] the typed
 /// payload follows it in the same body, see [error
 /// responses](crate::api#error-responses).
 #[derive(Debug, Clone, Encode, Decode)]
@@ -1872,7 +2126,7 @@ pub struct RequestHeader {
     /// The serial of the request.
     pub serial: u32,
     /// The kind of the request.
-    pub id: u16,
+    pub id: Option<MessageId>,
     /// The [`Format`] the body of this request is encoded with, as given by
     /// [`Format::to_u8`]. Zero if the request carries no body.
     pub format: u8,
@@ -1923,6 +2177,76 @@ mod from_str_tests {
             "", " text", "text ", "Text", "BINARY", "wire", "bin", "text\0",
         ] {
             assert!(s.parse::<Mode>().is_err(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn message_id_basics() {
+        use super::MessageId;
+
+        assert_eq!(core::mem::size_of::<MessageId>(), 32);
+        assert_eq!(core::mem::size_of::<Option<MessageId>>(), 32);
+
+        let a = MessageId::new("Hello").unwrap();
+        let b = MessageId::new("HelloWorld").unwrap();
+        let c = MessageId::new("auth.Login").unwrap();
+
+        assert_eq!(a.as_str(), "Hello");
+        assert!(a.is_user());
+        assert!(!a.is_control());
+        assert!(a < b);
+        assert!(b < c);
+        assert!(a.eq_const(&MessageId::new("Hello").unwrap()));
+        assert!(!a.eq_const(&b));
+
+        assert!(MessageId::SERVER_HELLO.is_control());
+        assert!(!MessageId::SERVER_HELLO.is_user());
+        assert!(MessageId::new("$custom-1").unwrap().is_control());
+
+        let max = "a".repeat(MessageId::MAX_LEN);
+        assert!(MessageId::new(&max).is_some());
+        let too_long = "a".repeat(MessageId::MAX_LEN + 1);
+        assert!(MessageId::new(&too_long).is_none());
+
+        for bad in ["", "$", "$Upper", "a b", "a\nb", "a\0b", "a$b", "héllo"] {
+            assert!(MessageId::new(bad).is_none(), "{bad:?}");
+        }
+
+        assert_eq!("Hello".parse::<MessageId>(), Ok(a));
+        assert!("bad id".parse::<MessageId>().is_err());
+
+        let mut map = alloc::collections::BTreeMap::new();
+        map.insert(a, 1u32);
+        assert_eq!(map.get("Hello"), Some(&1));
+
+        // Verify `Hash` matches `str::hash` as required by `Borrow<str>`.
+        struct SimpleHasher(u64);
+        impl core::hash::Hasher for SimpleHasher {
+            fn finish(&self) -> u64 {
+                self.0
+            }
+            fn write(&mut self, bytes: &[u8]) {
+                for &b in bytes {
+                    self.0 = self.0.wrapping_mul(1099511628211) ^ u64::from(b);
+                }
+            }
+        }
+
+        fn hash_of(v: &(impl core::hash::Hash + ?Sized)) -> u64 {
+            let mut h = SimpleHasher(14695981039346656037);
+            v.hash(&mut h);
+            core::hash::Hasher::finish(&h)
+        }
+        assert_eq!(hash_of(&a), hash_of("Hello"));
+        assert_eq!(hash_of(&c), hash_of("auth.Login"));
+
+        for format in Format::supported() {
+            let mut buf = alloc::vec::Vec::new();
+            format.encode(&mut buf, &c).unwrap();
+            let mut at = 0;
+            let decoded: MessageId = format.decode(&buf, &mut at).unwrap();
+            assert_eq!(decoded, c);
+            assert_eq!(at, buf.len());
         }
     }
 }

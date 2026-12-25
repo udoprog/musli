@@ -1,11 +1,35 @@
-error: id not in usable range 1-32767
+error: Message id cannot be empty
  --> tests/ui/invalid-id-error.rs:2:18
   |
-2 |     #[musli(id = 0)]
-  |                  ^
+2 |     #[musli(id = "")]
+  |                  ^^
 
-error: id not in usable range 1-32767
+error: Message id `$reserved` cannot start with `$`, which is reserved for protocol control messages
  --> tests/ui/invalid-id-error.rs:5:18
   |
-5 |     #[musli(id = 32768)]
-  |                  ^^^^^
+5 |     #[musli(id = "$reserved")]
+  |                  ^^^^^^^^^^^
+
+error: Message id `has space` may only contain ASCII letters, digits, `.`, `_`, `-`, `/` and `:`
+ --> tests/ui/invalid-id-error.rs:8:18
+  |
+8 |     #[musli(id = "has space")]
+  |                  ^^^^^^^^^^^
+
+error: Message id `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` is 32 bytes, exceeding the 31 byte limit
+  --> tests/ui/invalid-id-error.rs:11:18
+   |
+11 |     #[musli(id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: Default message id `ThisDefaultIdentifierNameIsWayTooLongForThirtyOneBytes` is 54 bytes, exceeding the 31 byte limit; specify a shorter id with `#[musli(id = "...")]`
+  --> tests/ui/invalid-id-error.rs:14:10
+   |
+14 |     type ThisDefaultIdentifierNameIsWayTooLongForThirtyOneBytes;
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: Message id `dup` is already used
+  --> tests/ui/invalid-id-error.rs:19:18
+   |
+19 |     #[musli(id = "dup")]
+   |                  ^^^^^

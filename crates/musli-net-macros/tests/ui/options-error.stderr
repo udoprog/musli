@@ -1,0 +1,53 @@
+error: Namespace cannot be empty
+ --> tests/ui/options-error.rs:3:30
+  |
+3 |         #![musli(namespace = "")]
+  |                              ^^
+
+error: Namespace cannot start or end with `.`
+ --> tests/ui/options-error.rs:9:30
+  |
+9 |         #![musli(namespace = ".auth")]
+  |                              ^^^^^^^
+
+error: Namespace cannot start with `$`, which is reserved for protocol control messages
+  --> tests/ui/options-error.rs:15:30
+   |
+15 |         #![musli(namespace = "$auth")]
+   |                              ^^^^^^^
+
+error: Cannot infer visibility from mixed restricted visibilities; specify `#![musli(vis = ...)]`
+  --> tests/ui/options-error.rs:22:9
+   |
+22 |         pub(super) type B;
+   |         ^^^
+
+error: Expected a Rust visibility such as `pub`, `pub(crate)`, or empty for private
+  --> tests/ui/options-error.rs:28:24
+   |
+28 |         #![musli(vis = private)]
+   |                        ^^^^^^^
+
+error: Namespace cannot start or end with `.`
+  --> tests/ui/options-error.rs:34:30
+   |
+34 |         #![musli(namespace = "auth.")]
+   |                              ^^^^^^^
+
+error: `namespace` is specified more than once
+  --> tests/ui/options-error.rs:40:35
+   |
+40 |         #![musli(namespace = "a", namespace = "b")]
+   |                                   ^^^^^^^^^
+
+error: `vis` is specified more than once
+  --> tests/ui/options-error.rs:46:29
+   |
+46 |         #![musli(vis = pub, vis = pub(crate))]
+   |                             ^^^
+
+error: `id` is specified more than once
+  --> tests/ui/options-error.rs:53:17
+   |
+53 |         #[musli(id = "b")]
+   |                 ^^

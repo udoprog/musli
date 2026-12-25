@@ -1,9 +1,23 @@
 musli_net_macros::define! {
-    #[musli(id = 0)]
-    type Type1;
+    #[musli(id = "")]
+    type Empty;
 
-    #[musli(id = 32768)]
-    type Type2;
+    #[musli(id = "$reserved")]
+    type Reserved;
+
+    #[musli(id = "has space")]
+    type Space;
+
+    #[musli(id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    type TooLongExplicit;
+
+    type ThisDefaultIdentifierNameIsWayTooLongForThirtyOneBytes;
+
+    #[musli(id = "dup")]
+    type First;
+
+    #[musli(id = "dup")]
+    type Second;
 }
 
 fn main() {}
