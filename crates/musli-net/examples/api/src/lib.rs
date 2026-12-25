@@ -1,5 +1,5 @@
 use musli_core::{Decode, Encode};
-use musli_net_core::api::{self, EncodeBody};
+use musli_net_core::EncodeBody;
 
 #[derive(Encode, Decode)]
 pub struct HelloRequest<'de> {
@@ -26,7 +26,7 @@ where
     pub tick: u32,
 }
 
-api::define! {
+musli_net_core::define! {
     /// The hello endpoint.
     pub type Hello;
 

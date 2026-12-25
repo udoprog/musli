@@ -23,7 +23,7 @@
 /// with the following signature:
 ///
 /// ```rust
-/// use musli_net_core::api::MessageId;
+/// use musli_net_core::MessageId;
 ///
 /// fn debug_id(id: MessageId) -> impl core::fmt::Debug {
 ///     # "fake"
@@ -33,8 +33,8 @@
 /// This method can be used to debug a message id, unknown message ids will be
 /// identified with an `Unknown("<id>")` debug printing.
 ///
-/// Each type-level marker will implement either [`api::Endpoint`] or
-/// [`api::Broadcast`]. And they will have an associated constant named `ID`
+/// Each type-level marker will implement either [`Endpoint`] or
+/// [`Broadcast`]. And they will have an associated constant named `ID`
 /// which matches the kind that is associated with them.
 ///
 /// These roughly follow the structure of:
@@ -131,7 +131,7 @@
 /// # Helper enums
 ///
 /// Each type declared within the macro becomes a variant inside of helper enums
-/// that implement the [`api::Id`] trait.
+/// that implement the [`Id`] trait.
 ///
 /// If a type implements `Endpoint`, it becomes part of the `Request` enum. If
 /// it implements `Broadcast` it becomes part of the `Event` enum.
@@ -139,7 +139,7 @@
 ///
 /// ```
 /// use musli_core::{Decode, Encode};
-/// use musli_net_core::api::{self, Id};
+/// use musli_net_core::Id;
 ///
 /// #[derive(Encode, Decode)]
 /// pub struct HelloRequest<'de> {
@@ -157,7 +157,7 @@
 ///     pub tick: u32,
 /// }
 ///
-/// api::define! {
+/// musli_net_core::define! {
 ///     pub type Hello;
 ///
 ///     impl Endpoint for Hello {
@@ -224,12 +224,11 @@
 ///
 /// ```
 /// use musli_core::{Decode, Encode};
-/// use musli_net_core::api::{self, Id};
+/// use musli_net_core::Id;
 ///
 /// /// A list shipped by a library.
 /// mod auth {
 ///     use musli_core::{Decode, Encode};
-///     use musli_net_core::api;
 ///
 ///     #[derive(Encode, Decode)]
 ///     pub struct LoginRequest;
@@ -237,7 +236,7 @@
 ///     #[derive(Encode, Decode)]
 ///     pub struct SessionEvent;
 ///
-///     api::define! {
+///     musli_net_core::define! {
 ///         #![musli(namespace = "auth")]
 ///
 ///         pub type Login;
@@ -258,7 +257,7 @@
 /// #[derive(Encode, Decode)]
 /// pub struct HelloRequest;
 ///
-/// api::define! {
+/// musli_net_core::define! {
 ///     pub type Hello;
 ///
 ///     impl Endpoint for Hello {
@@ -284,14 +283,12 @@
 ///
 /// ```compile_fail
 /// use musli_core::{Decode, Encode};
-/// use musli_net_core::api;
 ///
 /// mod auth {
 ///     # use musli_core::{Decode, Encode};
-///     # use musli_net_core::api;
 ///     # #[derive(Encode, Decode)]
 ///     # pub struct HelloRequest;
-///     api::define! {
+///     musli_net_core::define! {
 ///         // Same default id `"Hello"` as the outer list below.
 ///         pub type Hello;
 ///
@@ -305,7 +302,7 @@
 /// #[derive(Encode, Decode)]
 /// pub struct HelloRequest;
 ///
-/// api::define! {
+/// musli_net_core::define! {
 ///     pub type Hello;
 ///
 ///     impl Endpoint for Hello {
@@ -333,7 +330,7 @@
 /// #[derive(Encode, Decode)]
 /// pub struct HelloRequest;
 ///
-/// musli_net_custom::api::define! {
+/// musli_net_custom::define! {
 ///     #![musli(crate = musli_net_custom)]
 ///
 ///     pub type Hello;
@@ -356,7 +353,6 @@
 ///
 /// ```
 /// use musli_core::{Decode, Encode};
-/// use musli_net_core::api;
 ///
 /// #[derive(Encode, Decode)]
 /// pub struct HelloRequest<'de> {
@@ -380,7 +376,7 @@
 ///     pub tick: u32,
 /// }
 ///
-/// api::define! {
+/// musli_net_core::define! {
 ///     pub type Hello;
 ///
 ///     impl Endpoint for Hello {
@@ -404,12 +400,12 @@
 /// assert_eq!(format!("{:?}", debug_id(Tick::ID)), "Tick");
 /// ```
 ///
-/// [`api::Id`]: crate::api::Id
+/// [`Id`]: crate::Id
 /// [`ws::Handler::Id`]: <https://docs.rs/musli-net/latest/musli_net/ws/trait.Handler.html#associatedtype.Id>
 /// [`ws::Handler::or`]: <https://docs.rs/musli-net/latest/musli_net/ws/trait.Handler.html#method.or>
-/// [`api::Broadcast`]: crate::api::Broadcast
-/// [`api::Endpoint`]: crate::api::Endpoint
-/// [`MessageId`]: crate::api::MessageId
+/// [`Broadcast`]: crate::Broadcast
+/// [`Endpoint`]: crate::Endpoint
+/// [`MessageId`]: crate::MessageId
 /// [`Decode`]: musli_core::Decode
 /// [`Encode`]: musli_core::Encode
 /// [`web::Listener`]: <https://docs.rs/musli-net/latest/musli_net/web/struct.Listener.html>

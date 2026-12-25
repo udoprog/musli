@@ -1,4 +1,4 @@
-use musli_net_core::api::Id;
+use musli_net_core::Id;
 
 mod inner {
     #[derive(musli::Encode, musli::Decode)]

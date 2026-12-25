@@ -1,6 +1,6 @@
 extern crate musli_net_core as renamed;
 
-use renamed::api::Id;
+use renamed::Id;
 
 mod inner {
     #[derive(musli::Encode, musli::Decode)]
@@ -23,7 +23,7 @@ mod hygienic {
     #[derive(musli::Encode, musli::Decode)]
     pub struct Body0;
 
-    renamed::api::define! {
+    renamed::define! {
         #![musli(namespace = "hygienic")]
 
         pub type Hygienic;

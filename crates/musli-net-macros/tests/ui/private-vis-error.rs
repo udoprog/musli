@@ -1,5 +1,5 @@
 mod private_api {
-    musli_net_core::api::define! {
+    musli_net_core::define! {
         type Secret;
 
         impl Endpoint for Secret {
