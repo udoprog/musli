@@ -801,6 +801,69 @@ impl IdSet {
         Self { ids, includes }
     }
 
+    /// The direct message ids declared in this set, excluding included sets.
+    #[inline]
+    pub const fn ids(&self) -> &'static [MessageId] {
+        self.ids
+    }
+
+    /// The nested sets included into this set.
+    #[inline]
+    pub const fn includes(&self) -> &'static [&'static IdSet] {
+        self.includes
+    }
+
+    /// The total number of message ids in this set, including all included sets.
+    pub const fn len(&self) -> usize {
+        let mut count = self.ids.len();
+        let mut includes = self.includes;
+
+        while let Some((include, rest)) = includes.split_first() {
+            count += include.len();
+            includes = rest;
+        }
+
+        count
+    }
+
+    /// Call `f` for every message id in this set, including all included sets.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_core::{Decode, Encode};
+    /// use musli_net_core::Id;
+    ///
+    /// #[derive(Encode, Decode)]
+    /// pub struct HelloRequest;
+    ///
+    /// musli_net_core::define! {
+    ///     pub type Hello;
+    ///
+    ///     impl Endpoint for Hello {
+    ///         impl Request for HelloRequest;
+    ///         type Response<'de> = ();
+    ///     }
+    /// }
+    ///
+    /// let mut seen = Vec::new();
+    /// Request::IDS.for_each(|id| seen.push(Request::from_id(id)));
+    /// assert_eq!(seen, [Request::Hello]);
+    /// ```
+    pub fn for_each(&self, mut f: impl FnMut(MessageId)) {
+        fn visit(set: &IdSet, f: &mut impl FnMut(MessageId)) {
+            for &id in set.ids {
+                f(id);
+            }
+
+            for include in set.includes {
+                visit(include, f);
+            }
+        }
+
+        visit(self, &mut f);
+    }
+
     /// Test if the set contains `id`.
     pub const fn contains(&self, id: MessageId) -> bool {
         let mut ids = self.ids;
@@ -2109,6 +2172,17 @@ mod from_str_tests {
         assert_eq!(TickEvent { tick: 1 }.tick, 1);
         assert_eq!(Request::from_id(PingEndpoint::ID), Request::PingEndpoint);
         assert_eq!(Event::from_id(Tick::ID), Event::Tick);
+
+        assert_eq!(Request::IDS.ids(), &[PingEndpoint::ID]);
+        assert!(Request::IDS.includes().is_empty());
+        assert_eq!(Request::IDS.len(), 1);
+
+        let mut count = 0usize;
+        Request::IDS.for_each(|id| {
+            assert_eq!(id, PingEndpoint::ID);
+            count += 1;
+        });
+        assert_eq!(count, 1);
     }
 
     #[cfg(feature = "alloc")]
