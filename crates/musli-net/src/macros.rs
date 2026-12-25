@@ -285,7 +285,7 @@ macro_rules! tungstenite_impl {
                     _ => {
                         return Err(Error::Io(io::Error::new(
                             io::ErrorKind::Unsupported,
-                            crate::format::Error::unsupported_mode(mode),
+                            crate::format::Error::new_unsupported_mode(mode),
                         )));
                     }
                 };

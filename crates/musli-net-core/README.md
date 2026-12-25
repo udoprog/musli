@@ -21,15 +21,15 @@ other body formats use the corresponding `format-*` features.
 
 Core is versioned independently of the runtime integrations. Public Rust
 types and methods follow semantic versioning; hidden macro support is tied
-to the matching macro release. Serialization bounds use Müsli's traits, so
-compatible users must also share the same Müsli trait generation.
+to the matching macro release. Serialization bounds use `musli-core`'s
+traits, so compatible users must share the same `musli-core` major version.
 
-Rust API compatibility does not imply protocol compatibility. Peers must
-speak the same [`VERSION`]; changing the protocol requires a coordinated
-peer upgrade. Application versions are negotiated separately.
+Peers must speak the same [`VERSION`]. Within a major release, [`VERSION`]
+is frozen; changing the wire protocol requires a new major version and a
+coordinated peer upgrade. Application versions are negotiated separately.
 
 ```rust
-use musli::{Decode, Encode};
+use musli_core::{Decode, Encode};
 use musli_net_core::api;
 
 #[derive(Encode)]
