@@ -57,8 +57,8 @@
 /// specified, this allows for different "sender types" to be defined, but
 /// their over the wire format has to be the same.
 ///
-/// Types specified as request types have to implement [`musli::Encode`] and
-/// types set as response types must implement [`musli::Decode`].
+/// Types specified as request types have to implement [`Encode`] and
+/// types set as response types must implement [`Decode`].
 ///
 /// ```text
 /// (#[musli(..)])?
@@ -138,7 +138,7 @@
 ///
 ///
 /// ```
-/// use musli::{Decode, Encode};
+/// use musli_core::{Decode, Encode};
 /// use musli_net_core::api::{self, Id};
 ///
 /// #[derive(Encode, Decode)]
@@ -223,12 +223,12 @@
 /// [`ws::Handler::or`].
 ///
 /// ```
-/// use musli::{Decode, Encode};
+/// use musli_core::{Decode, Encode};
 /// use musli_net_core::api::{self, Id};
 ///
 /// /// A list shipped by a library.
 /// mod auth {
-///     use musli::{Decode, Encode};
+///     use musli_core::{Decode, Encode};
 ///     use musli_net_core::api;
 ///
 ///     #[derive(Encode, Decode)]
@@ -283,11 +283,11 @@
 /// An id used by both lists fails to compile:
 ///
 /// ```compile_fail
-/// use musli::{Decode, Encode};
+/// use musli_core::{Decode, Encode};
 /// use musli_net_core::api;
 ///
 /// mod auth {
-///     # use musli::{Decode, Encode};
+///     # use musli_core::{Decode, Encode};
 ///     # use musli_net_core::api;
 ///     # #[derive(Encode, Decode)]
 ///     # pub struct HelloRequest;
@@ -355,7 +355,7 @@
 /// # Examples
 ///
 /// ```
-/// use musli::{Decode, Encode};
+/// use musli_core::{Decode, Encode};
 /// use musli_net_core::api;
 ///
 /// #[derive(Encode, Decode)]
@@ -410,8 +410,8 @@
 /// [`api::Broadcast`]: crate::api::Broadcast
 /// [`api::Endpoint`]: crate::api::Endpoint
 /// [`MessageId`]: crate::api::MessageId
-/// [`musli::Decode`]: musli_core::Decode
-/// [`musli::Encode`]: musli_core::Encode
+/// [`Decode`]: musli_core::Decode
+/// [`Encode`]: musli_core::Encode
 /// [`web::Listener`]: <https://docs.rs/musli-net/latest/musli_net/web/struct.Listener.html>
 /// [`web::Request`]: <https://docs.rs/musli-net/latest/musli_net/web/struct.Request.html>
 #[cfg(feature = "alloc")]

@@ -16,9 +16,36 @@ use alloc::vec::Vec;
 use musli::reader::SliceReader;
 
 use crate::api::{
-    ChannelId, DecodeBody, EncodeBody, Format, InvalidMetadata, METADATA_MAX_BYTES, MessageId,
-    Metadata, Mode, RequestHeader, ResponseHeader, VERSION,
+    ChannelId, DecodeBody, EncodeBody, Format, MessageId, Metadata, MetadataError, Mode,
+    RequestHeader, ResponseHeader, VERSION,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InvalidMetadata {
+    Core(MetadataError),
+    InvalidUtf8,
+    TooLarge,
+    Truncated,
+    Separator,
+}
+
+impl fmt::Display for InvalidMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Core(error) => fmt::Display::fmt(error, f),
+            Self::InvalidUtf8 => write!(
+                f,
+                "a value is not UTF-8 without control characters of at most {} bytes",
+                Metadata::MAX_VALUE
+            ),
+            Self::TooLarge => {
+                write!(f, "the block is larger than {} bytes", Metadata::MAX_BYTES)
+            }
+            Self::Truncated => write!(f, "an entry is truncated"),
+            Self::Separator => write!(f, "a line has no `: ` separator"),
+        }
+    }
+}
 
 /// The tag byte which terminates a binary header block.
 ///
@@ -249,24 +276,41 @@ macro_rules! envelope {
     };
 }
 
-macro_rules! envelope_codec {
-    ($ty:ident) => {
-        impl $ty {
-            /// Append this envelope in the selected socket mode.
-            pub fn encode(&self, mode: Mode, out: &mut Vec<u8>) -> Result<(), Error> {
-                encode_envelope(mode, out, self)
-            }
-
-            /// Decode an envelope, advancing `at` on success.
-            pub fn decode(mode: Mode, buf: &[u8], at: &mut usize) -> Result<Self, Error> {
-                decode_envelope(mode, buf, at)
-            }
-        }
-    };
+/// Append a [`RequestHeader`] envelope in the selected socket mode.
+pub fn encode_request_header(
+    mode: Mode,
+    out: &mut Vec<u8>,
+    header: &RequestHeader,
+) -> Result<(), Error> {
+    encode_envelope(mode, out, header)
 }
 
-envelope_codec!(RequestHeader);
-envelope_codec!(ResponseHeader);
+/// Decode a [`RequestHeader`] envelope, advancing `at` on success.
+pub fn decode_request_header(
+    mode: Mode,
+    buf: &[u8],
+    at: &mut usize,
+) -> Result<RequestHeader, Error> {
+    decode_envelope(mode, buf, at)
+}
+
+/// Append a [`ResponseHeader`] envelope in the selected socket mode.
+pub fn encode_response_header(
+    mode: Mode,
+    out: &mut Vec<u8>,
+    header: &ResponseHeader,
+) -> Result<(), Error> {
+    encode_envelope(mode, out, header)
+}
+
+/// Decode a [`ResponseHeader`] envelope, advancing `at` on success.
+pub fn decode_response_header(
+    mode: Mode,
+    buf: &[u8],
+    at: &mut usize,
+) -> Result<ResponseHeader, Error> {
+    decode_envelope(mode, buf, at)
+}
 
 // NB: `version` is first in both, and its id is fixed forever. It is the one
 // header which has to keep meaning what it means across every version of the
@@ -412,110 +456,122 @@ where
             // NB: The empty line is what separates the envelope from the body.
             out.push(b'\n');
         }
+        _ => return Err(Error::new_unsupported_mode(mode)),
     }
 
     Ok(())
 }
 
-impl Metadata {
-    /// Encode this [`Metadata`] block, which is the body of a negotiation, see
-    /// [connection metadata].
-    ///
-    /// [connection metadata]: crate::api#connection-metadata
-    pub fn encode(&self, mode: Mode, out: &mut Vec<u8>) -> Result<(), Error> {
-        self.validate().map_err(Error::invalid_metadata)?;
+/// Encode a [`Metadata`] block, which is the body of a negotiation, see
+/// [connection metadata].
+///
+/// [connection metadata]: crate::api#connection-metadata
+pub fn encode_metadata(mode: Mode, out: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
+    metadata
+        .validate()
+        .map_err(|error| Error::invalid_metadata(InvalidMetadata::Core(error)))?;
 
-        for (name, value) in self.iter() {
-            match mode {
-                Mode::Binary => {
-                    // NB: Lengths are bounded by `validate`.
-                    out.push(name.len() as u8);
-                    out.extend_from_slice(name.as_bytes());
-                    out.extend_from_slice(&(value.len() as u16).to_le_bytes());
-                    out.extend_from_slice(value.as_bytes());
-                }
-                Mode::Text => {
-                    out.extend_from_slice(name.as_bytes());
-                    out.extend_from_slice(b": ");
-                    out.extend_from_slice(value.as_bytes());
-                    out.push(b'\n');
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Decode a [`Metadata`] block from everything in `buf`.
-    pub fn decode(mode: Mode, buf: &[u8]) -> Result<Self, Error> {
-        let mut metadata = Metadata::new();
-
-        if buf.len() > METADATA_MAX_BYTES {
-            return Err(Error::invalid_metadata(InvalidMetadata::TooLarge));
-        }
-
-        let mut rest = buf;
-
+    for (name, value) in metadata.iter() {
         match mode {
             Mode::Binary => {
-                while let Some((&name_len, next)) = rest.split_first() {
-                    let Some((name, next)) = next.split_at_checked(usize::from(name_len)) else {
-                        return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
-                    };
-
-                    let Some((value_len, next)) = next.split_first_chunk::<2>() else {
-                        return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
-                    };
-
-                    let value_len = usize::from(u16::from_le_bytes(*value_len));
-
-                    let Some((value, next)) = next.split_at_checked(value_len) else {
-                        return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
-                    };
-
-                    rest = next;
-
-                    metadata
-                        .push_decoded(name, value)
-                        .map_err(Error::invalid_metadata)?;
-                }
+                // NB: Lengths are bounded by `validate`.
+                out.push(name.len() as u8);
+                out.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+                out.extend_from_slice(value.as_bytes());
             }
             Mode::Text => {
-                while !rest.is_empty() {
-                    let Some(end) = rest.iter().position(|&b| b == b'\n') else {
-                        return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
-                    };
+                out.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(b": ");
+                out.extend_from_slice(value.as_bytes());
+                out.push(b'\n');
+            }
+            _ => return Err(Error::new_unsupported_mode(mode)),
+        }
+    }
 
-                    let (line, next) = rest
-                        .split_at_checked(end)
-                        .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
-                    rest = next
-                        .strip_prefix(b"\n")
-                        .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
+    Ok(())
+}
 
-                    // NB: Tolerated like it is in the envelope. A value cannot
-                    // contain a carriage return, so this never eats into one.
-                    let line = line.strip_suffix(b"\r").unwrap_or(line);
+/// Decode a [`Metadata`] block from everything in `buf`.
+pub fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error> {
+    fn push_entry(metadata: &mut Metadata, name: &[u8], value: &[u8]) -> Result<(), Error> {
+        let Ok(name) = str::from_utf8(name) else {
+            return Err(Error::invalid_metadata(InvalidMetadata::InvalidUtf8));
+        };
 
-                    let Some(split) = line.windows(2).position(|w| w == b": ") else {
-                        return Err(Error::invalid_metadata(InvalidMetadata::Separator));
-                    };
+        let Ok(value) = str::from_utf8(value) else {
+            return Err(Error::invalid_metadata(InvalidMetadata::InvalidUtf8));
+        };
 
-                    let (name, value) = line
-                        .split_at_checked(split)
-                        .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
-                    let value = value
-                        .strip_prefix(b": ")
-                        .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
-                    metadata
-                        .push_decoded(name, value)
-                        .map_err(Error::invalid_metadata)?;
-                }
+        metadata
+            .try_insert_unique(name, value)
+            .map_err(|error| Error::invalid_metadata(InvalidMetadata::Core(error)))
+    }
+
+    let mut metadata = Metadata::new();
+
+    if buf.len() > Metadata::MAX_BYTES {
+        return Err(Error::invalid_metadata(InvalidMetadata::TooLarge));
+    }
+
+    let mut rest = buf;
+
+    match mode {
+        Mode::Binary => {
+            while let Some((&name_len, next)) = rest.split_first() {
+                let Some((name, next)) = next.split_at_checked(usize::from(name_len)) else {
+                    return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
+                };
+
+                let Some((value_len, next)) = next.split_first_chunk::<2>() else {
+                    return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
+                };
+
+                let value_len = usize::from(u16::from_le_bytes(*value_len));
+
+                let Some((value, next)) = next.split_at_checked(value_len) else {
+                    return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
+                };
+
+                rest = next;
+                push_entry(&mut metadata, name, value)?;
             }
         }
+        Mode::Text => {
+            while !rest.is_empty() {
+                let Some(end) = rest.iter().position(|&b| b == b'\n') else {
+                    return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
+                };
 
-        Ok(metadata)
+                let (line, next) = rest
+                    .split_at_checked(end)
+                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
+                rest = next
+                    .strip_prefix(b"\n")
+                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
+
+                // NB: Tolerated like it is in the envelope. A value cannot
+                // contain a carriage return, so this never eats into one.
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+
+                let Some(split) = line.windows(2).position(|w| w == b": ") else {
+                    return Err(Error::invalid_metadata(InvalidMetadata::Separator));
+                };
+
+                let (name, value) = line
+                    .split_at_checked(split)
+                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
+                let value = value
+                    .strip_prefix(b": ")
+                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
+                push_entry(&mut metadata, name, value)?;
+            }
+        }
+        _ => return Err(Error::new_unsupported_mode(mode)),
     }
+
+    Ok(metadata)
 }
 
 /// Decode the fixed envelope of a message, advancing `at` past it.
@@ -706,6 +762,7 @@ where
 
             tail.len().saturating_sub(rest.len())
         }
+        _ => return Err(Error::new_unsupported_mode(mode)),
     };
 
     // NB: Ahead of any deferred header error, since the version is what
@@ -763,118 +820,120 @@ macro_rules! decode_with {
     }};
 }
 
-impl Format {
-    /// Test if this build of the crate has support for the format.
-    ///
-    /// Formats are gated behind features, so a peer might genuinely be unable
-    /// to speak a format which the other side asks for. This is what the
-    /// [negotiation protocol] uses to decide whether a request can be honored.
-    ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::api::Format;
-    ///
-    /// // The default format is always available.
-    /// assert!(Format::DEFAULT.is_supported());
-    /// ```
-    #[inline]
-    pub const fn is_supported(self) -> bool {
-        match self {
-            Format::Packed => cfg!(feature = "format-packed"),
-            Format::Storage => cfg!(feature = "format-storage"),
-            Format::Wire => true,
-            Format::Descriptive => cfg!(feature = "format-descriptive"),
-            Format::Json => cfg!(feature = "format-json"),
-        }
+/// Test if this build of the crate has support for `format`.
+///
+/// Formats are gated behind features, so a peer might genuinely be unable to
+/// speak a format which the other side asks for. This is what the [negotiation
+/// protocol] uses to decide whether a request can be honored.
+///
+/// [negotiation protocol]: crate::api#negotiating-the-format
+///
+/// # Examples
+///
+/// ```
+/// use musli_net::api::Format;
+/// use musli_net::format;
+///
+/// // The default format is always available.
+/// assert!(format::is_supported(Format::DEFAULT));
+/// ```
+#[inline]
+#[allow(clippy::match_like_matches_macro)]
+pub const fn is_supported(format: Format) -> bool {
+    match format {
+        Format::Packed => cfg!(feature = "format-packed"),
+        Format::Storage => cfg!(feature = "format-storage"),
+        Format::Wire => true,
+        Format::Descriptive => cfg!(feature = "format-descriptive"),
+        Format::Json => cfg!(feature = "format-json"),
+        _ => false,
     }
+}
 
-    /// Iterate over every format this build of the crate supports.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::api::Format;
-    ///
-    /// assert!(Format::supported().any(|f| f == Format::DEFAULT));
-    /// ```
-    #[inline]
-    pub fn supported() -> impl Iterator<Item = Format> {
-        Format::ALL.iter().copied().filter(|f| f.is_supported())
+/// Iterate over every format this build of the crate supports.
+///
+/// # Examples
+///
+/// ```
+/// use musli_net::api::Format;
+/// use musli_net::format;
+///
+/// assert!(format::supported().any(|f| f == Format::DEFAULT));
+/// ```
+#[inline]
+pub fn supported() -> impl Iterator<Item = Format> {
+    Format::ALL.iter().copied().filter(|&f| is_supported(f))
+}
+
+/// Encode `value` with `format`, appending it to `out`.
+pub fn encode<T>(format: Format, out: &mut Vec<u8>, value: &T) -> Result<(), Error>
+where
+    T: ?Sized + EncodeBody,
+{
+    match format {
+        #[cfg(feature = "format-packed")]
+        Format::Packed => encode_with!(packed, out, value, packed),
+        #[cfg(feature = "format-storage")]
+        Format::Storage => encode_with!(storage, out, value, storage),
+        Format::Wire => encode_with!(wire, out, value, wire),
+        #[cfg(feature = "format-descriptive")]
+        Format::Descriptive => encode_with!(descriptive, out, value, descriptive),
+        #[cfg(feature = "format-json")]
+        Format::Json => musli::json::encode(out, value)
+            .map(|_| ())
+            .map_err(Error::json),
+        #[allow(unreachable_patterns)]
+        _ => Err(Error::unsupported(format)),
     }
+}
 
-    /// Encode `value` with this format, appending it to `out`.
-    pub fn encode<T>(self, out: &mut Vec<u8>, value: &T) -> Result<(), Error>
-    where
-        T: ?Sized + EncodeBody,
-    {
-        match self {
-            #[cfg(feature = "format-packed")]
-            Format::Packed => encode_with!(packed, out, value, packed),
-            #[cfg(feature = "format-storage")]
-            Format::Storage => encode_with!(storage, out, value, storage),
-            Format::Wire => encode_with!(wire, out, value, wire),
-            #[cfg(feature = "format-descriptive")]
-            Format::Descriptive => encode_with!(descriptive, out, value, descriptive),
-            #[cfg(feature = "format-json")]
-            Format::Json => musli::json::encode(out, value)
-                .map(|_| ())
-                .map_err(Error::json),
-            #[allow(unreachable_patterns)]
-            _ => Err(Error::unsupported(self)),
+/// Decode a value with `format` from `buf` starting at `at`, advancing `at`
+/// past what was consumed.
+///
+/// Advancing `at` is what allows several payloads to be decoded in sequence out
+/// of a single message.
+pub fn decode<'de, T>(format: Format, buf: &'de [u8], at: &mut usize) -> Result<T, Error>
+where
+    T: DecodeBody<'de>,
+{
+    let Some(tail) = buf.get(*at..) else {
+        return Err(Error::new(Message::Overflow {
+            at: *at,
+            len: buf.len(),
+        }));
+    };
+
+    match format {
+        #[cfg(feature = "format-packed")]
+        Format::Packed => decode_with!(packed, tail, at, buf.len(), packed),
+        #[cfg(feature = "format-storage")]
+        Format::Storage => decode_with!(storage, tail, at, buf.len(), storage),
+        Format::Wire => decode_with!(wire, tail, at, buf.len(), wire),
+        #[cfg(feature = "format-descriptive")]
+        Format::Descriptive => decode_with!(descriptive, tail, at, buf.len(), descriptive),
+        #[cfg(feature = "format-json")]
+        Format::Json => {
+            // NB: The borrow here is load-bearing. A `&mut &[u8]` selects
+            // the parser which keeps the referenced slice up to date as it
+            // parses, which is how the consumed length is recovered for a
+            // format that is not read through a `Reader`. Passing the slice
+            // by value selects a parser which does not write back, and the
+            // position would silently never advance.
+            let mut rest = tail;
+            let cursor = &mut rest;
+            let value = musli::json::decode(cursor).map_err(Error::json)?;
+            *at = at
+                .checked_add(tail.len().saturating_sub(rest.len()))
+                .ok_or_else(|| {
+                    Error::new(Message::Overflow {
+                        at: *at,
+                        len: buf.len(),
+                    })
+                })?;
+            Ok(value)
         }
-    }
-
-    /// Decode a value with this format from `buf` starting at `at`, advancing
-    /// `at` past what was consumed.
-    ///
-    /// Advancing `at` is what allows several payloads to be decoded in sequence
-    /// out of a single message.
-    pub fn decode<'de, T>(self, buf: &'de [u8], at: &mut usize) -> Result<T, Error>
-    where
-        T: DecodeBody<'de>,
-    {
-        let Some(tail) = buf.get(*at..) else {
-            return Err(Error::new(Message::Overflow {
-                at: *at,
-                len: buf.len(),
-            }));
-        };
-
-        match self {
-            #[cfg(feature = "format-packed")]
-            Format::Packed => decode_with!(packed, tail, at, buf.len(), packed),
-            #[cfg(feature = "format-storage")]
-            Format::Storage => decode_with!(storage, tail, at, buf.len(), storage),
-            Format::Wire => decode_with!(wire, tail, at, buf.len(), wire),
-            #[cfg(feature = "format-descriptive")]
-            Format::Descriptive => decode_with!(descriptive, tail, at, buf.len(), descriptive),
-            #[cfg(feature = "format-json")]
-            Format::Json => {
-                // NB: The borrow here is load-bearing. A `&mut &[u8]` selects
-                // the parser which keeps the referenced slice up to date as it
-                // parses, which is how the consumed length is recovered for a
-                // format that is not read through a `Reader`. Passing the slice
-                // by value selects a parser which does not write back, and the
-                // position would silently never advance.
-                let mut rest = tail;
-                let cursor = &mut rest;
-                let value = musli::json::decode(cursor).map_err(Error::json)?;
-                *at = at
-                    .checked_add(tail.len().saturating_sub(rest.len()))
-                    .ok_or_else(|| {
-                        Error::new(Message::Overflow {
-                            at: *at,
-                            len: buf.len(),
-                        })
-                    })?;
-                Ok(value)
-            }
-            #[allow(unreachable_patterns)]
-            _ => Err(Error::unsupported(self)),
-        }
+        #[allow(unreachable_patterns)]
+        _ => Err(Error::unsupported(format)),
     }
 }
 
@@ -917,7 +976,7 @@ impl Error {
     }
 
     #[inline]
-    pub(crate) const fn invalid_metadata(invalid: InvalidMetadata) -> Self {
+    const fn invalid_metadata(invalid: InvalidMetadata) -> Self {
         Self::new(Message::InvalidMetadata(invalid))
     }
 
@@ -1076,20 +1135,28 @@ mod tests {
     /// Every supported format must round-trip a value.
     #[test]
     fn round_trip() {
-        for format in Format::supported() {
+        for format in supported() {
             let mut buf = Vec::new();
             let expected = Message {
                 message: "hello",
                 tick: 42,
             };
 
-            format.encode(&mut buf, &expected).unwrap();
+            encode(format, &mut buf, &expected).unwrap();
 
             let mut at = 0;
-            let actual: Message<'_> = format.decode(&buf, &mut at).unwrap();
+            let actual: Message<'_> = decode(format, &buf, &mut at).unwrap();
 
             assert_eq!(actual, expected, "round trip failed for `{format}`");
             assert_eq!(at, buf.len(), "`{format}` did not consume the whole body");
+
+            let id = MessageId::new("auth.Login").unwrap();
+            buf.clear();
+            encode(format, &mut buf, &id).unwrap();
+            let mut at = 0;
+            let decoded_id: MessageId = decode(format, &buf, &mut at).unwrap();
+            assert_eq!(decoded_id, id);
+            assert_eq!(at, buf.len());
         }
     }
 
@@ -1097,7 +1164,7 @@ mod tests {
     /// is what `RawPacket::decode` relies on.
     #[test]
     fn sequential_payloads() {
-        for format in Format::supported() {
+        for format in supported() {
             let mut buf = Vec::new();
 
             let first = Message {
@@ -1110,16 +1177,16 @@ mod tests {
                 tick: 2,
             };
 
-            format.encode(&mut buf, &first).unwrap();
+            encode(format, &mut buf, &first).unwrap();
             let boundary = buf.len();
-            format.encode(&mut buf, &second).unwrap();
+            encode(format, &mut buf, &second).unwrap();
 
             let mut at = 0;
-            let a: Message<'_> = format.decode(&buf, &mut at).unwrap();
+            let a: Message<'_> = decode(format, &buf, &mut at).unwrap();
             assert_eq!(a, first, "first payload failed for `{format}`");
             assert_eq!(at, boundary, "`{format}` misreported the first boundary");
 
-            let b: Message<'_> = format.decode(&buf, &mut at).unwrap();
+            let b: Message<'_> = decode(format, &buf, &mut at).unwrap();
             assert_eq!(b, second, "second payload failed for `{format}`");
             assert_eq!(at, buf.len(), "`{format}` did not consume both payloads");
         }
@@ -1133,7 +1200,7 @@ mod tests {
     /// format, since that is the shape of every message on the wire.
     #[test]
     fn envelope_then_body() {
-        for format in Format::supported() {
+        for format in supported() {
             let header = RequestHeader {
                 version: VERSION,
                 serial: 7,
@@ -1151,7 +1218,7 @@ mod tests {
                 tick: 9,
             };
 
-            format.encode(&mut buf, &expected).unwrap();
+            encode(format, &mut buf, &expected).unwrap();
 
             let mut at = 0;
             let decoded: RequestHeader = decode_envelope(Mode::DEFAULT, &buf, &mut at).unwrap();
@@ -1160,7 +1227,7 @@ mod tests {
             assert_eq!(decoded.id, Some(msg("Hello")));
             assert_eq!(decoded.format, format.to_u8());
 
-            let body: Message<'_> = format.decode(&buf, &mut at).unwrap();
+            let body: Message<'_> = decode(format, &buf, &mut at).unwrap();
             assert_eq!(body, expected, "body failed for `{format}`");
             assert_eq!(at, buf.len());
         }
@@ -1173,16 +1240,16 @@ mod tests {
         let second = JsonRealtime::Rtkit;
         let mut buf = Vec::new();
 
-        Format::Json.encode(&mut buf, &first).unwrap();
+        encode(Format::Json, &mut buf, &first).unwrap();
         let boundary = buf.len();
-        Format::Json.encode(&mut buf, &second).unwrap();
+        encode(Format::Json, &mut buf, &second).unwrap();
 
         let mut at = 0;
-        let decoded: JsonTarget = Format::Json.decode(&buf, &mut at).unwrap();
+        let decoded: JsonTarget = decode(Format::Json, &buf, &mut at).unwrap();
         assert_eq!(decoded, first);
         assert_eq!(at, boundary);
 
-        let decoded: JsonRealtime = Format::Json.decode(&buf, &mut at).unwrap();
+        let decoded: JsonRealtime = decode(Format::Json, &buf, &mut at).unwrap();
         assert_eq!(decoded, second);
         assert_eq!(at, buf.len());
     }
@@ -1203,7 +1270,7 @@ mod tests {
 
         encode_envelope(mode, &mut buf, &header).unwrap();
         let boundary = buf.len();
-        Format::Json.encode(&mut buf, &expected).unwrap();
+        encode(Format::Json, &mut buf, &expected).unwrap();
 
         let mut at = 0;
         let decoded: RequestHeader = decode_envelope(mode, &buf, &mut at).unwrap();
@@ -1212,7 +1279,7 @@ mod tests {
         assert_eq!(decoded.format, header.format, "`{mode}` lost the format");
         assert_eq!(at, boundary, "`{mode}` misreported the envelope boundary");
 
-        let decoded: JsonTarget = Format::Json.decode(&buf, &mut at).unwrap();
+        let decoded: JsonTarget = decode(Format::Json, &buf, &mut at).unwrap();
         assert_eq!(decoded, expected, "`{mode}` body failed");
         assert_eq!(at, buf.len(), "`{mode}` did not consume the whole frame");
     }
@@ -1235,15 +1302,15 @@ mod tests {
     fn json_is_human_readable() {
         let mut buf = Vec::new();
 
-        Format::Json
-            .encode(
-                &mut buf,
-                &Message {
-                    message: "hello",
-                    tick: 42,
-                },
-            )
-            .unwrap();
+        encode(
+            Format::Json,
+            &mut buf,
+            &Message {
+                message: "hello",
+                tick: 42,
+            },
+        )
+        .unwrap();
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
@@ -1469,7 +1536,7 @@ mod tests {
             tick: 42,
         };
 
-        Format::Json.encode(&mut buf, &expected).unwrap();
+        encode(Format::Json, &mut buf, &expected).unwrap();
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
@@ -1480,7 +1547,7 @@ mod tests {
         let decoded: RequestHeader = decode_envelope(Mode::Text, &buf, &mut at).unwrap();
         assert_eq!(decoded.id, Some(msg("Hello")));
 
-        let body: Message<'_> = Format::Json.decode(&buf, &mut at).unwrap();
+        let body: Message<'_> = decode(Format::Json, &buf, &mut at).unwrap();
         assert_eq!(body, expected);
         assert_eq!(at, buf.len());
     }
@@ -1881,12 +1948,12 @@ mod tests {
     #[test]
     fn unsupported_is_reported() {
         for format in Format::ALL.iter().copied() {
-            if format.is_supported() {
+            if is_supported(format) {
                 continue;
             }
 
             let mut buf = Vec::new();
-            let error = format.encode(&mut buf, &1u32).unwrap_err();
+            let error = encode(format, &mut buf, &1u32).unwrap_err();
             assert_eq!(error.unsupported_format(), Some(format));
         }
     }
@@ -1916,14 +1983,14 @@ mod tests {
 
             let mut buf = Vec::new();
             encode_envelope(mode, &mut buf, &header).unwrap();
-            metadata.encode(mode, &mut buf).unwrap();
+            encode_metadata(mode, &mut buf, &metadata).unwrap();
 
             let mut at = 0;
             assert_eq!(
                 decode_envelope::<RequestHeader>(mode, &buf, &mut at).unwrap(),
                 header
             );
-            let decoded = Metadata::decode(mode, &buf[at..]).unwrap();
+            let decoded = decode_metadata(mode, &buf[at..]).unwrap();
 
             assert_eq!(decoded, metadata, "{mode}");
             assert_eq!(decoded.get("watchword-session"), Some("abc: def"));
@@ -1933,7 +2000,7 @@ mod tests {
             );
 
             // NB: No body is valid and states nothing.
-            assert!(Metadata::decode(mode, &[]).unwrap().is_empty());
+            assert!(decode_metadata(mode, &[]).unwrap().is_empty());
         }
     }
 
@@ -1943,14 +2010,14 @@ mod tests {
         metadata.insert("k", "v1");
 
         let mut buf = Vec::new();
-        metadata.encode(Mode::Text, &mut buf).unwrap();
+        encode_metadata(Mode::Text, &mut buf, &metadata).unwrap();
         assert_eq!(buf, b"k: v1\n");
 
         let mut buf = Vec::new();
-        metadata.encode(Mode::Binary, &mut buf).unwrap();
+        encode_metadata(Mode::Binary, &mut buf, &metadata).unwrap();
         assert_eq!(buf, b"\x01k\x02\x00v1");
 
-        let decoded = Metadata::decode(Mode::Text, b"k: v1\r\nother: x\n").unwrap();
+        let decoded = decode_metadata(Mode::Text, b"k: v1\r\nother: x\n").unwrap();
         assert_eq!(decoded.get("k"), Some("v1"));
         assert_eq!(decoded.get("other"), Some("x"));
     }
@@ -1958,23 +2025,24 @@ mod tests {
     /// Invalid inserts are remembered and fail encoding.
     #[test]
     fn metadata_rejects_invalid_inserts() {
-        let cases: [(&str, &str, InvalidMetadata); 6] = [
-            ("", "v", InvalidMetadata::Name),
-            ("Upper", "v", InvalidMetadata::Name),
-            ("has space", "v", InvalidMetadata::Name),
-            ("k", "line\nbreak", InvalidMetadata::Value),
-            ("k", "tab\there", InvalidMetadata::Value),
-            ("k", "nul\0", InvalidMetadata::Value),
+        let cases: [(&str, &str, &str); 6] = [
+            ("", "v", "a name"),
+            ("Upper", "v", "a name"),
+            ("has space", "v", "a name"),
+            ("k", "line\nbreak", "a value"),
+            ("k", "tab\there", "a value"),
+            ("k", "nul\0", "a value"),
         ];
 
         for (name, value, expected) in cases {
             let mut metadata = Metadata::new();
             metadata.insert(name, value);
             assert!(metadata.is_empty());
-            assert_eq!(metadata.validate(), Err(expected), "{name:?}");
+            let err = metadata.validate().unwrap_err();
+            assert!(err.to_string().contains(expected), "{name:?}: {err}");
 
             for &mode in Mode::ALL {
-                let error = metadata.encode(mode, &mut Vec::new()).unwrap_err();
+                let error = encode_metadata(mode, &mut Vec::new(), &metadata).unwrap_err();
                 assert!(error.is_invalid_metadata());
             }
             assert!(!metadata.is_valid());
@@ -1985,7 +2053,7 @@ mod tests {
         let long = "a".repeat(256);
         let mut metadata = Metadata::new();
         metadata.insert(&long, "v");
-        assert_eq!(metadata.validate(), Err(InvalidMetadata::Name));
+        assert!(metadata.validate().is_err());
 
         let mut metadata = Metadata::new();
         metadata.insert(&long[..255], "v");
@@ -1993,14 +2061,14 @@ mod tests {
 
         let mut metadata = Metadata::new();
         metadata.insert("k", &"v".repeat(65536));
-        assert_eq!(metadata.validate(), Err(InvalidMetadata::Value));
+        assert!(metadata.validate().is_err());
 
         // NB: An invalid insert spoils the block even after valid ones.
         let mut metadata = Metadata::new();
         metadata.insert("ok", "v");
         metadata.insert("NOT", "v");
         assert_eq!(metadata.len(), 1);
-        assert_eq!(metadata.validate(), Err(InvalidMetadata::Name));
+        assert!(metadata.validate().is_err());
     }
 
     #[test]
@@ -2013,14 +2081,26 @@ mod tests {
 
         assert_eq!(metadata.validate(), Ok(()));
         metadata.insert("k64", "v");
-        assert_eq!(metadata.validate(), Err(InvalidMetadata::TooManyEntries));
+        assert!(
+            metadata
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("entries")
+        );
 
         let mut metadata = Metadata::new();
         // NB: Exactly at the limit, counting three bytes per entry.
-        metadata.insert("k", &"v".repeat(METADATA_MAX_BYTES - 4));
+        metadata.insert("k", &"v".repeat(Metadata::MAX_BYTES - 4));
         assert_eq!(metadata.validate(), Ok(()));
-        metadata.insert("k", &"v".repeat(METADATA_MAX_BYTES - 3));
-        assert_eq!(metadata.validate(), Err(InvalidMetadata::TooLarge));
+        metadata.insert("k", &"v".repeat(Metadata::MAX_BYTES - 3));
+        assert!(
+            metadata
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("larger")
+        );
     }
 
     fn binary_entry(out: &mut Vec<u8>, name: &[u8], value: &[u8]) {
@@ -2031,7 +2111,7 @@ mod tests {
     }
 
     fn decode_error(mode: Mode, buf: &[u8]) -> String {
-        let error = Metadata::decode(mode, buf).unwrap_err();
+        let error = decode_metadata(mode, buf).unwrap_err();
         assert!(error.is_invalid_metadata(), "{error}");
         error.to_string()
     }
@@ -2039,39 +2119,34 @@ mod tests {
     /// Every way a block read off the wire can be invalid.
     #[test]
     fn metadata_rejects_invalid_blocks() {
-        let name = InvalidMetadata::Name.to_string();
-        let value = InvalidMetadata::Value.to_string();
-        let duplicate = InvalidMetadata::Duplicate.to_string();
-        let too_many = InvalidMetadata::TooManyEntries.to_string();
-        let too_large = InvalidMetadata::TooLarge.to_string();
         let truncated = InvalidMetadata::Truncated.to_string();
 
         // Bad name.
-        assert!(decode_error(Mode::Text, b"Bad: v\n").contains(&name));
-        assert!(decode_error(Mode::Text, b": v\n").contains(&name));
+        assert!(decode_error(Mode::Text, b"Bad: v\n").contains("a name"));
+        assert!(decode_error(Mode::Text, b": v\n").contains("a name"));
         let mut buf = Vec::new();
         binary_entry(&mut buf, b"", b"v");
-        assert!(decode_error(Mode::Binary, &buf).contains(&name));
+        assert!(decode_error(Mode::Binary, &buf).contains("a name"));
         let mut buf = Vec::new();
         binary_entry(&mut buf, b"a:b", b"v");
-        assert!(decode_error(Mode::Binary, &buf).contains(&name));
+        assert!(decode_error(Mode::Binary, &buf).contains("a name"));
 
         // Control character or invalid UTF-8 in a value.
-        assert!(decode_error(Mode::Text, b"k: a\x07b\n").contains(&value));
-        assert!(decode_error(Mode::Text, b"k: a\rb\n").contains(&value));
+        assert!(decode_error(Mode::Text, b"k: a\x07b\n").contains("a value"));
+        assert!(decode_error(Mode::Text, b"k: a\rb\n").contains("a value"));
         let mut buf = Vec::new();
         binary_entry(&mut buf, b"k", b"a\nb");
-        assert!(decode_error(Mode::Binary, &buf).contains(&value));
+        assert!(decode_error(Mode::Binary, &buf).contains("a value"));
         let mut buf = Vec::new();
         binary_entry(&mut buf, b"k", b"\xff");
-        assert!(decode_error(Mode::Binary, &buf).contains(&value));
+        assert!(decode_error(Mode::Binary, &buf).contains("a value"));
 
         // Duplicate name.
-        assert!(decode_error(Mode::Text, b"k: 1\nk: 2\n").contains(&duplicate));
+        assert!(decode_error(Mode::Text, b"k: 1\nk: 2\n").contains("more than once"));
         let mut buf = Vec::new();
         binary_entry(&mut buf, b"k", b"1");
         binary_entry(&mut buf, b"k", b"2");
-        assert!(decode_error(Mode::Binary, &buf).contains(&duplicate));
+        assert!(decode_error(Mode::Binary, &buf).contains("more than once"));
 
         // Too many entries.
         let mut text = Vec::new();
@@ -2082,15 +2157,15 @@ mod tests {
             binary_entry(&mut binary, format!("k{n}").as_bytes(), b"v");
         }
 
-        assert!(decode_error(Mode::Text, &text).contains(&too_many));
-        assert!(decode_error(Mode::Binary, &binary).contains(&too_many));
+        assert!(decode_error(Mode::Text, &text).contains("entries"));
+        assert!(decode_error(Mode::Binary, &binary).contains("entries"));
 
         // Oversized block.
-        let big = "v".repeat(METADATA_MAX_BYTES);
-        assert!(decode_error(Mode::Text, format!("k: {big}\n").as_bytes()).contains(&too_large));
+        let big = "v".repeat(Metadata::MAX_BYTES);
+        assert!(decode_error(Mode::Text, format!("k: {big}\n").as_bytes()).contains("larger"));
         let mut buf = Vec::new();
         binary_entry(&mut buf, b"k", big.as_bytes());
-        assert!(decode_error(Mode::Binary, &buf).contains(&too_large));
+        assert!(decode_error(Mode::Binary, &buf).contains("larger"));
 
         // Truncated binary entry, at every point inside it.
         let mut buf = Vec::new();

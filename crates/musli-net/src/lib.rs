@@ -7,8 +7,8 @@
 //!
 //! Shared API crates can depend on [musli-net-core] alone. This crate re-exports
 //! its API types through [`mod@api`], so the same definitions work with browser
-//! clients, native clients and servers. Framework integrations can evolve
-//! independently of the shared definitions and protocol codecs.
+//! clients, native clients and servers. Framework integrations and protocol
+//! codecs can evolve independently of the shared definitions.
 //!
 //! [musli-net-core]: https://docs.rs/musli-net-core
 //!
@@ -100,7 +100,7 @@
 //!
 //! | Role | Features to enable | Notes |
 //! |-|-|-|
-//! | Shared API crate | `musli-net-core` | The default features provide the API definitions and wire codec without framework dependencies. |
+//! | Shared API crate | `musli-net-core` | The default features provide the API definitions and wire types without codec or framework dependencies. |
 //! | Server | `axum08` | Enables `format-storage` and `format-wire`. Add `format-descriptive`, `format-json` or `format-packed` for each further format it should accept. |
 //! | Browser client | `yew022`, `yew023` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 //! | Native client | `tungstenite029` or `tungstenite030` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
@@ -183,7 +183,7 @@ pub use self::json::Json;
 #[doc(inline)]
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
-pub use self::api::{AtomicChannelId, ChannelId, Format, Mode, VERSION};
+pub use self::api::{AtomicChannelId, ChannelId, Format, MessageId, Metadata, Mode, VERSION};
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
 pub use musli_net_core::api;
@@ -193,7 +193,7 @@ mod macros;
 
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
-pub use musli_net_core::format;
+pub mod format;
 
 #[cfg(feature = "axum08")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "axum08")))]

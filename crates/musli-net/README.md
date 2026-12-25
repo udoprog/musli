@@ -103,7 +103,7 @@ crate that performs the encoding. `format-wire` is on wherever `api` is, so
 
 | Role | Features to enable | Notes |
 |-|-|-|
-| Shared API crate | `musli-net-core` | The default features provide the API definitions and wire codec without framework dependencies. |
+| Shared API crate | `musli-net-core` | The default features provide the API definitions and wire types without codec or framework dependencies. |
 | Server | `axum08` | Enables `format-storage` and `format-wire`. Add `format-descriptive`, `format-json` or `format-packed` for each further format it should accept. |
 | Browser client | `yew022`, `yew023` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 | Native client | `tungstenite029` or `tungstenite030` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |

@@ -1769,7 +1769,7 @@ macro_rules! format_tests {
                 let format = $format;
 
                 assert!(
-                    format.is_supported(),
+                    musli_net::format::is_supported(format),
                     "`{format}` must be built in for this test",
                 );
 
