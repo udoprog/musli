@@ -9,7 +9,7 @@
 //! which re-exports this crate as `api`.
 //!
 //! * Typed endpoints, requests, responses and broadcasts through [`define!`].
-//! * Wire protocol identifiers, headers, metadata and format/mode descriptors.
+//! * Wire protocol identifiers, headers, metadata and socket mode descriptors.
 //! * Zero codec or framework dependencies — only `musli-core` and `musli-net-macros`.
 //!
 //! Everything except [`Metadata`] and [`MetadataError`] is available in pure
@@ -54,20 +54,20 @@
 //!
 //! ```text
 //! +--------------------------+--------------------------------+
-//! | envelope (Mode)          | body (negotiated Format)       |
+//! | envelope (Mode)          | body (negotiated MIME type)    |
 //! +--------------------------+--------------------------------+
 //! ```
 //!
 //! The envelope is a block of *headers*: a [`RequestHeader`] for messages sent
 //! by the client and a [`ResponseHeader`] for messages sent by the server. How
 //! it is spelled is decided by the [`Mode`] the socket runs in and never
-//! changes with the negotiated format. This is what makes the format negotiable
-//! at all, since both peers can always read the envelope regardless of what
-//! they have agreed on for bodies.
+//! changes with the negotiated body format. This is what makes the body format
+//! negotiable at all, since both peers can always read the envelope regardless
+//! of what they have agreed on for bodies.
 //!
-//! The body is encoded with the [`Format`] identified by the `format` header of
-//! the envelope, so every message is self-describing in this respect. A `format`
-//! of zero means the message carries no body.
+//! After negotiation, every message body on the connection is encoded with the
+//! MIME type negotiated during [`MessageId::NEGOTIATE`]. Messages with no body
+//! simply end immediately after the envelope.
 //!
 //! # The protocol version
 //!
@@ -138,7 +138,6 @@
 //! version: 4
 //! serial: 1
 //! id: Hello
-//! format: 5
 //! channel: 0
 //! app: 0
 //!
@@ -153,8 +152,7 @@
 //! Nothing about the message is otherwise different, which means the mode only
 //! decides how the frame is *spelled*. Since a text frame has to be valid UTF-8
 //! in its entirety the body has to be human readable too, so [`Mode::Text`]
-//! requires a [`Format`] for which [`Format::is_human_readable`] holds. This is
-//! what [`Mode::accepts`] tests.
+//! requires a human-readable body format such as `application/json`.
 //!
 //! # Negotiating the mode
 //!
@@ -175,21 +173,25 @@
 //!
 //! # Negotiating the format
 //!
-//! A client picks the [`Format`] it wants to use, defaulting to
-//! [`Format::DEFAULT`]. The exchange is:
+//! Body formats are identified by MIME type (for example `application/json` or
+//! `application/vnd.musli.wire`) and negotiated once per connection via the
+//! reserved [`Metadata::CONTENT_TYPE`] (`$content-type`) entry in the
+//! [`MessageId::NEGOTIATE`] metadata block. The exchange is:
 //!
 //! 1. The server sends [`MessageId::SERVER_HELLO`] as soon as the connection is
 //!    established. This carries no body.
-//! 2. The client responds with a [`MessageId::NEGOTIATE`] request whose
-//!    envelope carries the desired [`Format`]. Its body is the client's
-//!    [connection metadata], which may be empty.
-//! 3. The server checks the protocol and [application versions], and passes
-//!    the metadata to [`ws::Handler::connect`], which may refuse the
-//!    connection. If it is accepted and the server supports the format it
-//!    records it for the connection and replies with an empty response whose
-//!    envelope carries the format that was accepted. If it does not support
-//!    it, it replies with an error listing the formats it does support, and
-//!    the connection settles on [`Format::DEFAULT`].
+//! 2. The client responds with a [`MessageId::NEGOTIATE`] request whose body is
+//!    a [connection metadata] block carrying `$content-type` (when requesting a
+//!    specific MIME type) alongside any application [`Metadata`].
+//! 3. The server checks the protocol and [application versions], strips
+//!    protocol entries, and passes the application metadata to
+//!    [`ws::Handler::connect`], which may refuse the connection. If accepted
+//!    and the server supports the requested MIME type in the requested
+//!    [`Mode`], it records it for the connection and replies with a response
+//!    echoing `$content-type` (or an empty body when confirming the requested
+//!    type). If it does not support it, it replies with an error encoded in its
+//!    default format listing what it does support, and the connection settles
+//!    on the default format (`application/vnd.musli.wire`).
 //!
 //! Both peers are forced through this before anything else can happen:
 //!
@@ -200,26 +202,22 @@
 //!   arriving in place of step 2 is a protocol violation which closes the
 //!   connection.
 //!
-//! Together this guarantees that server-initiated messages such as broadcasts
-//! are encoded with a format the client understands. The format is fixed for
-//! the lifetime of a connection, so a second negotiation is refused — a client
-//! which wants a different one reconnects.
+//! Together this guarantees that every request, response, error and broadcast
+//! on the connection is encoded with a MIME type both peers understand. The
+//! format is fixed for the lifetime of a connection, so a second negotiation is
+//! refused — a client which wants a different one reconnects.
 //!
-//! Requests additionally carry their own format in the envelope, so the server
-//! decodes each request body with the format that request declares and replies
-//! in the same format. Negotiation therefore only matters for messages the
-//! server sends on its own initiative.
-//!
-//! Since formats are gated behind [features], a server may genuinely be unable
-//! to speak a format a client asks for, which is why step 3 can fail.
+//! Since built-in formats are gated behind [features], a server may genuinely
+//! be unable to speak a format a client asks for, which is why step 3 can fail.
 //!
 //! # Application versions
 //!
 //! [`VERSION`] only covers the envelope. The requests and broadcasts an
 //! application defines with [`define!`] are its own protocol, and a page which
 //! was loaded before the server was upgraded keeps speaking the old one for as
-//! long as it stays open. An upgrade safe [`Format`] tolerates added and
-//! missing fields, but not every change is like that.
+//! long as it stays open. An upgrade safe format such as
+//! `application/vnd.musli.wire` tolerates added and missing fields, but not
+//! every change is like that.
 //!
 //! To find out, both peers can state an *application version* in the
 //! handshake: a number the application bumps whenever its API changes in a
@@ -254,10 +252,12 @@
 //! # Connection metadata
 //!
 //! The body of a [`MessageId::NEGOTIATE`] request is a block of named string
-//! values, the [`Metadata`] the client states for this connection, such as a
-//! credential. A request without a body states none. The block is not encoded
-//! with the negotiated [`Format`] but spelled by the [`Mode`] like the
-//! envelope, so the server can read it before any format has been agreed.
+//! values carrying optional `$`-prefixed protocol entries (such as
+//! [`Metadata::CONTENT_TYPE`]) and the application [`Metadata`] the client
+//! states for this connection, such as a credential. A request without a body
+//! states none. The block is not encoded with the negotiated body format but
+//! spelled by the [`Mode`] like the envelope, so the server can read it before
+//! any format has been agreed.
 //!
 //! In [`Mode::Binary`] the block is entries until the end of the frame, each a
 //! one byte name length, the name, a two byte little endian value length and
@@ -277,18 +277,22 @@
 //! version: 4
 //! serial: 1
 //! id: $negotiate
-//! format: 5
 //! channel: 0
 //! app: 0
 //!
+//! $content-type: application/json
 //! session: abc
 //! ```
 //!
-//! A name is 1 to 255 bytes of `a-z`, `0-9`, `.`, `_` and `-`, and a value is
-//! UTF-8 without control characters of at most 65535 bytes. Names are unique,
-//! and a block holds at most 64 entries and 16 KiB, counting three bytes per
-//! entry on top of its name and value. A server which reads a block breaking
-//! any of this closes the connection with a protocol error.
+//! An application name is 1 to 255 bytes of `a-z`, `0-9`, `.`, `_` and `-`,
+//! and a value is UTF-8 without control characters of at most 65535 bytes.
+//! Names starting with `$` are reserved for protocol negotiation entries and
+//! are stripped before application metadata is handed to
+//! [`ws::Handler::connect`]. Unknown `$`-prefixed names are refused as a
+//! protocol error. Application names are unique, and the application metadata
+//! holds at most 64 entries and 16 KiB, counting three bytes per entry on top
+//! of its name and value. A server which reads a block breaking any of this
+//! closes the connection with a protocol error.
 //!
 //! The server passes the metadata to [`ws::Handler::connect`] before it replies
 //! to the negotiation. The handler can set up its per-connection state from
@@ -308,8 +312,7 @@
 //!
 //! A request which fails is answered with a response whose `error` header is
 //! non-zero, and whose body is encoded with the format the connection
-//! negotiated (rather than the one the request declared, since the request
-//! might have failed precisely because its format is not supported):
+//! negotiated (or the default format when negotiation itself fails):
 //!
 //! * [`ResponseHeader::ERROR_MESSAGE`] - the body is an [`ErrorMessage`], which
 //!   carries a human readable message and nothing else. This is what the server
@@ -346,8 +349,8 @@ extern crate alloc;
 mod api;
 pub use self::api::{
     AtomicChannelId, Broadcast, BroadcastWithEvent, ChannelId, Decodable, DecodeBody, EncodeBody,
-    Endpoint, ErrorMessage, Event, Format, Id, IdSet, MessageId, Mode, ParseFormatError,
-    ParseMessageIdError, ParseModeError, Request, RequestHeader, ResponseHeader, VERSION,
+    Endpoint, ErrorMessage, Event, Id, IdSet, MessageId, Mode, ParseMessageIdError, ParseModeError,
+    Request, RequestHeader, ResponseHeader, VERSION,
 };
 
 #[cfg(feature = "alloc")]

@@ -8,7 +8,7 @@
 //! [wire format]: crate::api#wire-format
 
 use core::fmt::{self, Write};
-use core::str;
+use core::str::{self, FromStr};
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -17,9 +17,381 @@ use musli::alloc::Global;
 use musli::reader::SliceReader;
 
 use crate::api::{
-    ChannelId, DecodeBody, EncodeBody, Format, MessageId, Metadata, MetadataError, Mode,
-    RequestHeader, ResponseHeader, VERSION,
+    ChannelId, DecodeBody, EncodeBody, MessageId, Metadata, MetadataError, Mode, RequestHeader,
+    ResponseHeader, VERSION,
 };
+
+/// The serialization format used for message bodies.
+///
+/// The format is negotiated once per connection via its MIME type in the
+/// [`Metadata::CONTENT_TYPE`] (`$content-type`) negotiation entry, see the
+/// [negotiation protocol]. Message *headers* are never affected by this and
+/// always use a fixed envelope, which is what makes negotiation possible in the
+/// first place.
+///
+/// The variants are ordered from least to most capable. Each capability that is
+/// dropped makes the encoding more compact:
+///
+/// | | MIME type | `reorder` | `missing` | `unknown` | `self` |
+/// |-|-|-|-|-|-|
+/// | [`Packed`] | `application/vnd.musli.packed` | ✗ | ✗ | ✗ | ✗ |
+/// | [`Storage`] | `application/vnd.musli.storage` | ✔ | ✔ | ✗ | ✗ |
+/// | [`Wire`] | `application/vnd.musli.wire` | ✔ | ✔ | ✔ | ✗ |
+/// | [`Descriptive`] | `application/vnd.musli.descriptive` | ✔ | ✔ | ✔ | ✔ |
+/// | [`Json`] | `application/json` | ✔ | ✔ | ✔ | ✔ |
+///
+/// * `reorder` determines whether fields may be reordered in the model.
+/// * `missing` determines whether decoding tolerates missing fields, which is
+///   what allows new optional fields to be added.
+/// * `unknown` determines whether decoding can skip fields it does not know
+///   about. A format which can do this is *fully upgrade safe*, since an old
+///   peer can talk to a new one.
+/// * `self` determines whether the format is self-descriptive, so that the data
+///   can be decoded without the model.
+///
+/// [negotiation protocol]: crate::api#negotiating-the-format
+/// [`Packed`]: Format::Packed
+/// [`Storage`]: Format::Storage
+/// [`Wire`]: Format::Wire
+/// [`Descriptive`]: Format::Descriptive
+/// [`Json`]: Format::Json
+///
+/// # Examples
+///
+/// ```
+/// use musli_net::Format;
+///
+/// assert_eq!(Format::default(), Format::Wire);
+/// assert_eq!(Format::Wire.mime_type(), "application/vnd.musli.wire");
+/// assert_eq!(Format::from_mime_type("application/json"), Some(Format::Json));
+/// assert!(Format::Wire.is_upgrade_safe());
+/// assert!(!Format::Storage.is_upgrade_safe());
+/// assert!(Format::Json.is_human_readable());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Format {
+    /// The `musli::packed` format (`application/vnd.musli.packed`).
+    ///
+    /// The most compact format, but it requires that both peers use exactly the
+    /// same model. Suitable when client and server are deployed together.
+    Packed,
+    /// The `musli::storage` format (`application/vnd.musli.storage`).
+    ///
+    /// Tolerates missing fields, but cannot skip fields it does not know about.
+    Storage,
+    /// The `musli::wire` format (`application/vnd.musli.wire`).
+    ///
+    /// Fully upgrade safe, so peers built against different versions of the
+    /// model can talk to each other. This is the default.
+    Wire,
+    /// The `musli::descriptive` format (`application/vnd.musli.descriptive`).
+    ///
+    /// Fully upgrade safe and self-descriptive, at the cost of a larger
+    /// payload.
+    Descriptive,
+    /// The `musli::json` format (`application/json`).
+    ///
+    /// Human readable, which is useful when the traffic has to be inspected by
+    /// hand. Encoded using the [`Text`] mode so that fields are keyed by name.
+    ///
+    /// [`Text`]: musli::mode::Text
+    Json,
+}
+
+impl Format {
+    /// The default format, which is [`Format::Wire`].
+    ///
+    /// This is used by a client which has not picked a format, and by a server
+    /// for a connection which has not negotiated one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert_eq!(Format::DEFAULT, Format::Wire);
+    /// ```
+    pub const DEFAULT: Self = Self::Wire;
+
+    /// Every built-in format in order of increasing capability.
+    ///
+    /// Note that a runtime build may only support a subset of these formats.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert!(Format::ALL.contains(&Format::Json));
+    /// ```
+    pub const ALL: &'static [Format] = &[
+        Format::Packed,
+        Format::Storage,
+        Format::Wire,
+        Format::Descriptive,
+        Format::Json,
+    ];
+
+    /// The short name of the format.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert_eq!(Format::Wire.name(), "wire");
+    /// ```
+    #[inline]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Format::Packed => "packed",
+            Format::Storage => "storage",
+            Format::Wire => "wire",
+            Format::Descriptive => "descriptive",
+            Format::Json => "json",
+        }
+    }
+
+    /// The MIME type used to negotiate this format on the wire.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert_eq!(Format::Json.mime_type(), "application/json");
+    /// assert_eq!(Format::Wire.mime_type(), "application/vnd.musli.wire");
+    /// ```
+    #[inline]
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Format::Packed => "application/vnd.musli.packed",
+            Format::Storage => "application/vnd.musli.storage",
+            Format::Wire => "application/vnd.musli.wire",
+            Format::Descriptive => "application/vnd.musli.descriptive",
+            Format::Json => "application/json",
+        }
+    }
+
+    /// Resolve a built-in format from its MIME type.
+    ///
+    /// Matching is exact and case sensitive.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert_eq!(Format::from_mime_type("application/json"), Some(Format::Json));
+    /// assert_eq!(Format::from_mime_type("application/vnd.musli.wire"), Some(Format::Wire));
+    /// assert_eq!(Format::from_mime_type("application/cbor"), None);
+    /// ```
+    #[inline]
+    pub fn from_mime_type(mime: &str) -> Option<Self> {
+        match mime {
+            "application/vnd.musli.packed" => Some(Format::Packed),
+            "application/vnd.musli.storage" => Some(Format::Storage),
+            "application/vnd.musli.wire" => Some(Format::Wire),
+            "application/vnd.musli.descriptive" => Some(Format::Descriptive),
+            "application/json" => Some(Format::Json),
+            _ => None,
+        }
+    }
+
+    /// Test if this build of `musli-net` has support for this format.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert!(Format::DEFAULT.is_supported());
+    /// ```
+    #[inline]
+    pub const fn is_supported(self) -> bool {
+        is_supported(self)
+    }
+
+    /// Test if the format can skip over unknown fields, making it fully upgrade
+    /// safe.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert!(Format::Wire.is_upgrade_safe());
+    /// assert!(!Format::Packed.is_upgrade_safe());
+    /// ```
+    #[inline]
+    pub const fn is_upgrade_safe(self) -> bool {
+        matches!(self, Format::Wire | Format::Descriptive | Format::Json)
+    }
+
+    /// Test if the format is self-descriptive, so that data can be decoded
+    /// without access to the model.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert!(Format::Descriptive.is_self_descriptive());
+    /// assert!(!Format::Wire.is_self_descriptive());
+    /// ```
+    #[inline]
+    pub const fn is_self_descriptive(self) -> bool {
+        matches!(self, Format::Descriptive | Format::Json)
+    }
+
+    /// Test if the format produces output which is meant to be read by humans.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert!(Format::Json.is_human_readable());
+    /// assert!(!Format::Wire.is_human_readable());
+    /// ```
+    #[inline]
+    pub const fn is_human_readable(self) -> bool {
+        matches!(self, Format::Json)
+    }
+
+    /// A dense internal index for storing the format in an atomic.
+    #[cfg(feature = "client")]
+    #[inline]
+    pub(crate) const fn to_index(self) -> u8 {
+        match self {
+            Format::Packed => 0,
+            Format::Storage => 1,
+            Format::Wire => 2,
+            Format::Descriptive => 3,
+            Format::Json => 4,
+        }
+    }
+
+    /// Recover a format from [`Format::to_index`].
+    #[cfg(feature = "client")]
+    #[inline]
+    pub(crate) const fn from_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Format::Packed),
+            1 => Some(Format::Storage),
+            2 => Some(Format::Wire),
+            3 => Some(Format::Descriptive),
+            4 => Some(Format::Json),
+            _ => None,
+        }
+    }
+}
+
+impl Default for Format {
+    /// Construct the default format, which is [`Format::DEFAULT`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert_eq!(Format::default(), Format::Wire);
+    /// ```
+    #[inline]
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl fmt::Display for Format {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The error returned when parsing a [`Format`] from a string which is not the
+/// [`name`] of any format.
+///
+/// [`name`]: Format::name
+///
+/// # Examples
+///
+/// ```
+/// use musli_net::Format;
+///
+/// let error = "yaml".parse::<Format>().unwrap_err();
+/// assert_eq!(error.to_string(), "unknown format, expected one of: packed, storage, wire, descriptive, json");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ParseFormatError {
+    _private: (),
+}
+
+impl fmt::Display for ParseFormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("unknown format, expected one of: packed, storage, wire, descriptive, json")
+    }
+}
+
+impl core::error::Error for ParseFormatError {}
+
+impl FromStr for Format {
+    type Err = ParseFormatError;
+
+    /// Parse a format from exactly what its [`Display`] implementation and
+    /// [`Format::name`] produce.
+    ///
+    /// Matching is case sensitive and does not trim whitespace.
+    ///
+    /// [`Display`]: fmt::Display
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::Format;
+    ///
+    /// assert_eq!("wire".parse::<Format>(), Ok(Format::Wire));
+    /// assert!("Wire".parse::<Format>().is_err());
+    ///
+    /// for format in Format::ALL {
+    ///     assert_eq!(format.to_string().parse::<Format>(), Ok(*format));
+    /// }
+    /// ```
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        for &format in Self::ALL {
+            if format.name() == s {
+                return Ok(format);
+            }
+        }
+
+        Err(ParseFormatError { _private: () })
+    }
+}
+
+/// Test if `format` can be carried in `mode`.
+///
+/// A [`Mode::Text`] frame has to be valid UTF-8 in its entirety, so it can only
+/// carry human-readable formats.
+///
+/// # Examples
+///
+/// ```
+/// use musli_net::{Format, Mode, format};
+///
+/// assert!(format::mode_accepts(Mode::Binary, Format::Wire));
+/// assert!(format::mode_accepts(Mode::Text, Format::Json));
+/// assert!(!format::mode_accepts(Mode::Text, Format::Wire));
+/// ```
+#[inline]
+pub const fn mode_accepts(mode: Mode, format: Format) -> bool {
+    match mode {
+        Mode::Binary => true,
+        Mode::Text => format.is_human_readable(),
+        _ => false,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InvalidMetadata {
@@ -28,6 +400,9 @@ enum InvalidMetadata {
     TooLarge,
     Truncated,
     Separator,
+    UnknownProtocolKey,
+    DuplicateProtocolKey,
+    InvalidContentType,
 }
 
 impl fmt::Display for InvalidMetadata {
@@ -44,6 +419,11 @@ impl fmt::Display for InvalidMetadata {
             }
             Self::Truncated => write!(f, "an entry is truncated"),
             Self::Separator => write!(f, "a line has no `: ` separator"),
+            Self::UnknownProtocolKey => write!(f, "an unknown protocol metadata key"),
+            Self::DuplicateProtocolKey => {
+                write!(f, "a protocol metadata key appears more than once")
+            }
+            Self::InvalidContentType => write!(f, "an invalid `$content-type` value"),
         }
     }
 }
@@ -321,9 +701,8 @@ envelope! {
         1 => version: u32,
         2 => serial: u32,
         3 => id: Option<MessageId>,
-        4 => format: u8,
-        5 => channel: ChannelId,
-        6 => app: u32,
+        4 => channel: ChannelId,
+        5 => app: u32,
     }
 }
 
@@ -333,9 +712,8 @@ envelope! {
         2 => serial: u32,
         3 => broadcast: Option<MessageId>,
         4 => error: u8,
-        5 => format: u8,
-        6 => channel: ChannelId,
-        7 => app: u32,
+        5 => channel: ChannelId,
+        6 => app: u32,
     }
 }
 
@@ -463,40 +841,107 @@ where
     Ok(())
 }
 
+/// The maximum length of a `$content-type` MIME value, in bytes.
+const MAX_CONTENT_TYPE_LEN: usize = 255;
+
+/// Write one metadata entry in `mode`.
+fn write_metadata_entry(
+    mode: Mode,
+    out: &mut Vec<u8>,
+    name: &str,
+    value: &str,
+) -> Result<(), Error> {
+    match mode {
+        Mode::Binary => {
+            out.push(name.len() as u8);
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+            out.extend_from_slice(value.as_bytes());
+            Ok(())
+        }
+        Mode::Text => {
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(b": ");
+            out.extend_from_slice(value.as_bytes());
+            out.push(b'\n');
+            Ok(())
+        }
+        _ => Err(Error::new_unsupported_mode(mode)),
+    }
+}
+
 /// Encode a [`Metadata`] block, which is the body of a negotiation, see
 /// [connection metadata].
 ///
 /// [connection metadata]: crate::api#connection-metadata
 pub fn encode_metadata(mode: Mode, out: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
-    metadata
-        .validate()
-        .map_err(|error| Error::invalid_metadata(InvalidMetadata::Core(error)))?;
+    encode_negotiate_metadata(mode, None, Some(metadata), out)
+}
 
-    for (name, value) in metadata.iter() {
-        match mode {
-            Mode::Binary => {
-                // NB: Lengths are bounded by `validate`.
-                out.push(name.len() as u8);
-                out.extend_from_slice(name.as_bytes());
-                out.extend_from_slice(&(value.len() as u16).to_le_bytes());
-                out.extend_from_slice(value.as_bytes());
-            }
-            Mode::Text => {
-                out.extend_from_slice(name.as_bytes());
-                out.extend_from_slice(b": ");
-                out.extend_from_slice(value.as_bytes());
-                out.push(b'\n');
-            }
-            _ => return Err(Error::new_unsupported_mode(mode)),
+/// Encode a negotiation metadata block with an optional `$content-type` MIME
+/// type and optional user [`Metadata`].
+pub fn encode_negotiate_metadata(
+    mode: Mode,
+    content_type: Option<&str>,
+    metadata: Option<&Metadata>,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    if let Some(content_type) = content_type {
+        if content_type.is_empty()
+            || content_type.len() > MAX_CONTENT_TYPE_LEN
+            || !Metadata::is_valid_value(content_type)
+        {
+            return Err(Error::invalid_metadata(InvalidMetadata::InvalidContentType));
+        }
+    }
+
+    if let Some(metadata) = metadata {
+        metadata
+            .validate()
+            .map_err(|error| Error::invalid_metadata(InvalidMetadata::Core(error)))?;
+    }
+
+    if let Some(content_type) = content_type {
+        write_metadata_entry(mode, out, Metadata::CONTENT_TYPE, content_type)?;
+    }
+
+    if let Some(metadata) = metadata {
+        for (name, value) in metadata.iter() {
+            write_metadata_entry(mode, out, name, value)?;
         }
     }
 
     Ok(())
 }
 
-/// Decode a [`Metadata`] block from everything in `buf`.
+/// Decode a user-only [`Metadata`] block from everything in `buf`.
 pub fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error> {
-    fn push_entry(metadata: &mut Metadata, name: &[u8], value: &[u8]) -> Result<(), Error> {
+    let (content_type, metadata) = decode_negotiate_metadata_inner(mode, buf, false)?;
+    debug_assert!(content_type.is_none());
+    Ok(metadata)
+}
+
+/// Decode a negotiation metadata block from `buf`, separating the optional
+/// `$content-type` MIME type from user [`Metadata`].
+pub fn decode_negotiate_metadata(
+    mode: Mode,
+    buf: &[u8],
+) -> Result<(Option<String>, Metadata), Error> {
+    decode_negotiate_metadata_inner(mode, buf, true)
+}
+
+fn decode_negotiate_metadata_inner(
+    mode: Mode,
+    buf: &[u8],
+    allow_protocol: bool,
+) -> Result<(Option<String>, Metadata), Error> {
+    fn push_entry(
+        content_type: &mut Option<String>,
+        metadata: &mut Metadata,
+        name: &[u8],
+        value: &[u8],
+        allow_protocol: bool,
+    ) -> Result<(), Error> {
         let Ok(name) = str::from_utf8(name) else {
             return Err(Error::invalid_metadata(InvalidMetadata::InvalidUtf8));
         };
@@ -505,17 +950,48 @@ pub fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error> {
             return Err(Error::invalid_metadata(InvalidMetadata::InvalidUtf8));
         };
 
+        if allow_protocol && name.starts_with('$') {
+            if name != Metadata::CONTENT_TYPE {
+                return Err(Error::invalid_metadata(InvalidMetadata::UnknownProtocolKey));
+            }
+
+            if content_type.is_some() {
+                return Err(Error::invalid_metadata(
+                    InvalidMetadata::DuplicateProtocolKey,
+                ));
+            }
+
+            if value.is_empty()
+                || value.len() > MAX_CONTENT_TYPE_LEN
+                || !Metadata::is_valid_value(value)
+            {
+                return Err(Error::invalid_metadata(InvalidMetadata::InvalidContentType));
+            }
+
+            *content_type = Some(value.to_string());
+            return Ok(());
+        }
+
         metadata
             .try_insert_unique(name, value)
             .map_err(|error| Error::invalid_metadata(InvalidMetadata::Core(error)))
     }
 
-    let mut metadata = Metadata::new();
+    let max_wire_bytes = if allow_protocol {
+        Metadata::MAX_BYTES
+            + Metadata::CONTENT_TYPE.len()
+            + MAX_CONTENT_TYPE_LEN
+            + Metadata::ENTRY_OVERHEAD
+    } else {
+        Metadata::MAX_BYTES
+    };
 
-    if buf.len() > Metadata::MAX_BYTES {
+    if buf.len() > max_wire_bytes {
         return Err(Error::invalid_metadata(InvalidMetadata::TooLarge));
     }
 
+    let mut content_type = None;
+    let mut metadata = Metadata::new();
     let mut rest = buf;
 
     match mode {
@@ -536,7 +1012,13 @@ pub fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error> {
                 };
 
                 rest = next;
-                push_entry(&mut metadata, name, value)?;
+                push_entry(
+                    &mut content_type,
+                    &mut metadata,
+                    name,
+                    value,
+                    allow_protocol,
+                )?;
             }
         }
         Mode::Text => {
@@ -566,13 +1048,23 @@ pub fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error> {
                 let value = value
                     .strip_prefix(b": ")
                     .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
-                push_entry(&mut metadata, name, value)?;
+                push_entry(
+                    &mut content_type,
+                    &mut metadata,
+                    name,
+                    value,
+                    allow_protocol,
+                )?;
             }
         }
         _ => return Err(Error::new_unsupported_mode(mode)),
     }
 
-    Ok(metadata)
+    metadata
+        .validate()
+        .map_err(|error| Error::invalid_metadata(InvalidMetadata::Core(error)))?;
+
+    Ok((content_type, metadata))
 }
 
 /// Decode the fixed envelope of a message, advancing `at` past it.
@@ -832,7 +1324,7 @@ macro_rules! decode_with {
 /// # Examples
 ///
 /// ```
-/// use musli_net::api::Format;
+/// use musli_net::Format;
 /// use musli_net::format;
 ///
 /// // The default format is always available.
@@ -847,7 +1339,6 @@ pub const fn is_supported(format: Format) -> bool {
         Format::Wire => true,
         Format::Descriptive => cfg!(feature = "format-descriptive"),
         Format::Json => cfg!(feature = "format-json"),
-        _ => false,
     }
 }
 
@@ -856,7 +1347,7 @@ pub const fn is_supported(format: Format) -> bool {
 /// # Examples
 ///
 /// ```
-/// use musli_net::api::Format;
+/// use musli_net::Format;
 /// use musli_net::format;
 ///
 /// assert!(format::supported().any(|f| f == Format::DEFAULT));
@@ -1109,7 +1600,8 @@ mod tests {
 
     use musli::{Decode, Encode};
 
-    use crate::api::{ChannelId, Format, Mode, RequestHeader, ResponseHeader, VERSION};
+    use super::{Format, mode_accepts};
+    use crate::api::{ChannelId, Mode, RequestHeader, ResponseHeader, VERSION};
 
     #[derive(Debug, PartialEq, Encode, Decode)]
     struct Message<'de> {
@@ -1200,13 +1692,29 @@ mod tests {
     /// A body must follow the fixed envelope in the same frame, for every
     /// format, since that is the shape of every message on the wire.
     #[test]
+    fn format_round_trips_and_mime_types() {
+        for &format in Format::ALL {
+            assert_eq!(format.name().parse::<Format>(), Ok(format));
+            assert_eq!(format.to_string().parse::<Format>(), Ok(format));
+            assert_eq!(Format::from_mime_type(format.mime_type()), Some(format));
+        }
+
+        for s in [
+            "", " wire", "wire ", "Wire", "WIRE", "json\n", "binary", "w", "wire\0",
+        ] {
+            assert!(s.parse::<Format>().is_err(), "{s:?}");
+        }
+
+        assert_eq!(Format::from_mime_type("application/cbor"), None);
+    }
+
+    #[test]
     fn envelope_then_body() {
         for format in supported() {
             let header = RequestHeader {
                 version: VERSION,
                 serial: 7,
                 id: Some(msg("Hello")),
-                format: format.to_u8(),
                 channel: ChannelId::from_u16(3),
                 app: 0,
             };
@@ -1226,7 +1734,6 @@ mod tests {
 
             assert_eq!(decoded.serial, 7);
             assert_eq!(decoded.id, Some(msg("Hello")));
-            assert_eq!(decoded.format, format.to_u8());
 
             let body: Message<'_> = decode(format, &buf, &mut at).unwrap();
             assert_eq!(body, expected, "body failed for `{format}`");
@@ -1261,7 +1768,6 @@ mod tests {
             version: VERSION,
             serial: 7,
             id: Some(msg("Target")),
-            format: Format::Json.to_u8(),
             channel: ChannelId::from_u16(3),
             app: 0,
         };
@@ -1277,7 +1783,6 @@ mod tests {
         let decoded: RequestHeader = decode_envelope(mode, &buf, &mut at).unwrap();
         assert_eq!(decoded.serial, header.serial, "`{mode}` lost the serial");
         assert_eq!(decoded.id, header.id, "`{mode}` lost the id");
-        assert_eq!(decoded.format, header.format, "`{mode}` lost the format");
         assert_eq!(at, boundary, "`{mode}` misreported the envelope boundary");
 
         let decoded: JsonTarget = decode(Format::Json, &buf, &mut at).unwrap();
@@ -1329,7 +1834,6 @@ mod tests {
                     version: VERSION,
                     serial: 1,
                     id: Some(msg("Hello")),
-                    format: 0,
                     channel: ChannelId::NONE,
                     app,
                 };
@@ -1346,7 +1850,6 @@ mod tests {
                     serial: 0,
                     broadcast: Some(msg("Tick")),
                     error: 0,
-                    format: 0,
                     channel: ChannelId::NONE,
                     app,
                 };
@@ -1360,20 +1863,19 @@ mod tests {
             }
         }
 
-        // NB: Request id 6 and response id 7, and absent when zero.
+        // NB: Request id 5 and response id 6, and absent when zero.
         let mut buf = Vec::new();
 
         let request = RequestHeader {
             version: VERSION,
             serial: 0,
             id: None,
-            format: 0,
             channel: ChannelId::NONE,
             app: 5,
         };
 
         encode_envelope(Mode::Binary, &mut buf, &request).unwrap();
-        assert_eq!(buf, [0x01, VERSION as u8, 0x06, 5, 0x00]);
+        assert_eq!(buf, [0x01, VERSION as u8, 0x05, 5, 0x00]);
 
         buf.clear();
 
@@ -1382,7 +1884,6 @@ mod tests {
             serial: 0,
             broadcast: None,
             error: 0,
-            format: 0,
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -1401,7 +1902,6 @@ mod tests {
             version: VERSION,
             serial: 7,
             id: Some(msg("Hello")),
-            format: Format::Json.to_u8(),
             channel: ChannelId::from_u16(3),
             app: 9,
         };
@@ -1410,7 +1910,7 @@ mod tests {
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
-            "version: 4\nserial: 7\nid: Hello\nformat: 5\nchannel: 3\napp: 9\n\n"
+            "version: 4\nserial: 7\nid: Hello\nchannel: 3\napp: 9\n\n"
         );
 
         let mut buf = Vec::new();
@@ -1420,7 +1920,6 @@ mod tests {
             serial: 0,
             broadcast: Some(msg("auth.Tick")),
             error: 0,
-            format: Format::Json.to_u8(),
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -1429,7 +1928,7 @@ mod tests {
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
-            "version: 4\nserial: 0\nbroadcast: auth.Tick\nerror: 0\nformat: 5\nchannel: 0\napp: 0\n\n"
+            "version: 4\nserial: 0\nbroadcast: auth.Tick\nerror: 0\nchannel: 0\napp: 0\n\n"
         );
 
         let mut buf = Vec::new();
@@ -1439,7 +1938,6 @@ mod tests {
             serial: 1,
             broadcast: None,
             error: 0,
-            format: Format::Json.to_u8(),
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -1448,7 +1946,7 @@ mod tests {
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
-            "version: 4\nserial: 1\nbroadcast:\nerror: 0\nformat: 5\nchannel: 0\napp: 0\n\n"
+            "version: 4\nserial: 1\nbroadcast:\nerror: 0\nchannel: 0\napp: 0\n\n"
         );
     }
 
@@ -1463,7 +1961,6 @@ mod tests {
                 version: VERSION,
                 serial: 4294967295,
                 id: Some(msg("auth.ExecuteAvoidanceManeuver")),
-                format: Format::Json.to_u8(),
                 channel: ChannelId::from_u16(65535),
                 app: 0,
             };
@@ -1475,7 +1972,6 @@ mod tests {
 
             assert_eq!(decoded.serial, request.serial, "`{mode}` lost the serial");
             assert_eq!(decoded.id, request.id, "`{mode}` lost the id");
-            assert_eq!(decoded.format, request.format, "`{mode}` lost the format");
             assert_eq!(
                 decoded.channel, request.channel,
                 "`{mode}` lost the channel"
@@ -1489,7 +1985,6 @@ mod tests {
                 serial: 9,
                 broadcast: Some(msg("Tick")),
                 error: ResponseHeader::TYPED_ERROR_MESSAGE,
-                format: Format::Json.to_u8(),
                 channel: ChannelId::from_u16(21),
                 app: 0,
             };
@@ -1505,7 +2000,6 @@ mod tests {
                 "`{mode}` lost the broadcast"
             );
             assert_eq!(decoded.error, response.error, "`{mode}` lost the error");
-            assert_eq!(decoded.format, response.format, "`{mode}` lost the format");
             assert_eq!(
                 decoded.channel, response.channel,
                 "`{mode}` lost the channel"
@@ -1525,7 +2019,6 @@ mod tests {
             version: VERSION,
             serial: 1,
             id: Some(msg("Hello")),
-            format: Format::Json.to_u8(),
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -1541,7 +2034,7 @@ mod tests {
 
         assert_eq!(
             core::str::from_utf8(&buf).unwrap(),
-            "version: 4\nserial: 1\nid: Hello\nformat: 5\nchannel: 0\napp: 0\n\n{\"message\":\"hello\",\"tick\":42}"
+            "version: 4\nserial: 1\nid: Hello\nchannel: 0\napp: 0\n\n{\"message\":\"hello\",\"tick\":42}"
         );
 
         let mut at = 0;
@@ -1568,7 +2061,6 @@ mod tests {
         assert_eq!(header.id, Some(msg("Hello")));
         assert_eq!(header.channel, ChannelId::from_u16(3));
         assert_eq!(header.serial, 0, "an absent header reads as zero");
-        assert_eq!(header.format, 0, "an absent header reads as zero");
         assert_eq!(at, buf.len());
     }
 
@@ -1583,7 +2075,6 @@ mod tests {
             version: VERSION,
             serial: 7,
             id: Some(msg("Hi")),
-            format: Format::Json.to_u8(),
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -1604,10 +2095,7 @@ mod tests {
                 2,
                 b'H',
                 b'i', //
-                // `format` fits a byte.
-                0x04,
-                5, //
-                // `channel` is zero, so it is not written at all.
+                // `channel` and `app` are zero, so they are not written at all.
                 0x00,
             ]
         );
@@ -1617,7 +2105,6 @@ mod tests {
 
         assert_eq!(decoded.serial, 7);
         assert_eq!(decoded.id, Some(msg("Hi")));
-        assert_eq!(decoded.format, Format::Json.to_u8());
         assert_eq!(decoded.channel, ChannelId::NONE);
         assert_eq!(at, buf.len());
     }
@@ -1766,11 +2253,11 @@ mod tests {
             .is_err()
         );
 
-        // A value which does not fit the header it is written to: `format`
+        // A value which does not fit the header it is written to: `error`
         // holds a `u8`, and this writes 256 into it.
         let mut at = 0;
         assert!(
-            decode_envelope::<RequestHeader>(
+            decode_envelope::<ResponseHeader>(
                 Mode::Binary,
                 &[0x01, VERSION as u8, 0x44, 0, 1, 0x00],
                 &mut at
@@ -1790,7 +2277,7 @@ mod tests {
         // A value which does not fit the header it is written to.
         let mut at = 0;
         assert!(
-            decode_envelope::<RequestHeader>(Mode::Text, b"version: 4\nformat: 256\n\n", &mut at)
+            decode_envelope::<ResponseHeader>(Mode::Text, b"version: 4\nerror: 256\n\n", &mut at)
                 .is_err()
         );
 
@@ -1911,7 +2398,6 @@ mod tests {
                 version: VERSION,
                 serial: 1,
                 id: Some(id),
-                format: 0,
                 channel: ChannelId::NONE,
                 app: 0,
             };
@@ -1932,12 +2418,12 @@ mod tests {
     fn text_mode_only_accepts_human_readable_formats() {
         for format in Format::ALL.iter().copied() {
             assert!(
-                Mode::Binary.accepts(format),
+                mode_accepts(Mode::Binary, format),
                 "`{format}` must fit a binary frame"
             );
 
             assert_eq!(
-                Mode::Text.accepts(format),
+                mode_accepts(Mode::Text, format),
                 format.is_human_readable(),
                 "`{format}` is accepted by `text` exactly when it is human readable"
             );
@@ -1977,22 +2463,28 @@ mod tests {
                 version: VERSION,
                 serial: 1,
                 id: Some(MessageId::NEGOTIATE),
-                format: Format::DEFAULT.to_u8(),
                 channel: ChannelId::NONE,
                 app: 0,
             };
 
             let mut buf = Vec::new();
             encode_envelope(mode, &mut buf, &header).unwrap();
-            encode_metadata(mode, &mut buf, &metadata).unwrap();
+            encode_negotiate_metadata(
+                mode,
+                Some(Format::Json.mime_type()),
+                Some(&metadata),
+                &mut buf,
+            )
+            .unwrap();
 
             let mut at = 0;
             assert_eq!(
                 decode_envelope::<RequestHeader>(mode, &buf, &mut at).unwrap(),
                 header
             );
-            let decoded = decode_metadata(mode, &buf[at..]).unwrap();
+            let (content_type, decoded) = decode_negotiate_metadata(mode, &buf[at..]).unwrap();
 
+            assert_eq!(content_type.as_deref(), Some(Format::Json.mime_type()));
             assert_eq!(decoded, metadata, "{mode}");
             assert_eq!(decoded.get("watchword-session"), Some("abc: def"));
             assert_eq!(
@@ -2000,8 +2492,24 @@ mod tests {
                 ["watchword-session", "a.b_c-9", "unicode"]
             );
 
+            // Unknown protocol keys and duplicate `$content-type` must fail.
+            let mut bad = Vec::new();
+            write_metadata_entry(mode, &mut bad, "$unknown", "x").unwrap();
+            assert!(decode_negotiate_metadata(mode, &bad).is_err());
+
+            let mut dup = Vec::new();
+            write_metadata_entry(mode, &mut dup, Metadata::CONTENT_TYPE, "application/json")
+                .unwrap();
+            write_metadata_entry(mode, &mut dup, Metadata::CONTENT_TYPE, "application/json")
+                .unwrap();
+            assert!(decode_negotiate_metadata(mode, &dup).is_err());
+
             // NB: No body is valid and states nothing.
             assert!(decode_metadata(mode, &[]).unwrap().is_empty());
+            assert_eq!(
+                decode_negotiate_metadata(mode, &[]).unwrap(),
+                (None, Metadata::new())
+            );
         }
     }
 

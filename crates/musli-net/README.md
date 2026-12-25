@@ -120,11 +120,11 @@ and does not enable `format-json`. The `formats` feature enables every
 `format-*` feature at once.
 
 [Channel support]: https://docs.rs/musli-net/latest/musli_net/web/struct.Handle.html#method.channel
-[`Format::Descriptive`]: https://docs.rs/musli-net/latest/musli_net/api/enum.Format.html#variant.Descriptive
-[`Format::Json`]: https://docs.rs/musli-net/latest/musli_net/api/enum.Format.html#variant.Json
-[`Format::Packed`]: https://docs.rs/musli-net/latest/musli_net/api/enum.Format.html#variant.Packed
-[`Format::Storage`]: https://docs.rs/musli-net/latest/musli_net/api/enum.Format.html#variant.Storage
-[`Format::Wire`]: https://docs.rs/musli-net/latest/musli_net/api/enum.Format.html#variant.Wire
+[`Format::Descriptive`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Descriptive
+[`Format::Json`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Json
+[`Format::Packed`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Packed
+[`Format::Storage`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Storage
+[`Format::Wire`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Wire
 [negotiable body format]: https://docs.rs/musli-net/latest/musli_net/api/index.html#wire-format
 [selectable socket mode]: https://docs.rs/musli-net/latest/musli_net/api/index.html#the-text-envelope
 [explicitly versioned]: https://docs.rs/musli-net/latest/musli_net/api/index.html#the-protocol-version

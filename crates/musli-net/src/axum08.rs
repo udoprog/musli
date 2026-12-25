@@ -26,7 +26,7 @@ use crate::ws::{self, Connect, Handler, ServerImpl, SocketImpl};
 /// can. This is what makes it impossible to write a message before the client
 /// has agreed on the [`Format`] it will be encoded with.
 ///
-/// [`Format`]: crate::api::Format
+/// [`Format`]: crate::Format
 /// [`Server`]: crate::ws::Server
 /// [negotiation protocol]: crate::api#negotiating-the-format
 ///

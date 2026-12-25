@@ -346,7 +346,6 @@ fn broadcast_header(id: MessageId) -> api::ResponseHeader {
         serial: 0,
         broadcast: Some(id),
         error: 0,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     }
@@ -430,7 +429,6 @@ fn open_session(service: &Service<MockImpl>) {
         serial: request.serial,
         broadcast: None,
         error: 0,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -781,7 +779,6 @@ fn assert_sends_cleanly(service: &Service<MockImpl>) {
         version: api::VERSION,
         serial,
         id: Some(<HelloEndpoint as api::Endpoint>::ID),
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -1097,7 +1094,6 @@ fn error_response_is_server_error() {
         serial,
         broadcast: None,
         error: api::ResponseHeader::ERROR_MESSAGE,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -1127,7 +1123,6 @@ fn unsupported_request_is_server_error() {
         broadcast: None,
         // Any error code other than a known error message.
         error: 99,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -1200,13 +1195,12 @@ fn encode_payload(format: Format, value: &impl api::EncodeBody) -> Vec<u8> {
 }
 
 /// The header of a response to `serial` which carries `error`.
-fn error_header(serial: u32, error: u8, format: Format) -> api::ResponseHeader {
+fn error_header(serial: u32, error: u8) -> api::ResponseHeader {
     api::ResponseHeader {
         version: api::VERSION,
         serial,
         broadcast: None,
         error,
-        format: format.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     }
@@ -1216,13 +1210,13 @@ fn error_header(serial: u32, error: u8, format: Format) -> api::ResponseHeader {
 /// return the error the request saw.
 fn fail_typed(mode: Mode, format: Format, body: &[u8]) -> Error {
     let (builder, errors) = builder(Connect::url(String::from(URL)));
-    let service = builder.build();
+    let service = builder.mode(mode).format(format).build();
     open_session(&service);
 
     let (failures, _request) = send_hello_failures(&service);
     let serial = last_serial();
 
-    let header = error_header(serial, api::ResponseHeader::TYPED_ERROR_MESSAGE, format);
+    let header = error_header(serial, api::ResponseHeader::TYPED_ERROR_MESSAGE);
     deliver(&service, mode, &header, body);
 
     assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
@@ -1283,7 +1277,7 @@ fn error_message_has_no_typed_error() {
     let (failures, _request) = send_hello_failures(&service);
     let serial = last_serial();
 
-    let header = error_header(serial, api::ResponseHeader::ERROR_MESSAGE, Format::DEFAULT);
+    let header = error_header(serial, api::ResponseHeader::ERROR_MESSAGE);
     deliver(&service, Mode::Binary, &header, &error_body("No such user"));
 
     let error = single(&failures);
@@ -1347,11 +1341,7 @@ fn malformed_typed_error_message_fails_the_request() {
     let (failures, _request) = send_hello_failures(&service);
     let serial = last_serial();
 
-    let header = error_header(
-        serial,
-        api::ResponseHeader::TYPED_ERROR_MESSAGE,
-        Format::DEFAULT,
-    );
+    let header = error_header(serial, api::ResponseHeader::TYPED_ERROR_MESSAGE);
     deliver(&service, Mode::Binary, &header, &[0xff; 4]);
 
     let error = single(&failures);
@@ -1443,24 +1433,31 @@ fn undecodable_packet_is_decode() {
 
 /// A response using a format the client does not know fails its request.
 #[test]
-fn unknown_format_fails_the_request() {
-    let (builder, errors) = builder(Connect::url(String::from(URL)));
+fn unknown_format_fails_negotiation() {
+    let (builder, _) = builder(Connect::url(String::from(URL)));
     let service = builder.build();
-    open_session(&service);
+    take_ops();
 
-    let (failures, request) = send_hello_failures(&service);
+    deliver(
+        &service,
+        Mode::Binary,
+        &broadcast_header(MessageId::SERVER_HELLO),
+        b"",
+    );
 
-    let header = api::ResponseHeader {
-        format: 200,
-        ..response_header(last_serial())
-    };
+    let serial = last_serial();
+    let header = response_header(serial);
 
-    deliver(&service, Mode::Binary, &header, b"");
+    let mut out = Vec::new();
+    format::encode_response_header(Mode::Binary, &mut out, &header).unwrap();
+    format::encode_negotiate_metadata(Mode::Binary, Some("application/cbor"), None, &mut out)
+        .unwrap();
 
-    let error = single(&failures);
+    let mut buf = service.shared.next_buffer(out.len());
+    buf.data.extend_from_slice(&out);
+
+    let error = service.shared.message(Mode::Binary, buf).unwrap_err();
     assert_kind(&error, "decode");
-    assert!(!request.is_pending());
-    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
 }
 
 /// The listeners of a broadcast which cannot be read are not left behind to be
@@ -1471,18 +1468,15 @@ fn unreadable_broadcast_calls_nobody() {
     let service = builder.build();
     let (received, _listener) = on_ping(&service);
 
-    for error in [0, api::ResponseHeader::ERROR_MESSAGE] {
-        let header = api::ResponseHeader {
-            error,
-            format: 200,
-            ..broadcast_header(Ping::ID)
-        };
+    let header = api::ResponseHeader {
+        error: api::ResponseHeader::ERROR_MESSAGE,
+        ..broadcast_header(Ping::ID)
+    };
 
-        let mut buf = service.shared.next_buffer(0);
-        format::encode_response_header(Mode::Binary, &mut buf.data, &header).unwrap();
-        let error = service.shared.message(Mode::Binary, buf).unwrap_err();
-        assert_kind(&error, "decode");
-    }
+    let mut buf = service.shared.next_buffer(0);
+    format::encode_response_header(Mode::Binary, &mut buf.data, &header).unwrap();
+    let error = service.shared.message(Mode::Binary, buf).unwrap_err();
+    assert_kind(&error, "decode");
 
     deliver(
         &service,
@@ -1492,27 +1486,6 @@ fn unreadable_broadcast_calls_nobody() {
     );
 
     assert_eq!(*received.borrow(), vec![b"readable".to_vec()]);
-}
-
-/// A frame using a format the client does not know is a decode error.
-#[test]
-fn unknown_format_is_decode() {
-    let (builder, _) = builder(Connect::url(String::from(URL)));
-    let service = builder.build();
-    let (_received, _listener) = on_ping(&service);
-
-    let header = api::ResponseHeader {
-        format: u8::MAX,
-        ..broadcast_header(Ping::ID)
-    };
-
-    let mut out = Vec::new();
-    format::encode_response_header(Mode::Binary, &mut out, &header).unwrap();
-    let mut buf = service.shared.next_buffer(out.len());
-    buf.data.extend_from_slice(&out);
-
-    let error = service.shared.message(Mode::Binary, buf).unwrap_err();
-    assert_kind(&error, "decode");
 }
 
 /// A plain message matches none of the accessors.
@@ -1637,7 +1610,6 @@ fn generation_counts_open_after_rejected_format() {
         serial,
         broadcast: None,
         error: api::ResponseHeader::ERROR_MESSAGE,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -1749,7 +1721,6 @@ fn answer_connect(service: &Service<MockImpl>, serial: u32, id: u16) {
         serial,
         broadcast: None,
         error: 0,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::from_u16(id),
         app: 0,
     };
@@ -2125,7 +2096,6 @@ fn channel_refused_by_server_is_failed() {
         serial,
         broadcast: None,
         error: api::ResponseHeader::ERROR_MESSAGE,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -2275,7 +2245,6 @@ fn respond(service: &Service<MockImpl>, serial: u32) {
         serial,
         broadcast: None,
         error: 0,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -2521,7 +2490,6 @@ fn keyed_requests_drop_and_clear_cancel_all() {
 /// the client answered it with.
 fn hello_app(service: &Service<MockImpl>, app: u32) -> api::RequestHeader {
     let header = api::ResponseHeader {
-        format: 0,
         app,
         ..broadcast_header(MessageId::SERVER_HELLO)
     };
@@ -2760,7 +2728,6 @@ fn response_header(serial: u32) -> api::ResponseHeader {
         serial,
         broadcast: None,
         error: 0,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     }
@@ -2844,7 +2811,7 @@ fn call_resolves_to_server_error() {
     let mut call = service.handle().call(Fetch);
     let serial = last_serial();
 
-    let header = error_header(serial, api::ResponseHeader::ERROR_MESSAGE, Format::DEFAULT);
+    let header = error_header(serial, api::ResponseHeader::ERROR_MESSAGE);
     deliver(&service, Mode::Binary, &header, &error_body("No such user"));
 
     let error = ready(&mut call).unwrap_err();
@@ -2857,7 +2824,7 @@ fn call_resolves_to_server_error() {
 
     let format = Format::DEFAULT;
     let payload = encode_payload(format, &Refusal::NotFound);
-    let header = error_header(serial, api::ResponseHeader::TYPED_ERROR_MESSAGE, format);
+    let header = error_header(serial, api::ResponseHeader::TYPED_ERROR_MESSAGE);
     deliver(
         &service,
         Mode::Binary,
@@ -2969,7 +2936,7 @@ fn hello_metadata(service: &Service<MockImpl>) -> (api::RequestHeader, Vec<(Stri
     let request: api::RequestHeader = format::decode_request_header(*mode, bytes, &mut at).unwrap();
     assert_eq!(request.id, Some(MessageId::NEGOTIATE));
 
-    let metadata = format::decode_metadata(*mode, &bytes[at..]).unwrap();
+    let (_content_type, metadata) = format::decode_negotiate_metadata(*mode, &bytes[at..]).unwrap();
 
     let metadata = metadata
         .iter()
@@ -3017,9 +2984,9 @@ fn metadata_is_built_for_every_negotiation() {
     }
 }
 
-/// Without a metadata closure the negotiation carries no body.
+/// Without a metadata closure the negotiation carries only `$content-type`.
 #[test]
-fn no_metadata_sends_no_body() {
+fn no_metadata_sends_only_content_type() {
     let (builder, _) = builder(Connect::url(String::from(URL)));
     let service = builder.build();
     take_ops();
@@ -3037,7 +3004,9 @@ fn no_metadata_sends_no_body() {
 
     let mut at = 0;
     let _: api::RequestHeader = format::decode_request_header(mode, &bytes, &mut at).unwrap();
-    assert_eq!(at, bytes.len());
+    let (content_type, metadata) = format::decode_negotiate_metadata(mode, &bytes[at..]).unwrap();
+    assert_eq!(content_type.as_deref(), Some(Format::DEFAULT.mime_type()));
+    assert!(metadata.is_empty());
 }
 
 /// A close in the application range while negotiating is a refusal, which

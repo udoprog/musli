@@ -7,8 +7,8 @@ use core::ops::Range;
 
 use alloc::vec::Vec;
 
-use crate::api::{EncodeBody, Format, Mode, ResponseHeader};
-use crate::format;
+use crate::api::{EncodeBody, Mode, ResponseHeader};
+use crate::format::{self, Format};
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -92,6 +92,13 @@ impl Writer<'_> {
     #[cfg(feature = "ws")]
     pub(crate) fn raw(&mut self, bytes: &[u8]) {
         self.buf.buffer.extend_from_slice(bytes);
+    }
+
+    /// Access the underlying frame buffer.
+    #[inline]
+    #[cfg(feature = "ws")]
+    pub(crate) fn data_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.buf.buffer
     }
 
     /// Finalize the current frame.
@@ -322,7 +329,7 @@ mod tests {
     use musli::Encode;
 
     use super::{Buf, BufPool, MAX_POOLED};
-    use crate::api::Format;
+    use crate::Format;
 
     /// A pooled buffer which grew past the pool's capacity must give the
     /// allocation back when it is returned, or one large message would pin it

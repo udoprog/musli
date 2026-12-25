@@ -363,11 +363,11 @@ use tokio::time::{Duration, Instant, Sleep};
 
 use crate::Buf;
 use crate::api::{
-    Broadcast, ChannelId, DecodeBody, EncodeBody, ErrorMessage, Event, Format, Id, IdSet,
-    MessageId, Metadata, Mode, RequestHeader, ResponseHeader, VERSION,
+    Broadcast, ChannelId, DecodeBody, EncodeBody, ErrorMessage, Event, Id, IdSet, MessageId,
+    Metadata, Mode, RequestHeader, ResponseHeader, VERSION,
 };
 use crate::buf::{BufPool, InvalidFrame};
-use crate::format;
+use crate::format::{self, Format};
 
 const MAX_CAPACITY: usize = 1048576;
 const DEFAULT_MAX_IN_FLIGHT: usize = 128;
@@ -1829,7 +1829,7 @@ pub trait ChannelAllocator {
 /// ```
 /// # extern crate axum08 as axum;
 /// # use axum::extract::ws::WebSocket;
-/// use musli_net::api::Format;
+/// use musli_net::Format;
 /// use musli_net::{axum08, ws};
 ///
 /// mod api {
@@ -2690,12 +2690,13 @@ where
             }));
         }
 
-        // NB: The rest of the frame is the metadata block.
-        let metadata = match bytes
+        // NB: The rest of the frame is the negotiation metadata block, carrying
+        // an optional `$content-type` MIME type and any application metadata.
+        let (requested_mime, metadata) = match bytes
             .get(at..)
-            .map(|rest| format::decode_metadata(mode, rest))
+            .map(|rest| format::decode_negotiate_metadata(mode, rest))
         {
-            Some(Ok(metadata)) => metadata,
+            Some(Ok(decoded)) => decoded,
             Some(Err(error)) => {
                 self.close(CLOSE_PROTOCOL_ERROR, "Invalid metadata");
                 return Err(Error::new(ErrorKind::InvalidMetadata { error }));
@@ -2726,15 +2727,20 @@ where
         // NB: The connection stays up on a rejected format and settles on the
         // default instead, which is what the client falls back to. The error
         // tells it which formats it could have asked for.
-        let Some(format) = Format::from_u8(header.format) else {
-            self.format_error_message(format_args!(
-                "Unknown format id {}, supported: {}",
-                header.format,
-                SupportedFormats(self.formats)
-            ))?;
+        let format = match requested_mime {
+            None => Format::DEFAULT,
+            Some(ref mime) => match Format::from_mime_type(mime) {
+                Some(format) => format,
+                None => {
+                    self.format_error_message(format_args!(
+                        "Unknown format `{mime}`, supported: {}",
+                        SupportedFormats(self.formats)
+                    ))?;
 
-            self.format = Format::DEFAULT;
-            return self.send_error(&header);
+                    self.format = Format::DEFAULT;
+                    return self.send_error(&header);
+                }
+            },
         };
 
         if !self.accepts(format) {
@@ -2752,7 +2758,7 @@ where
         // which is not human readable cannot be carried in one. The connection
         // settles on the defaults for both, and the reply which says so goes
         // out in the default mode, which is what tells the client.
-        if !mode.accepts(format) {
+        if !format::mode_accepts(mode, format) {
             self.format_error_message(format_args!(
                 "Mode `{mode}` cannot carry the `{format}` format"
             ))?;
@@ -2765,17 +2771,13 @@ where
         tracing::debug!(?mode, ?format, "Negotiated format");
         self.format = format;
         self.mode = mode;
-        // NB: Echoing the format is what says that it was accepted.
-        self.send_empty(&header, format.to_u8(), header.channel)
+        // NB: Echoing `$content-type` in the reply confirms the settled MIME
+        // type.
+        self.send_negotiated(&header, format)
     }
 
-    /// Answer a request with a response which has no body.
-    fn send_empty(
-        &mut self,
-        header: &RequestHeader,
-        format: u8,
-        channel: ChannelId,
-    ) -> Result<(), Error> {
+    /// Answer `$negotiate` confirming the settled MIME type.
+    fn send_negotiated(&mut self, header: &RequestHeader, format: Format) -> Result<(), Error> {
         let mode = self.mode;
 
         let buf = self.pool.with(|buf| {
@@ -2788,7 +2790,41 @@ where
                     serial: header.serial,
                     broadcast: None,
                     error: 0,
-                    format,
+                    channel: header.channel,
+                    app: 0,
+                },
+            );
+
+            result.map_err(Error::encode_connect_header)?;
+            format::encode_negotiate_metadata(
+                mode,
+                Some(format.mime_type()),
+                None,
+                writer.data_mut(),
+            )
+            .map_err(Error::encode_connect_header)?;
+            writer.flush();
+            Ok::<_, Error>(())
+        })?;
+
+        self.push_outbound(buf);
+        Ok(())
+    }
+
+    /// Answer a request with a response which has no body.
+    fn send_empty(&mut self, header: &RequestHeader, channel: ChannelId) -> Result<(), Error> {
+        let mode = self.mode;
+
+        let buf = self.pool.with(|buf| {
+            let mut writer = buf.writer();
+
+            let result = writer.envelope(
+                mode,
+                &ResponseHeader {
+                    version: VERSION,
+                    serial: header.serial,
+                    broadcast: None,
+                    error: 0,
                     channel,
                     app: 0,
                 },
@@ -3100,7 +3136,6 @@ where
                         serial: 0,
                         broadcast: Some(<T::Broadcast as Broadcast>::ID),
                         error: 0,
-                        format: format.to_u8(),
                         channel: origin,
                         app: 0,
                     },
@@ -3137,8 +3172,6 @@ where
                         serial: 0,
                         broadcast: Some(MessageId::SERVER_HELLO),
                         error: 0,
-                        // NB: Carries no body, so no format applies.
-                        format: 0,
                         channel: ChannelId::NONE,
                         // NB: Stated here, ahead of negotiation, so that a
                         // client from another build can tell before it has
@@ -3292,39 +3325,8 @@ where
                         break 'err true;
                     }
 
-                    let Some(format) = Format::from_u8(header.format) else {
-                        self.format_error_message(format_args!(
-                            "Unknown format id {}",
-                            header.format
-                        ))?;
-
-                        break 'err true;
-                    };
-
-                    if !self.accepts(format) {
-                        self.format_error_message(format_args!(
-                            "Unsupported format `{format}`, supported: {}",
-                            SupportedFormats(self.formats)
-                        ))?;
-
-                        break 'err true;
-                    }
-
-                    // NB: The response goes back in the same frame type the
-                    // request arrived in, so a format which cannot be spelled
-                    // that way has nowhere to go.
-                    if !self.mode.accepts(format) {
-                        let mode = self.mode;
-
-                        self.format_error_message(format_args!(
-                            "Mode `{mode}` cannot carry the `{format}` format"
-                        ))?;
-
-                        break 'err true;
-                    }
-
                     let id = <H::Id as Id>::from_id(id);
-                    self.handle_request(bytes, at, header, id, format);
+                    self.handle_request(bytes, at, header, id, self.format);
                     return Ok(());
                 }
             }
@@ -3398,7 +3400,7 @@ where
                 }
 
                 self.channels.opened(channel);
-                self.send_empty(&header, 0, channel)
+                self.send_empty(&header, channel)
             }
             Hook::Close(channel) => {
                 self.channels.free(channel);
@@ -3435,7 +3437,6 @@ where
                     serial: header.serial,
                     broadcast: None,
                     error,
-                    format: format.to_u8(),
                     channel: header.channel,
                     app: 0,
                 },
@@ -3965,7 +3966,6 @@ impl Outgoing<'_> {
                 serial,
                 broadcast: None,
                 error: 0,
-                format: self.format.to_u8(),
                 channel: self.channel,
                 app: 0,
             },
@@ -4523,7 +4523,6 @@ mod tests {
                             serial: 1,
                             broadcast: None,
                             error: 0,
-                            format: Format::DEFAULT.to_u8(),
                             channel: ChannelId::NONE,
                             app: 0,
                         },
@@ -4783,7 +4782,7 @@ mod tests {
 
         push(
             &mut server,
-            negotiation(Mode::Binary, Format::DEFAULT.to_u8(), &[]),
+            negotiation(Mode::Binary, Some(Format::DEFAULT.mime_type()), &[]),
         );
         server.negotiate().await.unwrap();
 
@@ -4801,7 +4800,7 @@ mod tests {
         let mut socket = TestSocket::default();
         socket.incoming.push_back(negotiation(
             Mode::Binary,
-            Format::DEFAULT.to_u8(),
+            Some(Format::DEFAULT.mime_type()),
             &encoded(Mode::Binary, &Metadata::new()),
         ));
 
@@ -4874,7 +4873,6 @@ mod tests {
             version: VERSION,
             serial,
             id: Some(id),
-            format: Format::DEFAULT.to_u8(),
             channel,
             app: 0,
         };
@@ -5358,21 +5356,25 @@ mod tests {
         metadata
     }
 
-    /// A negotiation as a peer would send it, with `body` as its metadata
-    /// block.
-    fn negotiation(mode: Mode, format: u8, body: &[u8]) -> Message {
+    /// A negotiation as a peer would send it, with optional `$content-type` and
+    /// `body` as its raw metadata block.
+    fn negotiation(mode: Mode, content_type: Option<&str>, body: &[u8]) -> Message {
         let mut out = Vec::new();
 
         let header = RequestHeader {
             version: VERSION,
             serial: 1,
             id: Some(MessageId::NEGOTIATE),
-            format,
             channel: ChannelId::NONE,
             app: 0,
         };
 
         format::encode_request_header(mode, &mut out, &header).unwrap();
+
+        if let Some(content_type) = content_type {
+            format::encode_negotiate_metadata(mode, Some(content_type), None, &mut out).unwrap();
+        }
+
         out.extend_from_slice(body);
 
         match mode {
@@ -5425,17 +5427,17 @@ mod tests {
             let connects = handler.connects.clone();
             let metadata = user("alice");
 
-            let message = negotiation(mode, format.to_u8(), &encoded(mode, &metadata));
+            let message = negotiation(mode, Some(format.mime_type()), &encoded(mode, &metadata));
             let server = connect_with(handler, [message]).await.unwrap();
 
             assert_eq!(server.mode(), mode);
             assert_eq!(server.format(), format);
             assert_eq!(*connects.lock().unwrap(), [metadata]);
 
-            // NB: No body states no metadata.
+            // NB: No user metadata states no metadata.
             let handler = MetaHandler::default();
             let connects = handler.connects.clone();
-            let message = negotiation(mode, format.to_u8(), &[]);
+            let message = negotiation(mode, Some(format.mime_type()), &[]);
             connect_with(handler, [message]).await.unwrap();
             assert_eq!(*connects.lock().unwrap(), [Metadata::new()]);
         }
@@ -5456,7 +5458,7 @@ mod tests {
         let incoming = [
             negotiation(
                 mode,
-                Format::DEFAULT.to_u8(),
+                Some(Format::DEFAULT.mime_type()),
                 &encoded(mode, &user("alice")),
             ),
             request(mode, 2),
@@ -5480,9 +5482,12 @@ mod tests {
 
         let handler = MetaHandler::default();
         let connects = handler.connects.clone();
-        let server = connect_with(handler, [negotiation(mode, 200, &body)])
-            .await
-            .unwrap();
+        let server = connect_with(
+            handler,
+            [negotiation(mode, Some("application/x-unknown"), &body)],
+        )
+        .await
+        .unwrap();
 
         assert_eq!(server.format(), Format::DEFAULT);
         assert_eq!(connects.lock().unwrap().len(), 1);
@@ -5496,10 +5501,13 @@ mod tests {
         };
 
         let connects = handler.connects.clone();
-        let error = connect_with(handler, [negotiation(mode, 200, &body)])
-            .await
-            .err()
-            .expect("A refused connection yields no server");
+        let error = connect_with(
+            handler,
+            [negotiation(mode, Some("application/x-unknown"), &body)],
+        )
+        .await
+        .err()
+        .expect("A refused connection yields no server");
 
         assert!(error.is_refused());
         assert_eq!(connects.lock().unwrap().len(), 1);
@@ -5529,7 +5537,7 @@ mod tests {
         let incoming = [
             negotiation(
                 mode,
-                Format::DEFAULT.to_u8(),
+                Some(Format::DEFAULT.mime_type()),
                 &encoded(mode, &user("alice")),
             ),
             request(mode, 2),
@@ -5563,10 +5571,13 @@ mod tests {
             let handler = MetaHandler::default();
             let connects = handler.connects.clone();
 
-            let error = connect_with(handler, [negotiation(mode, Format::Json.to_u8(), body)])
-                .await
-                .err()
-                .expect("Invalid metadata yields no server");
+            let error = connect_with(
+                handler,
+                [negotiation(mode, Some(Format::Json.mime_type()), body)],
+            )
+            .await
+            .err()
+            .expect("Invalid metadata yields no server");
 
             assert!(!error.is_refused());
             assert!(
@@ -5718,7 +5729,7 @@ mod tests {
             ..HookHandler::default()
         };
 
-        let negotiation = negotiation(Mode::Binary, Format::DEFAULT.to_u8(), &[]);
+        let negotiation = negotiation(Mode::Binary, Some(Format::DEFAULT.mime_type()), &[]);
         let mut server = connect_with(handler, [negotiation]).await.unwrap();
         let pool = Channels::new();
         server.channels = OwnedChannels::new(pool.clone(), DEFAULT_MAX_CHANNELS);
