@@ -142,6 +142,7 @@ pub(super) fn cx(opts: &Options) -> Context<'_> {
             id: path!(api::Id),
             id_set: path!(api::IdSet),
             fmt: path!(__macros::fmt),
+            macro_new_id: path!(__macros::macro_new_id),
             brace: syn::token::Brace::default(),
             colon_colon: <Token![::]>::default(),
             enum_: <Token![enum]>::default(),
@@ -1483,6 +1484,7 @@ struct Tokens<'a> {
     id: TraitPath<'a>,
     id_set: TraitPath<'a>,
     fmt: TraitPath<'a>,
+    macro_new_id: TraitPath<'a>,
     brace: syn::token::Brace,
     colon_colon: Token![::],
     enum_: Token![enum],
@@ -1531,9 +1533,10 @@ impl Context<'_> {
 
         let name = Ident::new(name, Span::call_site());
         let message_id = &self.t.message_id;
+        let macro_new_id = &self.t.macro_new_id;
 
         t.extend(quote! {
-            const #name: #message_id = #message_id::__from_macro(#value);
+            const #name: #message_id = #macro_new_id(#value);
         });
     }
 }

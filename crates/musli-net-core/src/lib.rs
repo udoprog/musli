@@ -67,4 +67,9 @@ mod macros;
 pub mod __macros {
     pub use core::fmt;
     pub use musli_net_macros::define;
+
+    #[inline]
+    pub const fn macro_new_id(id: &str) -> crate::MessageId {
+        crate::api::MessageId::const_new(id)
+    }
 }
