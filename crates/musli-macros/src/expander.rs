@@ -284,7 +284,7 @@ impl<'a> Expander<'a> {
 
         let (allocator_ident, allocator_exists) = 'out: {
             for p in self.input.generics.type_params() {
-                if p.ident == "A" {
+                if p.ident == "A" && has_allocator_bound(&self.input.generics, &p.ident) {
                     break 'out (p.ident.clone(), true);
                 }
             }
@@ -540,4 +540,47 @@ impl Taggable for VariantData<'_> {
     fn index(&self) -> usize {
         self.index
     }
+}
+
+/// Check if a type parameter is bounded by `Allocator` or `GlobalAllocator`
+/// either inline or in the `where` clause.
+fn has_allocator_bound(generics: &syn::Generics, ident: &syn::Ident) -> bool {
+    fn is_allocator_bound(bound: &syn::TypeParamBound) -> bool {
+        let syn::TypeParamBound::Trait(trait_bound) = bound else {
+            return false;
+        };
+
+        trait_bound
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "Allocator" || s.ident == "GlobalAllocator")
+    }
+
+    for p in generics.type_params() {
+        if p.ident == *ident && p.bounds.iter().any(is_allocator_bound) {
+            return true;
+        }
+    }
+
+    if let Some(where_clause) = &generics.where_clause {
+        for predicate in &where_clause.predicates {
+            let syn::WherePredicate::Type(tp) = predicate else {
+                continue;
+            };
+
+            let syn::Type::Path(type_path) = &tp.bounded_ty else {
+                continue;
+            };
+
+            if type_path.qself.is_none()
+                && type_path.path.is_ident(ident)
+                && tp.bounds.iter().any(is_allocator_bound)
+            {
+                return true;
+            }
+        }
+    }
+
+    false
 }

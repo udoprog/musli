@@ -9,7 +9,7 @@ pub struct EmptyBuf<T> {
     _marker: PhantomData<T>,
 }
 
-impl<T> Alloc<T> for EmptyBuf<T> {
+unsafe impl<T> Alloc<T> for EmptyBuf<T> {
     #[inline]
     fn as_ptr(&self) -> *const T {
         NonNull::dangling().as_ptr()
@@ -59,7 +59,7 @@ impl<T> Alloc<T> for EmptyBuf<T> {
 /// assert!(buf.extend_from_slice(b"Hello").is_err());
 /// ```
 #[non_exhaustive]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Disabled;
 
 impl Disabled {

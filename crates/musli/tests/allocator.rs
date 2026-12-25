@@ -102,3 +102,25 @@ fn disabled_allocator_attribute() -> Result<()> {
 
     Ok(())
 }
+
+/// Regression test for decoding `musli_core::alloc::Vec<u32, _>` through the
+/// bitwise `storage` fast path (validates full-capacity provenance under Miri).
+#[test]
+fn alloc_vec_bitwise_storage_roundtrip() -> Result<()> {
+    let mut expected = musli::alloc::Vec::new_in(Global::new());
+    expected.extend_from_slice(&[1u32, 2, 3, 4, 5, 6, 7, 8])?;
+
+    let bytes = musli::storage::to_vec(&expected)?;
+    let decoded: musli::alloc::Vec<u32, Global> = musli::storage::from_slice(&bytes)?;
+    assert_eq!(decoded, expected);
+
+    let mut buf = musli::alloc::ArrayBuffer::new();
+    let alloc = musli::alloc::Slice::new(&mut buf);
+    let cx = context::new_in(&alloc);
+    let encoding = musli::storage::Encoding::new();
+    let decoded: musli::alloc::Vec<u32, &musli::alloc::Slice<'_>> =
+        encoding.from_slice_with(&cx, &bytes)?;
+    assert_eq!(decoded, expected);
+
+    Ok(())
+}

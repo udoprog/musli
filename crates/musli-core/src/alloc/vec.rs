@@ -62,6 +62,7 @@ where
 
     /// Coerce into a std vector.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
     pub fn into_std(self) -> Result<rust_alloc::vec::Vec<T>, Self> {
         if !A::IS_GLOBAL {
             return Err(self);
@@ -450,6 +451,34 @@ where
     pub unsafe fn from_raw_parts(buf: A::Alloc<T>, len: usize) -> Self {
         debug_assert!(len <= buf.capacity());
         Self { buf, len }
+    }
+
+    /// Returns a raw pointer to the vector's buffer, or a dangling raw pointer
+    /// valid for zero-sized reads if the vector didn't allocate.
+    ///
+    /// The caller must ensure that the vector outlives the pointer this
+    /// function returns, or else it will end up dangling. Modifying the vector
+    /// may cause its buffer to be reallocated, which would also make any
+    /// pointers to it invalid.
+    #[inline]
+    pub fn as_ptr(&self) -> *const T {
+        self.buf.as_ptr()
+    }
+
+    /// Returns an unsafe mutable pointer to the vector's buffer, or a dangling
+    /// raw pointer valid for zero-sized reads if the vector didn't allocate.
+    ///
+    /// The caller must ensure that the vector outlives the pointer this
+    /// function returns, or else it will end up dangling. Modifying the vector
+    /// may cause its buffer to be reallocated, which would also make any
+    /// pointers to it invalid.
+    ///
+    /// Unlike calling [`<[T]>::as_mut_ptr`](slice::as_mut_ptr) through
+    /// [`DerefMut`], this preserves provenance over the entire allocated
+    /// capacity, not just the initialized prefix.
+    #[inline]
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.buf.as_mut_ptr()
     }
 
     /// Forces the length of the vector to `new_len`.
@@ -897,8 +926,6 @@ impl<M, A> EncodeBytes<M> for Vec<u8, A>
 where
     A: Allocator,
 {
-    const ENCODE_BYTES_PACKED: bool = false;
-
     type EncodeBytes = [u8];
 
     #[inline]
@@ -950,8 +977,6 @@ where
     A: Allocator,
     B: Allocator + FromAllocator<A>,
 {
-    const DECODE_BYTES_PACKED: bool = false;
-
     #[inline]
     fn decode_bytes<D>(decoder: D) -> Result<Self, D::Error>
     where

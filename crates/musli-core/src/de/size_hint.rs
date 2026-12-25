@@ -1,6 +1,6 @@
 use core::fmt;
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SizeHintKind {
     /// The length isn't known.
     #[default]
@@ -28,7 +28,7 @@ enum SizeHintKind {
 /// assert!(with_capacity(SizeHint::exact(16)).capacity() >= 16);
 /// assert!(with_capacity(SizeHint::exact(usize::MAX)).capacity() >= 1024);
 /// ```
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct SizeHint {
     kind: SizeHintKind,
@@ -80,7 +80,7 @@ impl SizeHint {
     /// assert_eq!(SizeHint::exact(16).or_default(), 16);
     /// ```
     #[inline]
-    pub fn or_default(self) -> usize {
+    pub const fn or_default(self) -> usize {
         match self.kind {
             SizeHintKind::Any => 0,
             SizeHintKind::Exact(n) => n,
@@ -98,7 +98,7 @@ impl SizeHint {
     /// assert_eq!(SizeHint::exact(16).into_option(), Some(16));
     /// ```
     #[inline]
-    pub fn into_option(self) -> Option<usize> {
+    pub const fn into_option(self) -> Option<usize> {
         match self.kind {
             SizeHintKind::Any => None,
             SizeHintKind::Exact(n) => Some(n),

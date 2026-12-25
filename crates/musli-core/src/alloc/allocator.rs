@@ -16,6 +16,7 @@ where
     Self: Allocator,
 {
     /// Do not implement this trait. It is internal to Musli and will change.
+    #[doc(hidden)]
     fn __do_not_implement();
 
     /// Construct a new instance of the global allocator.
@@ -139,6 +140,7 @@ where
     Self: Copy + FromAllocator<Self>,
 {
     /// Do not implement this trait. It is internal to Musli and will change.
+    #[doc(hidden)]
     fn __do_not_implement();
 
     /// Whether the allocations returned by this allocator are backed by the

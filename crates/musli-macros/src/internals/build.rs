@@ -421,14 +421,16 @@ impl<'a> Body<'a> {
                 if let Some(span) = f.name_span {
                     cx.error_span(
                         span,
-                        format_args!("A #[{ATTR}({packing})]{singular} cannot have named fields"),
+                        format_args!("A #[{ATTR}({packing})] {singular} cannot have named fields"),
                     );
                 }
 
                 if let Some(span) = f.pattern {
                     cx.error_span(
                         span.span(),
-                        format_args!("A #[{ATTR}({packing})]{singular} cannot have field patterns"),
+                        format_args!(
+                            "A #[{ATTR}({packing})] {singular} cannot have field patterns"
+                        ),
                     );
                 }
             }
@@ -1016,15 +1018,13 @@ fn setup_field<'a>(
     if let Some(patterns) = patterns {
         match data.ident {
             Some(ident) => {
-                let colon_token;
                 let pat: syn::Pat;
 
                 if skip.is_none() {
-                    colon_token = None;
-                    pat = syn::parse_quote!(ref #ident);
-                    access = syn::parse_quote!(#ident);
+                    let var = quote::format_ident!("v{}", data.index);
+                    pat = syn::parse_quote!(ref #var);
+                    access = syn::parse_quote!(#var);
                 } else {
-                    colon_token = Some(<Token![:]>::default());
                     pat = syn::parse_quote!(_);
                     access = syn::Expr::Path(syn::ExprPath {
                         attrs: Vec::new(),
@@ -1036,7 +1036,7 @@ fn setup_field<'a>(
                 patterns.push(syn::FieldPat {
                     attrs: Vec::new(),
                     member: syn::Member::Named(ident.clone()),
-                    colon_token,
+                    colon_token: Some(<Token![:]>::default()),
                     pat: Box::new(pat),
                 });
             }

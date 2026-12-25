@@ -1,8 +1,6 @@
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 mod alloc;
-#[cfg(feature = "std")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "std")))]
 mod net;
 #[cfg(all(any(unix, windows), feature = "std"))]
 mod platform_tag;
@@ -23,6 +21,7 @@ use crate::de::{
     UnsizedVisitor, VariantDecoder,
 };
 use crate::en::{Encode, EncodeBytes, EncodePacked, Encoder, SequenceEncoder, VariantEncoder};
+use crate::mode::{Binary, DefaultMode, Text};
 use crate::{Allocator, Context};
 
 impl<M> Encode<M> for () {
@@ -63,7 +62,10 @@ where
     }
 }
 
-impl<T, M> Encode<M> for marker::PhantomData<T> {
+impl<T, M> Encode<M> for marker::PhantomData<T>
+where
+    T: ?Sized,
+{
     type Encode = Self;
 
     // PhantomData is always packed, since it is a ZST.
@@ -86,6 +88,7 @@ impl<T, M> Encode<M> for marker::PhantomData<T> {
 
 impl<'de, M, A, T> Decode<'de, M, A> for marker::PhantomData<T>
 where
+    T: ?Sized,
     A: Allocator,
 {
     // PhantomData is always packed, since it is a ZST.
@@ -749,9 +752,9 @@ enum ResultTag {
 
 impl<T, U, M> Encode<M> for Result<T, U>
 where
+    M: DefaultMode,
     T: Encode<M>,
     U: Encode<M>,
-    ResultTag: Encode<M>,
 {
     type Encode = Self;
 
@@ -762,12 +765,25 @@ where
     where
         E: Encoder<Mode = M>,
     {
-        let variant = encoder.encode_variant()?;
+        let mut variant = encoder.encode_variant()?;
+
+        let tag = match self {
+            Ok(_) => ResultTag::Ok,
+            Err(_) => ResultTag::Err,
+        };
+
+        if M::IS_TEXT {
+            variant.encode_tag()?.with_mode::<Text>().encode(&tag)?;
+        } else {
+            variant.encode_tag()?.with_mode::<Binary>().encode(&tag)?;
+        }
 
         match self {
-            Ok(ok) => variant.insert_variant(&ResultTag::Ok, ok),
-            Err(err) => variant.insert_variant(&ResultTag::Err, err),
+            Ok(ok) => variant.encode_data()?.encode(ok)?,
+            Err(err) => variant.encode_data()?.encode(err)?,
         }
+
+        variant.finish_variant()
     }
 
     #[inline]
@@ -778,10 +794,10 @@ where
 
 impl<'de, M, A, T, U> Decode<'de, M, A> for Result<T, U>
 where
+    M: DefaultMode,
     A: Allocator,
     T: Decode<'de, M, A>,
     U: Decode<'de, M, A>,
-    ResultTag: Decode<'de, M, A>,
 {
     const IS_BITWISE_DECODE: bool = false;
 
@@ -791,7 +807,11 @@ where
         D: Decoder<'de, Mode = M, Allocator = A>,
     {
         decoder.decode_variant(|variant| {
-            let tag = variant.decode_tag()?.decode()?;
+            let tag: ResultTag = if M::IS_TEXT {
+                variant.decode_tag()?.with_mode::<Text>().decode()?
+            } else {
+                variant.decode_tag()?.with_mode::<Binary>().decode()?
+            };
 
             Ok(match tag {
                 ResultTag::Ok => Ok(variant.decode_value()?.decode()?),
@@ -942,8 +962,6 @@ impl<'de, M> DecodeUnsized<'de, M> for CStr {
 }
 
 impl<M> EncodeBytes<M> for [u8] {
-    const ENCODE_BYTES_PACKED: bool = false;
-
     type EncodeBytes = [u8];
 
     #[inline]
@@ -961,8 +979,6 @@ impl<M> EncodeBytes<M> for [u8] {
 }
 
 impl<const N: usize, M> EncodeBytes<M> for [u8; N] {
-    const ENCODE_BYTES_PACKED: bool = true;
-
     type EncodeBytes = [u8; N];
 
     #[inline]
@@ -983,8 +999,6 @@ impl<'de, M, A> DecodeBytes<'de, M, A> for &'de [u8]
 where
     A: Allocator,
 {
-    const DECODE_BYTES_PACKED: bool = false;
-
     #[inline]
     fn decode_bytes<D>(decoder: D) -> Result<Self, D::Error>
     where
@@ -998,8 +1012,6 @@ impl<'de, M, A, const N: usize> DecodeBytes<'de, M, A> for [u8; N]
 where
     A: Allocator,
 {
-    const DECODE_BYTES_PACKED: bool = true;
-
     #[inline]
     fn decode_bytes<D>(decoder: D) -> Result<Self, D::Error>
     where

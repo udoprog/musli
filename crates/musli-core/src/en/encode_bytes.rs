@@ -47,15 +47,6 @@ use crate::en::Encoder;
 /// }
 /// ```
 pub trait EncodeBytes<M> {
-    /// Whether the type is packed. Packed types can be bitwise copied if the
-    /// representation of the serialization format is identical to the memory
-    /// layout of the type.
-    ///
-    /// Note that setting this to `true` has safety implications, since it
-    /// implies that assuming the type is correctly aligned it can be validly
-    /// bitwise copied when encoded. Setting it to `false` is always safe.
-    const ENCODE_BYTES_PACKED: bool = false;
-
     /// The underlying type being encoded.
     ///
     /// This is used to "peek through" types like references being encoded.
@@ -80,8 +71,6 @@ impl<T, M> EncodeBytes<M> for &T
 where
     T: ?Sized + EncodeBytes<M>,
 {
-    const ENCODE_BYTES_PACKED: bool = false;
-
     type EncodeBytes = T;
 
     #[inline]
@@ -90,6 +79,11 @@ where
         E: Encoder<Mode = M>,
     {
         (**self).encode_bytes(encoder)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        (**self).size_hint()
     }
 
     #[inline]
@@ -102,8 +96,6 @@ impl<T, M> EncodeBytes<M> for &mut T
 where
     T: ?Sized + EncodeBytes<M>,
 {
-    const ENCODE_BYTES_PACKED: bool = false;
-
     type EncodeBytes = T;
 
     #[inline]
@@ -112,6 +104,11 @@ where
         E: Encoder<Mode = M>,
     {
         (**self).encode_bytes(encoder)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        (**self).size_hint()
     }
 
     #[inline]

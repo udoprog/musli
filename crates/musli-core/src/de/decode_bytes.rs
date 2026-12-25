@@ -50,15 +50,6 @@ pub trait DecodeBytes<'de, M, A>: Sized
 where
     A: Allocator,
 {
-    /// Whether the type is packed. Packed types can be bitwise copied if the
-    /// representation of the serialization format is identical to the memory
-    /// layout of the type.
-    ///
-    /// Note that setting this to `true` has safety implications, since it
-    /// implies that assuming the type is correctly aligned it can be validly
-    /// bitwise copied when encoded. Setting it to `false` is always safe.
-    const DECODE_BYTES_PACKED: bool = false;
-
     /// Decode the given input as bytes.
     fn decode_bytes<D>(decoder: D) -> Result<Self, D::Error>
     where

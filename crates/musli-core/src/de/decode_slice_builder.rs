@@ -4,11 +4,10 @@ use crate::{Allocator, Context};
 ///
 /// # Safety
 ///
-/// Decoders write elements through the pointer returned by [`as_mut_ptr`], so
-/// this is trusted by unsafe code even though implementing it does not require
-/// `unsafe`. The implementations provided by Müsli are always safe to use. If an
-/// implementation does not uphold all of the following, decoding into it is
-/// undefined behavior:
+/// Decoders write elements through the pointer returned by [`as_mut_ptr`]. The
+/// implementations provided by Müsli are always safe to use. An implementation
+/// must uphold all of the following invariants or decoding into it is undefined
+/// behavior:
 ///
 /// * Elements are stored one after another, starting at the pointer returned by
 ///   [`as_mut_ptr`].
@@ -31,7 +30,7 @@ use crate::{Allocator, Context};
 /// [`reserve`]: DecodeSliceBuilder::reserve
 /// [`set_len`]: DecodeSliceBuilder::set_len
 /// [`with_capacity`]: DecodeSliceBuilder::with_capacity
-pub trait DecodeSliceBuilder<T, A>: Sized
+pub unsafe trait DecodeSliceBuilder<T, A>: Sized
 where
     A: Allocator,
 {

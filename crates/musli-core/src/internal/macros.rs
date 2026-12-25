@@ -55,7 +55,10 @@ macro_rules! __slice_sequence {
                 }
 
                 #[allow(unused_variables)]
-                impl<'de, M, A, T $(, $alloc)*> $crate::de::DecodeSliceBuilder<T, A> for Builder<'de, M, A, T $(, $alloc)*>
+                // SAFETY: `Vec` stores elements contiguously at `as_mut_ptr()`
+                // with full capacity provenance, preserves initialized elements
+                // across `reserve`, and only drops elements up to `len`.
+                unsafe impl<'de, M, A, T $(, $alloc)*> $crate::de::DecodeSliceBuilder<T, A> for Builder<'de, M, A, T $(, $alloc)*>
                 where
                     T: $crate::de::Decode<'de, M, A>,
                     A: $crate::alloc::Allocator,

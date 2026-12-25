@@ -8,10 +8,7 @@ use super::{Encode, EntriesEncoder, MapEncoder, SequenceEncoder, VariantEncoder,
 
 /// An outcome of a fast encode attempt.
 #[non_exhaustive]
-pub enum TryFastEncode<T, E>
-where
-    E: Encoder,
-{
+pub enum TryFastEncode<T, E> {
     /// The encode attempt was successful.
     Ok,
     /// The encode was unsupported.

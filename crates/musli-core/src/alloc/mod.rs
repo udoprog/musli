@@ -51,7 +51,7 @@ pub use self::alloc::Alloc;
 use core::fmt;
 
 /// An allocation error.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AllocError;
 
 impl fmt::Display for AllocError {

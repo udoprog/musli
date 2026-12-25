@@ -6,9 +6,9 @@ use crate::en::Encoder;
 /// "metadata" indicating when one value starts and another stops.
 ///
 /// This is typically used automatically through the `#[musli(packed)]`
-/// attribute through the [`Decode` derive].
+/// attribute through the [`Encode` derive].
 ///
-/// [`Decode` derive]: https://docs.rs/musli/latest/musli/_help/derives/
+/// [`Encode` derive]: https://docs.rs/musli/latest/musli/_help/derives/
 ///
 /// # Examples
 ///
@@ -41,8 +41,8 @@ use crate::en::Encoder;
 ///         E: Encoder,
 ///     {
 ///         let mut pack = encoder.encode_pack()?;
-///         pack.push(&self.data.0);
-///         pack.push(&self.data.1);
+///         pack.push(&self.data.0)?;
+///         pack.push(&self.data.1)?;
 ///         pack.finish_sequence()
 ///     }
 ///
@@ -53,7 +53,7 @@ use crate::en::Encoder;
 /// }
 /// ```
 pub trait EncodePacked<M> {
-    /// Encode the given output as bytes.
+    /// Encode the given output as a packed value.
     fn encode_packed<E>(&self, encoder: E) -> Result<(), E::Error>
     where
         E: Encoder<Mode = M>;
@@ -76,6 +76,11 @@ where
     {
         (**self).encode_packed(encoder)
     }
+
+    #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        (**self).size_hint()
+    }
 }
 
 impl<T, M> EncodePacked<M> for &mut T
@@ -88,5 +93,10 @@ where
         E: Encoder<Mode = M>,
     {
         (**self).encode_packed(encoder)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        (**self).size_hint()
     }
 }
