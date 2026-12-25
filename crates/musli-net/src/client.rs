@@ -42,6 +42,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use bytes::Bytes;
+use musli::alloc::Global;
 use rand::prelude::*;
 use rand::rngs::SmallRng;
 use slab::Slab;
@@ -642,7 +643,7 @@ impl Error {
     /// [`as_server_error`]: Self::as_server_error
     pub fn server_error<'de, T>(&'de self) -> Result<Option<T>>
     where
-        T: DecodeBody<'de>,
+        T: DecodeBody<'de, Global>,
     {
         let ErrorKind::Server(error) = &self.kind else {
             return Ok(None);
@@ -2622,7 +2623,7 @@ impl Handle {
     /// from.
     ///
     /// The response type of the endpoint must therefore be owned, which is
-    /// what the `for<'de> ...: DecodeBody<'de>` bound says: it decodes from
+    /// what the `for<'de> ...: DecodeBody<'de, Global>` bound says: it decodes from
     /// any buffer, so it holds on to none of them. A response declared as
     /// `type Response<'de> = User;` qualifies, one which borrows such as
     /// `type Response<'de> = UserRef<'de>;` does not compile here. For those
@@ -2700,7 +2701,7 @@ impl Handle {
     ) -> Result<<B::Endpoint as api::Endpoint>::Response<'static>>
     where
         B: api::Request,
-        for<'de> <B::Endpoint as api::Endpoint>::Response<'static>: DecodeBody<'de>,
+        for<'de> <B::Endpoint as api::Endpoint>::Response<'static>: DecodeBody<'de, Global>,
     {
         self.request()
             .body(body)
@@ -2839,7 +2840,7 @@ impl Channel {
     ) -> Result<<B::Endpoint as api::Endpoint>::Response<'static>>
     where
         B: api::Request,
-        for<'de> <B::Endpoint as api::Endpoint>::Response<'static>: DecodeBody<'de>,
+        for<'de> <B::Endpoint as api::Endpoint>::Response<'static>: DecodeBody<'de, Global>,
     {
         self.request()
             .body(body)
@@ -3236,7 +3237,7 @@ impl RawPacket {
     /// You can check if the packet is empty using [`RawPacket::is_empty`].
     pub fn decode<'this, T>(&'this self) -> Result<T>
     where
-        T: DecodeBody<'this>,
+        T: DecodeBody<'this, Global>,
     {
         if self.id == MessageId::EMPTY {
             return Err(Error::new(ErrorKind::EmptyPacket));
@@ -3492,7 +3493,7 @@ where
     #[inline]
     pub fn decode<'de>(&'de self) -> Result<T::Type<'de>>
     where
-        T::Type<'de>: DecodeBody<'de>,
+        T::Type<'de>: DecodeBody<'de, Global>,
     {
         self.decode_any()
     }
@@ -3506,7 +3507,7 @@ where
     #[inline]
     pub fn decode_any<'de, R>(&'de self) -> Result<R>
     where
-        R: DecodeBody<'de>,
+        R: DecodeBody<'de, Global>,
     {
         self.raw.decode()
     }
@@ -3525,7 +3526,7 @@ where
     #[inline]
     pub fn decode_response<'de>(&'de self) -> Result<T::Response<'de>>
     where
-        T::Response<'de>: DecodeBody<'de>,
+        T::Response<'de>: DecodeBody<'de, Global>,
     {
         self.decode_any_response()
     }
@@ -3539,7 +3540,7 @@ where
     #[inline]
     pub fn decode_any_response<'de, R>(&'de self) -> Result<R>
     where
-        R: DecodeBody<'de>,
+        R: DecodeBody<'de, Global>,
     {
         self.raw.decode()
     }
@@ -3554,7 +3555,7 @@ where
     pub fn decode_event<'de>(&'de self) -> Result<T::Event<'de>>
     where
         T: api::BroadcastWithEvent,
-        T::Event<'de>: DecodeBody<'de>,
+        T::Event<'de>: DecodeBody<'de, Global>,
     {
         self.decode_event_any()
     }
@@ -3563,7 +3564,7 @@ where
     #[inline]
     pub fn decode_event_any<'de, E>(&'de self) -> Result<E>
     where
-        E: Event<Broadcast = T> + DecodeBody<'de>,
+        E: Event<Broadcast = T> + DecodeBody<'de, Global>,
     {
         self.raw.decode()
     }

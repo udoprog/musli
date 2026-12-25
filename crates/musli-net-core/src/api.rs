@@ -8,8 +8,6 @@ use core::sync::atomic::{AtomicU16, Ordering};
 #[cfg(doc)]
 use crate::define;
 
-#[cfg(feature = "alloc")]
-use musli_core::alloc::Global;
 use musli_core::de::{Decoder, UnsizedVisitor};
 use musli_core::en::Encoder;
 use musli_core::mode::{Binary, Text};
@@ -595,36 +593,12 @@ impl<T> EncodeBody for T where T: ?Sized + Encode<Binary> + Encode<Text> {}
 /// Types which can be decoded in every mode that this crate supports.
 ///
 /// This is a blanket trait covering [`Decode`] in both the [`Binary`] and
-/// [`Text`] modes, which is what allows a message body to be decoded with any
-/// [`Format`] including [`Format::Json`].
+/// [`Text`] modes with allocator `A`, which is what allows a message body to be
+/// decoded with any [`Format`] including [`Format::Json`].
 ///
 /// Deriving [`Decode`] implements every mode and allocator, so this is
 /// implemented automatically unless the type has been restricted to a specific
 /// mode or allocator.
-///
-/// With the `alloc` feature enabled the allocator defaults to [`Global`], so
-/// the bound can be written as `DecodeBody<'de>`. Without `alloc`, specify the
-/// allocator explicitly as `DecodeBody<'de, A>`.
-#[cfg(feature = "alloc")]
-pub trait DecodeBody<'de, A = Global>
-where
-    Self: Decode<'de, Binary, A> + Decode<'de, Text, A>,
-    A: Allocator,
-{
-}
-
-/// Types which can be decoded in every mode that this crate supports.
-///
-/// This is a blanket trait covering [`Decode`] in both the [`Binary`] and
-/// [`Text`] modes, which is what allows a message body to be decoded with any
-/// [`Format`] including [`Format::Json`].
-///
-/// Deriving [`Decode`] implements every mode and allocator, so this is
-/// implemented automatically unless the type has been restricted to a specific
-/// mode or allocator.
-///
-/// With the `alloc` feature enabled the allocator defaults to `Global`.
-#[cfg(not(feature = "alloc"))]
 pub trait DecodeBody<'de, A>
 where
     Self: Decode<'de, Binary, A> + Decode<'de, Text, A>,

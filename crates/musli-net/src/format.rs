@@ -13,6 +13,7 @@ use core::str;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use musli::alloc::Global;
 use musli::reader::SliceReader;
 
 use crate::api::{
@@ -894,7 +895,7 @@ where
 /// of a single message.
 pub fn decode<'de, T>(format: Format, buf: &'de [u8], at: &mut usize) -> Result<T, Error>
 where
-    T: DecodeBody<'de>,
+    T: DecodeBody<'de, Global>,
 {
     let Some(tail) = buf.get(*at..) else {
         return Err(Error::new(Message::Overflow {
