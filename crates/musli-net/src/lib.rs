@@ -44,9 +44,11 @@
 //!   and clients to correlate messages.
 //! * [Typed request errors]. A handler can fail a request with an error the
 //!   client decodes back into its type, rather than a message it has to parse.
-//! * A [negotiable body format], so a client can pick how much schema evolution
-//!   it needs and the server adapts to it. Message envelopes never depend on
-//!   the outcome, so negotiation itself is always readable.
+//! * A [negotiable body format], identified by MIME type (such as
+//!   `application/vnd.musli.wire` or `application/json`), so a client can pick
+//!   how much schema evolution it needs and the server adapts to it. Message
+//!   envelopes never depend on the outcome, so negotiation itself is always
+//!   readable.
 //! * A [selectable socket mode], so a connection can be switched from binary
 //!   frames to text ones whose envelope is a block of `<key>: <value>` lines.
 //!   Together with [`Format::Json`] this makes the whole conversation readable
@@ -119,11 +121,11 @@
 //! `format-*` feature at once.
 //!
 //! [Channel support]: crate::web::Handle::channel
-//! [`Format::Descriptive`]: crate::api::Format::Descriptive
-//! [`Format::Json`]: crate::api::Format::Json
-//! [`Format::Packed`]: crate::api::Format::Packed
-//! [`Format::Storage`]: crate::api::Format::Storage
-//! [`Format::Wire`]: crate::api::Format::Wire
+//! [`Format::Descriptive`]: crate::Format::Descriptive
+//! [`Format::Json`]: crate::Format::Json
+//! [`Format::Packed`]: crate::Format::Packed
+//! [`Format::Storage`]: crate::Format::Storage
+//! [`Format::Wire`]: crate::Format::Wire
 //! [negotiable body format]: crate::api#wire-format
 //! [selectable socket mode]: crate::api#the-text-envelope
 //! [explicitly versioned]: crate::api#the-protocol-version
@@ -185,7 +187,10 @@ pub use self::json::Json;
 #[doc(inline)]
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
-pub use self::api::{AtomicChannelId, ChannelId, Format, MessageId, Metadata, Mode, VERSION};
+pub use self::api::{AtomicChannelId, ChannelId, MessageId, Metadata, Mode, VERSION};
+#[cfg(feature = "api")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
+pub use self::format::{Format, ParseFormatError};
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
 pub use musli_net_core as api;

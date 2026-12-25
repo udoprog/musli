@@ -15,7 +15,7 @@ use bytes::Bytes;
 use tokio::sync::oneshot;
 use tokio::time::{Duration, Instant, Interval};
 
-use crate::api::{self, ChannelId, Format, MessageId, Mode};
+use crate::api::{self, ChannelId, MessageId, Mode};
 use crate::format;
 
 use super::{
@@ -258,7 +258,7 @@ fn accessors_are_exclusive() {
             [false, false, false, false, true],
         ),
         (
-            Error::new(ErrorKind::UnknownFormat(200)),
+            Error::new(ErrorKind::UnknownFormat(String::from("application/cbor"))),
             [false, false, false, false, true],
         ),
         (Error::message("other"), [false; 5]),
@@ -305,7 +305,6 @@ fn negotiated(service: &mut Service<MockImpl>) {
         serial,
         broadcast: None,
         error: 0,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -748,7 +747,6 @@ async fn receives_while_sending() {
         serial: 0,
         broadcast: Some(<MockTick as api::Broadcast>::ID),
         error: 0,
-        format: Format::DEFAULT.to_u8(),
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -826,7 +824,6 @@ async fn channel_nobody_took_is_closed() {
         serial: 1,
         broadcast: None,
         error: 0,
-        format: 0,
         channel: ChannelId::from_u16(7),
         app: 0,
     };
@@ -844,30 +841,40 @@ async fn channel_nobody_took_is_closed() {
     assert_eq!(channel, ChannelId::from_u16(7));
 }
 
-/// A response using a format the client does not know fails its request with
-/// that, rather than as if the service had gone away.
+/// A negotiation reply echoing a MIME type the client does not know fails
+/// with a decode error.
 #[tokio::test]
-async fn unknown_format_fails_the_request() {
+async fn unknown_format_fails_negotiation() {
     let mut service = connect::<MockImpl>("mock://").build();
-    let mut rx = negotiating(&mut service).await;
-    negotiated(&mut service);
+    let _rx = negotiating(&mut service).await;
+
+    let serial = service
+        .pending
+        .iter()
+        .find_map(|(serial, pending)| {
+            matches!(pending, Pending::Negotiate { .. }).then_some(*serial)
+        })
+        .expect("A negotiation must be pending");
 
     let mut buf = Vec::new();
 
     let header = api::ResponseHeader {
         version: api::VERSION,
-        serial: 100,
+        serial,
         broadcast: None,
         error: 0,
-        format: 200,
         channel: ChannelId::NONE,
         app: 0,
     };
 
     format::encode_response_header(Mode::Binary, &mut buf, &header).unwrap();
-    assert!(service.message(Mode::Binary, Bytes::from(buf)).is_ok());
+    format::encode_negotiate_metadata(Mode::Binary, Some("application/cbor"), None, &mut buf)
+        .unwrap();
 
-    let error = rx.try_recv().unwrap().unwrap_err();
+    let error = service
+        .message(Mode::Binary, Bytes::from(buf))
+        .err()
+        .expect("Unknown negotiated MIME type must fail");
     assert!(error.is_decode(), "{error}");
     assert!(!error.is_connection_lost(), "{error}");
 }

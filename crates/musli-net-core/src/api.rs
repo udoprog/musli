@@ -24,8 +24,8 @@ use musli_core::{Allocator, Context, Decode, Encode};
 /// # History
 ///
 /// * `4` - named [`MessageId`] headers carried as length-prefixed UTF-8 in
-///   binary envelopes and verbatim in text envelopes, and numeric response
-///   error codes.
+///   binary envelopes and verbatim in text envelopes, numeric response error
+///   codes, and MIME-type format negotiation via [`Metadata::CONTENT_TYPE`].
 /// * `3` - a [`MessageId::NEGOTIATE`] request may carry [connection metadata].
 /// * `2` - a request may fail with a typed error, see [error responses], and
 ///   the handshake carries an [application version].
@@ -44,320 +44,12 @@ use musli_core::{Allocator, Context, Decode, Encode};
 /// ```
 pub const VERSION: u32 = 4;
 
-/// The serialization format used for message bodies.
-///
-/// The format is negotiated per connection, see the [negotiation protocol] for the
-/// details of how. Message *headers* are never affected by this and always use
-/// a fixed envelope, which is what makes negotiation possible in the first
-/// place.
-///
-/// The variants are ordered from least to most capable. Each capability that is
-/// dropped makes the encoding more compact:
-///
-/// | | `reorder` | `missing` | `unknown` | `self` |
-/// |-|-|-|-|-|
-/// | [`Packed`] | ✗ | ✗ | ✗ | ✗ |
-/// | [`Storage`] | ✔ | ✔ | ✗ | ✗ |
-/// | [`Wire`] | ✔ | ✔ | ✔ | ✗ |
-/// | [`Descriptive`] | ✔ | ✔ | ✔ | ✔ |
-/// | [`Json`] | ✔ | ✔ | ✔ | ✔ |
-///
-/// * `reorder` determines whether fields may be reordered in the model.
-/// * `missing` determines whether decoding tolerates missing fields, which is
-///   what allows new optional fields to be added.
-/// * `unknown` determines whether decoding can skip fields it does not know
-///   about. A format which can do this is *fully upgrade safe*, since an old
-///   peer can talk to a new one.
-/// * `self` determines whether the format is self-descriptive, so that the data
-///   can be decoded without the model.
-///
-/// [negotiation protocol]: crate#negotiating-the-format
-/// [`Packed`]: Format::Packed
-/// [`Storage`]: Format::Storage
-/// [`Wire`]: Format::Wire
-/// [`Descriptive`]: Format::Descriptive
-/// [`Json`]: Format::Json
-///
-/// # Examples
-///
-/// ```
-/// use musli_net_core::Format;
-///
-/// assert_eq!(Format::default(), Format::Wire);
-/// assert!(Format::Wire.is_upgrade_safe());
-/// assert!(!Format::Storage.is_upgrade_safe());
-/// assert!(Format::Json.is_human_readable());
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum Format {
-    /// The `musli::packed` format.
-    ///
-    /// The most compact format, but it requires that both peers use exactly the
-    /// same model. Suitable when client and server are deployed together.
-    Packed,
-    /// The `musli::storage` format.
-    ///
-    /// Tolerates missing fields, but cannot skip fields it does not know about.
-    Storage,
-    /// The `musli::wire` format.
-    ///
-    /// Fully upgrade safe, so peers built against different versions of the
-    /// model can talk to each other. This is the default.
-    Wire,
-    /// The `musli::descriptive` format.
-    ///
-    /// Fully upgrade safe and self-descriptive, at the cost of a larger
-    /// payload.
-    Descriptive,
-    /// The `musli::json` format.
-    ///
-    /// Human readable, which is useful when the traffic has to be inspected by
-    /// hand. Encoded using the [`Text`] mode so that fields are keyed by name.
-    ///
-    /// [`Text`]: musli_core::mode::Text
-    Json,
-}
-
-impl Format {
-    /// The default format, which is [`Format::Wire`].
-    ///
-    /// This is used by a client which has not picked a format, and by a server
-    /// for a connection which has not negotiated one.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert_eq!(Format::DEFAULT, Format::Wire);
-    /// ```
-    pub const DEFAULT: Self = Self::Wire;
-
-    /// Every format in order of increasing capability.
-    ///
-    /// Note that a runtime build may only support a subset of these formats.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert!(Format::ALL.contains(&Format::Json));
-    /// ```
-    pub const ALL: &'static [Format] = &[
-        Format::Packed,
-        Format::Storage,
-        Format::Wire,
-        Format::Descriptive,
-        Format::Json,
-    ];
-
-    /// Get the stable identifier used for this format on the wire.
-    ///
-    /// Zero is never used, so it is available to indicate an absent format.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert_eq!(Format::Wire.to_u8(), 3);
-    /// assert_eq!(Format::from_u8(3), Some(Format::Wire));
-    /// ```
-    #[inline]
-    pub const fn to_u8(self) -> u8 {
-        match self {
-            Format::Packed => 1,
-            Format::Storage => 2,
-            Format::Wire => 3,
-            Format::Descriptive => 4,
-            Format::Json => 5,
-        }
-    }
-
-    /// Construct a format from the stable identifier used on the wire.
-    ///
-    /// Returns `None` if the identifier is not known, which is how a peer
-    /// built against an older version of this crate reports a format it has
-    /// never heard of.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert_eq!(Format::from_u8(1), Some(Format::Packed));
-    /// assert_eq!(Format::from_u8(0), None);
-    /// assert_eq!(Format::from_u8(200), None);
-    /// ```
-    #[inline]
-    pub const fn from_u8(id: u8) -> Option<Self> {
-        match id {
-            1 => Some(Format::Packed),
-            2 => Some(Format::Storage),
-            3 => Some(Format::Wire),
-            4 => Some(Format::Descriptive),
-            5 => Some(Format::Json),
-            _ => None,
-        }
-    }
-
-    /// The name of the format.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert_eq!(Format::Wire.name(), "wire");
-    /// ```
-    #[inline]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Format::Packed => "packed",
-            Format::Storage => "storage",
-            Format::Wire => "wire",
-            Format::Descriptive => "descriptive",
-            Format::Json => "json",
-        }
-    }
-
-    /// Test if the format can skip over unknown fields, making it fully upgrade
-    /// safe.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert!(Format::Wire.is_upgrade_safe());
-    /// assert!(!Format::Packed.is_upgrade_safe());
-    /// ```
-    #[inline]
-    pub const fn is_upgrade_safe(self) -> bool {
-        matches!(self, Format::Wire | Format::Descriptive | Format::Json)
-    }
-
-    /// Test if the format is self-descriptive, so that data can be decoded
-    /// without access to the model.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert!(Format::Descriptive.is_self_descriptive());
-    /// assert!(!Format::Wire.is_self_descriptive());
-    /// ```
-    #[inline]
-    pub const fn is_self_descriptive(self) -> bool {
-        matches!(self, Format::Descriptive | Format::Json)
-    }
-
-    /// Test if the format produces output which is meant to be read by humans.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert!(Format::Json.is_human_readable());
-    /// assert!(!Format::Wire.is_human_readable());
-    /// ```
-    #[inline]
-    pub const fn is_human_readable(self) -> bool {
-        matches!(self, Format::Json)
-    }
-}
-
-impl Default for Format {
-    /// Construct the default format, which is [`Format::DEFAULT`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert_eq!(Format::default(), Format::Wire);
-    /// ```
-    #[inline]
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-impl fmt::Display for Format {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-/// The error returned when parsing a [`Format`] from a string which is not the
-/// [`name`] of any format.
-///
-/// [`name`]: Format::name
-///
-/// # Examples
-///
-/// ```
-/// use musli_net_core::Format;
-///
-/// let error = "yaml".parse::<Format>().unwrap_err();
-/// assert_eq!(error.to_string(), "unknown format, expected one of: packed, storage, wire, descriptive, json");
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ParseFormatError {
-    _private: (),
-}
-
-impl fmt::Display for ParseFormatError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("unknown format, expected one of: packed, storage, wire, descriptive, json")
-    }
-}
-
-impl core::error::Error for ParseFormatError {}
-
-impl FromStr for Format {
-    type Err = ParseFormatError;
-
-    /// Parse a format from exactly what its [`Display`] implementation and
-    /// [`Format::name`] produce.
-    ///
-    /// Matching is case sensitive and does not trim whitespace.
-    ///
-    /// [`Display`]: fmt::Display
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::Format;
-    ///
-    /// assert_eq!("wire".parse::<Format>(), Ok(Format::Wire));
-    /// assert!("Wire".parse::<Format>().is_err());
-    ///
-    /// for format in Format::ALL {
-    ///     assert_eq!(format.to_string().parse::<Format>(), Ok(*format));
-    /// }
-    /// ```
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        for &format in Self::ALL {
-            if format.name() == s {
-                return Ok(format);
-            }
-        }
-
-        Err(ParseFormatError { _private: () })
-    }
-}
-
 /// How a socket frames the messages it carries.
 ///
 /// This picks between the two shapes a message can have on the wire. It is
-/// orthogonal to the [`Format`] which bodies are encoded with, except that
-/// [`Mode::Text`] requires a human readable one, see the [text envelope].
+/// orthogonal to the body format negotiated for the connection, except that
+/// [`Mode::Text`] requires a human-readable body format, see the [text
+/// envelope].
 ///
 /// [text envelope]: crate#the-text-envelope
 ///
@@ -384,8 +76,8 @@ pub enum Mode {
     ///
     /// The whole frame is human readable, which is what makes it possible to
     /// read the traffic in a browser inspector or a proxy. Since the body is
-    /// part of that frame it has to be human readable too, so this requires a
-    /// [`Format`] for which [`Format::is_human_readable`] holds.
+    /// part of that frame it has to be valid UTF-8 too, so this requires a
+    /// human-readable body format such as `application/json`.
     Text,
 }
 
@@ -445,28 +137,6 @@ impl Mode {
     #[inline]
     pub const fn is_text(self) -> bool {
         matches!(self, Mode::Text)
-    }
-
-    /// Test if `format` can be used for message bodies in this mode.
-    ///
-    /// A text frame has to be valid UTF-8 in its entirety, so a mode which
-    /// uses them can only carry bodies which are human readable.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use musli_net_core::{Format, Mode};
-    ///
-    /// assert!(Mode::Binary.accepts(Format::Wire));
-    /// assert!(Mode::Text.accepts(Format::Json));
-    /// assert!(!Mode::Text.accepts(Format::Wire));
-    /// ```
-    #[inline]
-    pub const fn accepts(self, format: Format) -> bool {
-        match self {
-            Mode::Binary => true,
-            Mode::Text => format.is_human_readable(),
-        }
     }
 
     /// A dense index for the mode, so that it can be kept in an atomic.
@@ -577,8 +247,8 @@ impl FromStr for Mode {
 /// Types which can be encoded in every mode that this crate supports.
 ///
 /// This is a blanket trait covering [`Encode`] in both the [`Binary`] and
-/// [`Text`] modes, which is what allows a message body to be encoded with any
-/// [`Format`] including [`Format::Json`].
+/// [`Text`] modes, which allows a message body to be encoded with both binary
+/// and human-readable text formats.
 ///
 /// Deriving [`Encode`] implements every mode, so this is implemented
 /// automatically unless the type has been restricted to a specific mode.
@@ -593,8 +263,8 @@ impl<T> EncodeBody for T where T: ?Sized + Encode<Binary> + Encode<Text> {}
 /// Types which can be decoded in every mode that this crate supports.
 ///
 /// This is a blanket trait covering [`Decode`] in both the [`Binary`] and
-/// [`Text`] modes with allocator `A`, which is what allows a message body to be
-/// decoded with any [`Format`] including [`Format::Json`].
+/// [`Text`] modes with allocator `A`, which allows a message body to be decoded
+/// with both binary and human-readable text formats.
 ///
 /// Deriving [`Decode`] implements every mode and allocator, so this is
 /// implemented automatically unless the type has been restricted to a specific
@@ -1390,8 +1060,8 @@ impl MessageId {
     /// The first message the server sends to indicate that a connection is open.
     pub const SERVER_HELLO: Self = Self::const_new("$hello");
 
-    /// A request from the client to use a particular [`Format`] for the
-    /// remainder of the connection.
+    /// A request from the client to negotiate the connection's body format and
+    /// state connection metadata.
     ///
     /// See the [negotiation protocol] for how this is used.
     ///
@@ -1631,9 +1301,6 @@ pub struct ResponseHeader {
     /// If non-zero, the response is an error and this says what its body
     /// carries, see [error responses](crate#error-responses).
     pub error: u8,
-    /// The [`Format`] the body of this response is encoded with, as given by
-    /// [`Format::to_u8`]. Zero if the response carries no body.
-    pub format: u8,
     /// The channel over which the response will be sent.
     pub channel: ChannelId,
     /// The application version the server states, see [application
@@ -1750,6 +1417,12 @@ pub struct Metadata {
 
 #[cfg(feature = "alloc")]
 impl Metadata {
+    /// The reserved protocol metadata key used to negotiate the body MIME type
+    /// during [`MessageId::NEGOTIATE`].
+    ///
+    /// See [negotiating the format](crate#negotiating-the-format).
+    pub const CONTENT_TYPE: &'static str = "$content-type";
+
     /// The longest name a [`Metadata`] entry may have, in bytes.
     pub const MAX_NAME: usize = 255;
 
@@ -1765,6 +1438,13 @@ impl Metadata {
     /// The bytes an entry costs on top of its name and value, which is the same
     /// in both modes: `u8` + `u16` lengths in binary, `": "` + `"\n"` in text.
     pub const ENTRY_OVERHEAD: usize = 3;
+
+    /// Test if `value` is a valid metadata value (UTF-8 without control
+    /// characters and at most [`Metadata::MAX_VALUE`] bytes).
+    #[inline]
+    pub fn is_valid_value(value: &str) -> bool {
+        is_metadata_value(value)
+    }
 
     /// Construct empty metadata.
     #[inline]
@@ -1969,9 +1649,6 @@ pub struct RequestHeader {
     pub serial: u32,
     /// The kind of the request.
     pub id: Option<MessageId>,
-    /// The [`Format`] the body of this request is encoded with, as given by
-    /// [`Format::to_u8`]. Zero if the request carries no body.
-    pub format: u8,
     /// The channel over which the request was received.
     pub channel: ChannelId,
     /// The application version the client states, see [application
@@ -1987,16 +1664,7 @@ mod from_str_tests {
     #[cfg(feature = "alloc")]
     use alloc::string::ToString;
 
-    use super::{Format, Mode};
-
-    #[test]
-    fn format_round_trips() {
-        for &format in Format::ALL {
-            assert_eq!(format.name().parse::<Format>(), Ok(format));
-            #[cfg(feature = "alloc")]
-            assert_eq!(format.to_string().parse::<Format>(), Ok(format));
-        }
-    }
+    use super::Mode;
 
     #[test]
     fn mode_round_trips() {
@@ -2004,15 +1672,6 @@ mod from_str_tests {
             assert_eq!(mode.name().parse::<Mode>(), Ok(mode));
             #[cfg(feature = "alloc")]
             assert_eq!(mode.to_string().parse::<Mode>(), Ok(mode));
-        }
-    }
-
-    #[test]
-    fn format_rejects() {
-        for s in [
-            "", " wire", "wire ", "Wire", "WIRE", "json\n", "binary", "w", "wire\0",
-        ] {
-            assert!(s.parse::<Format>().is_err(), "{s:?}");
         }
     }
 

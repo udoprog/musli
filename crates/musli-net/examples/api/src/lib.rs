@@ -42,7 +42,7 @@ musli_net_core::define! {
         type Event<'de> = TickEvent<'de>;
         impl<'de> Event for TickEvent<'de>;
         // NB: `EncodeBody` covers every mode a body can be encoded in, which
-        // is what allows this event to be sent using any `api::Format`. A
+        // is what allows this event to be sent using any negotiated format. A
         // generic body has to ask for it explicitly, while a plain
         // `#[derive(Encode)]` type gets it for free.
         impl<S> Event for OwnedTickEvent<S> where S: AsRef<str> + EncodeBody;

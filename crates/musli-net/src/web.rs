@@ -170,8 +170,8 @@ use std::collections::hash_map::{Entry, HashMap};
 use musli::alloc::Global;
 use slab::Slab;
 
-use crate::api::{self, ChannelId, DecodeBody, Event, Format, MessageId, Mode};
-use crate::format;
+use crate::api::{self, ChannelId, DecodeBody, Event, MessageId, Mode};
+use crate::format::{self, Format};
 
 #[cfg(test)]
 mod tests;
@@ -824,7 +824,7 @@ enum ErrorKind {
     Cancelled,
     Message(String),
     Server(ServerError),
-    UnknownFormat(u8),
+    UnknownFormat(String),
     DecodeResponseHeader(format::Error),
     DecodeErrorMessage(format::Error),
     DecodePacket(format::Error),
@@ -843,10 +843,9 @@ impl fmt::Display for Error {
             ErrorKind::Cancelled => write!(f, "Request cancelled"),
             ErrorKind::Message(message) => write!(f, "{message}"),
             ErrorKind::Server(error) => write!(f, "Server error: {}", error.message),
-            ErrorKind::UnknownFormat(format) => write!(
-                f,
-                "Server used unknown format id {format} for a message body"
-            ),
+            ErrorKind::UnknownFormat(format) => {
+                write!(f, "Server negotiated unknown format `{format}`")
+            }
             ErrorKind::DecodeResponseHeader(..) => {
                 write!(f, "Encoding error when decoding response header")
             }
@@ -1178,9 +1177,9 @@ where
     /// [`Format::Json`]:
     ///
     /// ```
-    /// use musli_net::api::{Format, Mode};
+    /// use musli_net::{Format, Mode, format};
     ///
-    /// assert!(Mode::Text.accepts(Format::Json));
+    /// assert!(format::mode_accepts(Mode::Text, Format::Json));
     /// ```
     ///
     /// Like the format, the mode is settled with the server once the connection
@@ -1570,7 +1569,6 @@ where
             version: api::VERSION,
             serial,
             id: Some(<T::Endpoint as api::Endpoint>::ID),
-            format: format.to_u8(),
             channel,
             app: 0,
         };
@@ -1599,8 +1597,6 @@ where
             version: api::VERSION,
             serial,
             id: Some(MessageId::CONNECT),
-            // NB: Carries no body.
-            format: 0,
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -1641,7 +1637,6 @@ where
             version: api::VERSION,
             serial,
             id: Some(MessageId::NEGOTIATE),
-            format: format.to_u8(),
             channel: ChannelId::NONE,
             app: self.app,
         };
@@ -1652,10 +1647,13 @@ where
             format::encode_request_header(mode, &mut *out, &header)
                 .map_err(Error::encoding_header)?;
 
-            if let Some(metadata) = &metadata {
-                format::encode_metadata(mode, &mut *out, metadata)
-                    .map_err(Error::encoding_metadata)?;
-            }
+            format::encode_negotiate_metadata(
+                mode,
+                Some(format.mime_type()),
+                metadata.as_ref(),
+                &mut *out,
+            )
+            .map_err(Error::encoding_metadata)?;
 
             tracing::debug!(?format, ?mode, "Requesting format");
             Ok(())
@@ -1696,8 +1694,6 @@ where
             version: api::VERSION,
             serial: 0,
             id: Some(MessageId::DISCONNECT),
-            // NB: Carries no body.
-            format: 0,
             channel,
             app: 0,
         };
@@ -1738,21 +1734,12 @@ where
         self.message(Mode::Text, buf)
     }
 
-    /// Resolve the format a message body is encoded with from its envelope.
-    fn body_format(header: &api::ResponseHeader) -> Result<Format> {
-        let Some(format) = Format::from_u8(header.format) else {
-            return Err(Error::new(ErrorKind::UnknownFormat(header.format)));
-        };
-
-        Ok(format)
-    }
-
     /// Decode the body of an error response, whose `error` header is `code`.
     ///
     /// An error code which carries no message is reported with `unsupported`.
     fn server_error(
         code: u8,
-        header: &api::ResponseHeader,
+        format: Format,
         buf: &[u8],
         mut at: usize,
         unsupported: &str,
@@ -1762,8 +1749,6 @@ where
             api::ResponseHeader::TYPED_ERROR_MESSAGE => true,
             _ => return Ok(ServerError::message(unsupported)),
         };
-
-        let format = Self::body_format(header)?;
 
         let error: api::ErrorMessage<'_> =
             format::decode(format, buf, &mut at).map_err(Error::decode_error_message)?;
@@ -1837,12 +1822,14 @@ where
                 return Ok(());
             }
 
+            let format = self.format.get();
+
             // NB: Worked out before any listener is queued, since a listener
             // which is left in the queue is called with the next broadcast.
             let result = if header.error != 0 {
                 Err(Self::server_error(
                     header.error,
-                    &header,
+                    format,
                     &buf,
                     at,
                     "Unsupported broadcast",
@@ -1852,7 +1839,7 @@ where
                     buf: Some(buf.clone()),
                     at: Cell::new(at),
                     id: broadcast,
-                    format: Self::body_format(&header)?,
+                    format,
                     channel: header.channel,
                 })
             };
@@ -1873,9 +1860,15 @@ where
 
             if let Some(p) = p {
                 if header.error != 0 {
+                    let error_format = if p.callback.as_negotiate().is_some() {
+                        Format::DEFAULT
+                    } else {
+                        self.format.get()
+                    };
+
                     let error = match Self::server_error(
                         header.error,
-                        &header,
+                        error_format,
                         &buf,
                         at,
                         "Unsupported request",
@@ -1921,11 +1914,24 @@ where
                             return Ok(());
                         };
 
-                        // NB: Trust the format the server echoed back over the
-                        // one that was asked for, so that a server which
-                        // downgrades is honored. The mode is read off the frame
-                        // for the same reason.
-                        let accepted = Format::from_u8(header.format).unwrap_or(requested);
+                        // NB: Trust the `$content-type` the server echoed back
+                        // over the one that was asked for, so that a server
+                        // which settles on another format is honored. The mode
+                        // is read off the frame for the same reason.
+                        let (server_mime, _) = format::decode_negotiate_metadata(
+                            mode,
+                            buf.get(at..).unwrap_or_default(),
+                        )
+                        .map_err(Error::decode_response_header)?;
+
+                        let accepted = match server_mime {
+                            Some(mime) => match Format::from_mime_type(&mime) {
+                                Some(format) => format,
+                                None => return Err(Error::new(ErrorKind::UnknownFormat(mime))),
+                            },
+                            None => requested,
+                        };
+
                         tracing::debug!(?accepted, ?mode, "Format negotiated");
                         self.format.set(accepted);
                         self.mode.set(mode);
@@ -1949,19 +1955,11 @@ where
                             return Ok(());
                         };
 
-                        let format = match Self::body_format(&header) {
-                            Ok(format) => format,
-                            Err(error) => {
-                                p.callback.error(error);
-                                return Ok(());
-                            }
-                        };
-
                         let packet = RawPacket {
                             id: p.id,
                             buf: Some(buf),
                             at: Cell::new(at),
-                            format,
+                            format: self.format.get(),
                             channel: header.channel,
                         };
 
@@ -3924,7 +3922,7 @@ impl RawPacket {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::Format;
+    /// use musli_net::Format;
     /// use musli_net::web::RawPacket;
     ///
     /// let packet = RawPacket::empty();

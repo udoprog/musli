@@ -12,7 +12,7 @@ codecs and framework integrations live in [musli-net](https://docs.rs/musli-net)
 which re-exports this crate as `api`.
 
 * Typed endpoints, requests, responses and broadcasts through [`define!`].
-* Wire protocol identifiers, headers, metadata and format/mode descriptors.
+* Wire protocol identifiers, headers, metadata and socket mode descriptors.
 * Zero codec or framework dependencies — only `musli-core` and `musli-net-macros`.
 
 Everything except `Metadata` and `MetadataError` is available in pure `no_std`
