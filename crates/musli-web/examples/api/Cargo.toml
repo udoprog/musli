@@ -1,8 +1,0 @@
-[package]
-name = "musli-web-api-example"
-edition = "2024"
-publish = false
-
-[dependencies]
-musli = { path = "../../../../crates/musli" }
-musli-web = { path = "../..", features = ["api"] }

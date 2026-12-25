@@ -1,0 +1,29 @@
+[package]
+name = "musli-net-macros"
+version = "0.7.1"
+authors = ["John-John Tedro <udoprog@tedro.se>"]
+edition = "2024"
+rust-version = "1.85"
+description = """
+Macros for Müsli net.
+"""
+documentation = "https://docs.rs/musli-net-macros"
+readme = "README.md"
+repository = "https://github.com/udoprog/musli"
+license = "MIT OR Apache-2.0"
+keywords = ["no_std", "serialization", "zerocopy"]
+categories = ["encoding", "no-std", "no-std::no-alloc"]
+
+[lib]
+proc-macro = true
+path = "src/lib.rs"
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = { version = "1.0.47", default-features = false }
+syn = { version = "3.0.10", features = ["full", "extra-traits"] }
+
+[dev-dependencies]
+trybuild = "1.0.128"
+musli = { path = "../musli" }
+musli-net = { path = "../musli-net", features = ["api"] }

@@ -11,9 +11,9 @@ members = [
     "tests-core",
     "tools",
     "no-std",
-    "crates/musli-web/examples/server",
-    "crates/musli-web/examples/client",
-    "crates/musli-web/examples/api",
+    "crates/musli-net/examples/server",
+    "crates/musli-net/examples/client",
+    "crates/musli-net/examples/api",
 ]
 
 default-members = [

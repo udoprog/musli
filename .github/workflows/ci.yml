@@ -25,7 +25,7 @@ jobs:
     - uses: dtolnay/rust-toolchain@1.85
     - uses: Swatinem/rust-cache@v2
     - run: cargo build --lib -p musli --features test
-    - run: cargo build --lib -p musli-web --features test
+    - run: cargo build --lib -p musli-net --features test
 
   test:
     runs-on: ubuntu-latest
@@ -207,9 +207,9 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
-    - run: cargo check --lib -p musli-web --no-default-features --features ${{matrix.features}}
-    - run: cargo check --lib -p musli-web --no-default-features --features ${{matrix.features}},alloc
-    - run: cargo check --lib -p musli-web --no-default-features --features ${{matrix.features}},std
+    - run: cargo check --lib -p musli-net --no-default-features --features ${{matrix.features}}
+    - run: cargo check --lib -p musli-net --no-default-features --features ${{matrix.features}},alloc
+    - run: cargo check --lib -p musli-net --no-default-features --features ${{matrix.features}},std
 
   recursive:
     runs-on: ubuntu-latest
