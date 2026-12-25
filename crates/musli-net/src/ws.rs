@@ -355,6 +355,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
+use musli::alloc::Global;
 use rand::prelude::*;
 use rand::rngs::SmallRng;
 use tokio::task::{self, JoinError, JoinSet};
@@ -3895,7 +3896,7 @@ impl<'de> Incoming<'de> {
     #[inline]
     pub fn read<T>(&mut self) -> Option<T>
     where
-        T: DecodeBody<'de>,
+        T: DecodeBody<'de, Global>,
     {
         match format::decode(self.format, self.buf, &mut self.at) {
             Ok(value) => Some(value),

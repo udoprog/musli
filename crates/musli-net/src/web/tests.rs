@@ -2734,7 +2734,7 @@ impl CountingWaker {
 
 fn poll_call<T>(call: &mut Call<T>, waker: &Waker) -> Poll<Result<T>>
 where
-    for<'de> T: DecodeBody<'de>,
+    for<'de> T: DecodeBody<'de, Global>,
 {
     Pin::new(call).poll(&mut Context::from_waker(waker))
 }
@@ -2743,7 +2743,7 @@ where
 #[track_caller]
 fn ready<T>(call: &mut Call<T>) -> Result<T>
 where
-    for<'de> T: DecodeBody<'de>,
+    for<'de> T: DecodeBody<'de, Global>,
 {
     let (_, waker) = CountingWaker::new();
 

@@ -15,8 +15,7 @@
 //! Everything except [`Metadata`] and [`MetadataError`] is available in pure
 //! `no_std` without `alloc`, including [`define!`], [`Endpoint`], [`Request`],
 //! [`Broadcast`], and [`DecodeBody`]. Enable `alloc` (included in the default
-//! `std` feature) for [`Metadata`] and the default `Global` allocator parameter
-//! on [`DecodeBody`].
+//! `std` feature) for [`Metadata`] and [`MetadataError`].
 //!
 //! Core is versioned independently of the runtime integrations. Public Rust
 //! types and methods follow semantic versioning; hidden macro support is tied

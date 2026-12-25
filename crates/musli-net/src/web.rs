@@ -167,6 +167,7 @@ use alloc::vec::Vec;
 
 use std::collections::hash_map::{Entry, HashMap};
 
+use musli::alloc::Global;
 use slab::Slab;
 
 use crate::api::{self, ChannelId, DecodeBody, Event, Format, MessageId, Mode};
@@ -721,7 +722,7 @@ impl Error {
     /// [`as_server_error`]: Self::as_server_error
     pub fn server_error<'de, T>(&'de self) -> Result<Option<T>>
     where
-        T: DecodeBody<'de>,
+        T: DecodeBody<'de, Global>,
     {
         let ErrorKind::Server(error) = &self.kind else {
             return Ok(None);
@@ -3198,7 +3199,7 @@ impl<T> Call<T> {
 
 impl<T> Future for Call<T>
 where
-    for<'de> T: DecodeBody<'de>,
+    for<'de> T: DecodeBody<'de, Global>,
 {
     type Output = Result<T>;
 
@@ -3990,7 +3991,7 @@ impl RawPacket {
     /// You can check if the packet is empty using [`RawPacket::is_empty`].
     pub fn decode<'this, T>(&'this self) -> Result<T>
     where
-        T: DecodeBody<'this>,
+        T: DecodeBody<'this, Global>,
     {
         if self.id == MessageId::EMPTY {
             return Err(Error::new(ErrorKind::EmptyPacket));
@@ -4243,7 +4244,7 @@ where
     /// You can check if the packet is empty using [`Packet::is_empty`].
     pub fn decode<'de>(&'de self) -> Result<T::Type<'de>>
     where
-        T::Type<'de>: DecodeBody<'de>,
+        T::Type<'de>: DecodeBody<'de, Global>,
     {
         self.decode_any()
     }
@@ -4256,7 +4257,7 @@ where
     /// You can check if the packet is empty using [`Packet::is_empty`].
     pub fn decode_any<'de, R>(&'de self) -> Result<R>
     where
-        R: DecodeBody<'de>,
+        R: DecodeBody<'de, Global>,
     {
         self.raw.decode()
     }
@@ -4274,7 +4275,7 @@ where
     /// You can check if the packet is empty using [`Packet::is_empty`].
     pub fn decode_response<'de>(&'de self) -> Result<T::Response<'de>>
     where
-        T::Response<'de>: DecodeBody<'de>,
+        T::Response<'de>: DecodeBody<'de, Global>,
     {
         self.decode_any_response()
     }
@@ -4287,7 +4288,7 @@ where
     /// You can check if the packet is empty using [`Packet::is_empty`].
     pub fn decode_any_response<'de, R>(&'de self) -> Result<R>
     where
-        R: DecodeBody<'de>,
+        R: DecodeBody<'de, Global>,
     {
         self.raw.decode()
     }
@@ -4301,7 +4302,7 @@ where
     pub fn decode_event<'de>(&'de self) -> Result<T::Event<'de>>
     where
         T: api::BroadcastWithEvent,
-        T::Event<'de>: DecodeBody<'de>,
+        T::Event<'de>: DecodeBody<'de, Global>,
     {
         self.decode_event_any()
     }
@@ -4309,7 +4310,7 @@ where
     /// Decode any event related to a broadcast.
     pub fn decode_event_any<'de, E>(&'de self) -> Result<E>
     where
-        E: Event<Broadcast = T> + DecodeBody<'de>,
+        E: Event<Broadcast = T> + DecodeBody<'de, Global>,
     {
         self.raw.decode()
     }
@@ -4640,7 +4641,7 @@ where
     /// component goes away, so the request is not cancelled with it.
     ///
     /// The response type of the endpoint must be owned, which is what the
-    /// `for<'de> ...: DecodeBody<'de>` bound says: it decodes from any buffer,
+    /// `for<'de> ...: DecodeBody<'de, Global>` bound says: it decodes from any buffer,
     /// so it holds on to none of them. A response declared as `type
     /// Response<'de> = User;` qualifies, one which borrows such as `type
     /// Response<'de> = UserRef<'de>;` does not compile here. For those use
@@ -4751,7 +4752,7 @@ where
     pub fn call<B>(&self, body: B) -> Call<<B::Endpoint as api::Endpoint>::Response<'static>>
     where
         B: api::Request,
-        for<'de> <B::Endpoint as api::Endpoint>::Response<'static>: DecodeBody<'de>,
+        for<'de> <B::Endpoint as api::Endpoint>::Response<'static>: DecodeBody<'de, Global>,
     {
         Call::send(self.request().body(body))
     }
@@ -5507,7 +5508,7 @@ where
     pub fn call<B>(&self, body: B) -> Call<<B::Endpoint as api::Endpoint>::Response<'static>>
     where
         B: api::Request,
-        for<'de> <B::Endpoint as api::Endpoint>::Response<'static>: DecodeBody<'de>,
+        for<'de> <B::Endpoint as api::Endpoint>::Response<'static>: DecodeBody<'de, Global>,
     {
         Call::send(self.request().body(body))
     }
