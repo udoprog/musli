@@ -1,293 +1,3 @@
-//! Shared traits for defining API types.
-//!
-//! # Wire format
-//!
-//! Every websocket message consists of a fixed *envelope* followed by an
-//! optional *body*:
-//!
-//! ```text
-//! +--------------------------+--------------------------------+
-//! | envelope (api::Mode)     | body (negotiated api::Format)  |
-//! +--------------------------+--------------------------------+
-//! ```
-//!
-//! The envelope is a block of *headers*: a [`RequestHeader`] for messages sent
-//! by the client and a [`ResponseHeader`] for messages sent by the server. How
-//! it is spelled is decided by the [`Mode`] the socket runs in and never
-//! changes with the negotiated format. This is what makes the format negotiable
-//! at all, since both peers can always read the envelope regardless of what
-//! they have agreed on for bodies.
-//!
-//! The body is encoded with the [`Format`] identified by the `format` header of
-//! the envelope, so every message is self-describing in this respect. A `format`
-//! of zero means the message carries no body.
-//!
-//! # The protocol version
-//!
-//! Every envelope states the version of the wire protocol it was written
-//! against in its `version` header, and a peer refuses an envelope which states
-//! anything other than [`VERSION`]. The very first message each side sees
-//! carries it — [`MessageId::SERVER_HELLO`] for the client and
-//! [`MessageId::NEGOTIATE`] for the server — so a session between peers which
-//! do not speak the same protocol is rejected before either of them has acted
-//! on anything the other said.
-//!
-//! This is what a header being unknown is measured against. A version bump is
-//! the deliberate way to change what the envelope may contain, so an unknown
-//! header arriving under a version we do accept means something has gone wrong
-//! that neither peer planned for, which is why it is refused outright rather
-//! than skipped.
-//!
-//! # Headers
-//!
-//! Every header carries either an unsigned integer or a [`MessageId`] and is
-//! addressed by a name. An absent integer header reads as zero and an absent
-//! [`MessageId`] header reads as `None`, and headers may arrive in any order,
-//! so a message which has no use for a header simply does not write one.
-//!
-//! Both spellings are *self-delimiting*: a reader can find the end of a header
-//! it has never seen without understanding what it means. That is deliberate,
-//! and it is what makes the next rule possible.
-//!
-//! **A header which this build does not know about is refused.** It is read,
-//! stepped over so that the position of everything after it is still known, and
-//! then reported as an error which tears the connection down. A peer writing a
-//! header we have never seen is a peer speaking a protocol we do not have, and
-//! acting on the part of the message we happen to recognize would mean acting
-//! on a message we have not actually understood.
-//!
-//! A version which does not match is reported ahead of an unknown header, since
-//! the version is what explains the header.
-//!
-//! # The binary envelope
-//!
-//! In [`Mode::Binary`] each header is a tag byte followed by its value, and a
-//! tag byte of zero ends the block:
-//!
-//! ```text
-//! +-----+---------------------+     +-----+
-//! | tag | value (1/2/4/bytes) | ... |  0  |
-//! +-----+---------------------+     +-----+
-//! ```
-//!
-//! The low six bits of the tag are the header's id, which is never zero. The
-//! top two bits say how the value is encoded:
-//!
-//! * `0` - one byte unsigned integer
-//! * `1` - two byte little endian unsigned integer
-//! * `2` - four byte little endian unsigned integer
-//! * `3` - one byte length followed by that many UTF-8 bytes
-//!
-//! This is what lets an unknown header be stepped over. An integer value is
-//! written in the narrowest of classes `0..=2` which holds it, so a small value
-//! costs no more than it has to.
-//!
-//! # The text envelope
-//!
-//! In [`Mode::Text`] the envelope is instead a block of `<key>: <value>` lines
-//! terminated by an empty line, carried in a text frame:
-//!
-//! ```text
-//! version: 4
-//! serial: 1
-//! id: Hello
-//! format: 5
-//! channel: 0
-//! app: 0
-//!
-//! {"message":"Hello!"}
-//! ```
-//!
-//! Every header is written, in the order it is declared, with integer values in
-//! decimal and [`MessageId`] values verbatim (empty when absent). Being
-//! explicit is worth more than being terse in a spelling meant to be read by
-//! people, so a header which is zero or absent is written out too.
-//!
-//! Nothing about the message is otherwise different, which means the mode only
-//! decides how the frame is *spelled*. Since a text frame has to be valid UTF-8
-//! in its entirety the body has to be human readable too, so [`Mode::Text`]
-//! requires a [`Format`] for which [`Format::is_human_readable`] holds. This is
-//! what [`Mode::accepts`] tests.
-//!
-//! # Negotiating the mode
-//!
-//! Unlike the format, the mode is never carried in a field. The frame type
-//! *is* the mode, so a peer can always tell which envelope it is looking at,
-//! and a message can be read before anything has been agreed on.
-//!
-//! A client sends its [`MessageId::NEGOTIATE`] request in the mode it wants,
-//! and the server replies in the mode it settled on. A server which is asked
-//! for [`Mode::Text`] together with a format it cannot carry that way settles
-//! on [`Mode::DEFAULT`], exactly like it does for a format it does not support.
-//! The client adopts whichever mode the reply arrived in, and the mode is then
-//! fixed for the lifetime of the connection.
-//!
-//! The one message which precedes all of this is
-//! [`MessageId::SERVER_HELLO`], which is always sent in [`Mode::DEFAULT`] since
-//! the server has not heard from the client yet.
-//!
-//! # Negotiating the format
-//!
-//! A client picks the [`Format`] it wants to use, defaulting to
-//! [`Format::DEFAULT`]. The exchange is:
-//!
-//! 1. The server sends [`MessageId::SERVER_HELLO`] as soon as the connection is
-//!    established. This carries no body.
-//! 2. The client responds with a [`MessageId::NEGOTIATE`] request whose
-//!    envelope carries the desired [`Format`]. Its body is the client's
-//!    [connection metadata], which may be empty.
-//! 3. The server checks the protocol and [application versions], and passes
-//!    the metadata to [`ws::Handler::connect`], which may refuse the
-//!    connection. If it is accepted and the server supports the format it
-//!    records it for the connection and replies with an empty response whose
-//!    envelope carries the format that was accepted. If it does not support
-//!    it, it replies with an error listing the formats it does support, and
-//!    the connection settles on [`Format::DEFAULT`].
-//!
-//! Both peers are forced through this before anything else can happen:
-//!
-//! * A client only reports itself as connected once step 3 has resolved.
-//! * A server has no way to write a message until then either, since
-//!   [`ws::Connect::connect`] is what produces the [`ws::Server`] which can, and
-//!   it does not resolve until step 3 has been flushed. Any other message
-//!   arriving in place of step 2 is a protocol violation which closes the
-//!   connection.
-//!
-//! Together this guarantees that server-initiated messages such as broadcasts
-//! are encoded with a format the client understands. The format is fixed for
-//! the lifetime of a connection, so a second negotiation is refused — a client
-//! which wants a different one reconnects.
-//!
-//! Requests additionally carry their own format in the envelope, so the server
-//! decodes each request body with the format that request declares and replies
-//! in the same format. Negotiation therefore only matters for messages the
-//! server sends on its own initiative.
-//!
-//! Since formats are gated behind [features], a server may genuinely be unable
-//! to speak a format a client asks for, which is why step 3 can fail.
-//!
-//! # Application versions
-//!
-//! [`VERSION`] only covers the envelope. The requests and broadcasts an
-//! application defines with [`define!`] are its own protocol, and a page which
-//! was loaded before the server was upgraded keeps speaking the old one for as
-//! long as it stays open. An upgrade safe [`Format`] tolerates added and
-//! missing fields, but not every change is like that.
-//!
-//! To find out, both peers can state an *application version* in the
-//! handshake: a number the application bumps whenever its API changes in a
-//! way an older peer cannot cope with, kept in a crate both sides depend on.
-//! The server states it with [`ws::Connect::app_version`] and a client with
-//! `ServiceBuilder::app_version`, in [`web`] or in [`client`].
-//!
-//! 1. The server states its version in the `app` header of
-//!    [`MessageId::SERVER_HELLO`].
-//! 2. The client compares it with its own. It always sends its
-//!    [`MessageId::NEGOTIATE`] request, stating its own version in the same
-//!    header, so that the server can tell why it goes away.
-//! 3. If the two differ the client closes the connection and reports it as
-//!    incompatible, with both versions, instead of opening it. It does not
-//!    reconnect, since that reaches the same server. A page usually responds
-//!    by reloading, which fetches the page the server is built with.
-//! 4. A server which is negotiated with by a client stating another version
-//!    refuses it with a close frame, and [`ws::Connect::connect`] fails with an
-//!    error for which [`ws::Error::is_incompatible`] holds.
-//!
-//! Zero means that no version is stated, and is what both sides default to.
-//! Versions are only compared when both peers state one, so a peer which does
-//! not opt in behaves exactly as it would without this, whatever the other
-//! one does. Every other message leaves the header at zero, which a binary
-//! envelope does not write at all.
-//!
-//! [`web`]: <https://docs.rs/musli-net/latest/musli_net/web/>
-//! [`client`]: <https://docs.rs/musli-net/latest/musli_net/client/>
-//! [`ws::Connect::app_version`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Connect.html#method.app_version>
-//! [`ws::Error::is_incompatible`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Error.html#method.is_incompatible>
-//!
-//! # Connection metadata
-//!
-//! The body of a [`MessageId::NEGOTIATE`] request is a block of named string
-//! values, the [`Metadata`] the client states for this connection, such as a
-//! credential. A request without a body states none. The block is not encoded
-//! with the negotiated [`Format`] but spelled by the [`Mode`] like the
-//! envelope, so the server can read it before any format has been agreed.
-//!
-//! In [`Mode::Binary`] the block is entries until the end of the frame, each a
-//! one byte name length, the name, a two byte little endian value length and
-//! the value:
-//!
-//! ```text
-//! +----------+------+-----------------+-------+
-//! | name_len | name | value_len (u16) | value | ...
-//! +----------+------+-----------------+-------+
-//! ```
-//!
-//! In [`Mode::Text`] it is one `<name>: <value>` line per entry after the
-//! envelope's empty line, each ended by `\n`. The value is everything after
-//! the first `": "`:
-//!
-//! ```text
-//! version: 4
-//! serial: 1
-//! id: $negotiate
-//! format: 5
-//! channel: 0
-//! app: 0
-//!
-//! session: abc
-//! ```
-//!
-//! A name is 1 to 255 bytes of `a-z`, `0-9`, `.`, `_` and `-`, and a value is
-//! UTF-8 without control characters of at most 65535 bytes. Names are unique,
-//! and a block holds at most 64 entries and 16 KiB, counting three bytes per
-//! entry on top of its name and value. A server which reads a block breaking
-//! any of this closes the connection with a protocol error.
-//!
-//! The server passes the metadata to [`ws::Handler::connect`] before it replies
-//! to the negotiation. The handler can set up its per-connection state from
-//! it, or refuse the connection, which closes it with a code in `4000..=4999`
-//! and a reason, see [`ws::Refuse`].
-//!
-//! A client states its metadata with `ServiceBuilder::metadata`, in [`web`] or
-//! in [`client`], as a closure which is called for every negotiation, so a
-//! reconnect states what holds then. A refusal is reported as
-//! `State::Refused` with the code and reason, and the client does not
-//! reconnect, since stating the same metadata again would be refused again.
-//!
-//! [`ws::Handler::connect`]: <https://docs.rs/musli-net/latest/musli_net/ws/trait.Handler.html#method.connect>
-//! [`ws::Refuse`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Refuse.html>
-//!
-//! # Error responses
-//!
-//! A request which fails is answered with a response whose `error` header is
-//! non-zero, and whose body is encoded with the format the connection
-//! negotiated (rather than the one the request declared, since the request
-//! might have failed precisely because its format is not supported):
-//!
-//! * [`ResponseHeader::ERROR_MESSAGE`] - the body is an [`ErrorMessage`], which
-//!   carries a human readable message and nothing else. This is what the server
-//!   sends when it fails a request on its own, such as one it does not support,
-//!   and for a handler error which is plain text.
-//! * [`ResponseHeader::TYPED_ERROR_MESSAGE`] - the body is an [`ErrorMessage`]
-//!   followed by a second value, the *payload*, which is the error the handler
-//!   returned encoded the same way a response body would be. The message is
-//!   still there so that a client which does not know the type of the payload
-//!   can show something.
-//!
-//! Any other non-zero value is an error the client has no message for, which
-//! it reports as an unsupported request (or broadcast).
-//!
-//! On the server a handler opts into the typed form by failing with a
-//! [`ws::TypedError`]. A client reads the payload back with
-//! `web::Error::server_error` or `client::Error::server_error`.
-//!
-//! [features]: <https://docs.rs/musli-net/latest/musli_net/#features>
-//! [connection metadata]: #connection-metadata
-//! [application versions]: #application-versions
-//! [`ws::Connect::connect`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Connect.html#method.connect>
-//! [`ws::TypedError`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.TypedError.html>
-//! [`ws::Server`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Server.html>
-
 use core::borrow::Borrow;
 use core::fmt;
 use core::hash::{Hash, Hasher};
@@ -295,14 +5,15 @@ use core::num::NonZeroU8;
 use core::str::FromStr;
 use core::sync::atomic::{AtomicU16, Ordering};
 
+#[cfg(all(doc, feature = "alloc"))]
+use crate::define;
+
+#[cfg(feature = "alloc")]
 use musli_core::alloc::Global;
 use musli_core::de::{Decoder, UnsizedVisitor};
 use musli_core::en::Encoder;
 use musli_core::mode::{Binary, Text};
 use musli_core::{Allocator, Context, Decode, Encode};
-
-#[doc(inline)]
-pub use crate::define;
 
 /// The version of the wire protocol this build speaks.
 ///
@@ -310,7 +21,7 @@ pub use crate::define;
 /// version]. A peer which states anything else is refused, since there is no
 /// way to know which parts of what it said still mean what they used to.
 ///
-/// [the protocol version]: crate::api#the-protocol-version
+/// [the protocol version]: crate#the-protocol-version
 ///
 /// # History
 ///
@@ -322,14 +33,14 @@ pub use crate::define;
 ///   the handshake carries an [application version].
 /// * `1` - the first versioned protocol.
 ///
-/// [error responses]: crate::api#error-responses
-/// [application version]: crate::api#application-versions
-/// [connection metadata]: crate::api#connection-metadata
+/// [error responses]: crate#error-responses
+/// [application version]: crate#application-versions
+/// [connection metadata]: crate#connection-metadata
 ///
 /// # Examples
 ///
 /// ```
-/// use musli_net_core::api::VERSION;
+/// use musli_net_core::VERSION;
 ///
 /// assert_eq!(VERSION, 4);
 /// ```
@@ -362,7 +73,7 @@ pub const VERSION: u32 = 4;
 /// * `self` determines whether the format is self-descriptive, so that the data
 ///   can be decoded without the model.
 ///
-/// [negotiation protocol]: crate::api#negotiating-the-format
+/// [negotiation protocol]: crate#negotiating-the-format
 /// [`Packed`]: Format::Packed
 /// [`Storage`]: Format::Storage
 /// [`Wire`]: Format::Wire
@@ -372,7 +83,7 @@ pub const VERSION: u32 = 4;
 /// # Examples
 ///
 /// ```
-/// use musli_net_core::api::Format;
+/// use musli_net_core::Format;
 ///
 /// assert_eq!(Format::default(), Format::Wire);
 /// assert!(Format::Wire.is_upgrade_safe());
@@ -419,7 +130,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert_eq!(Format::DEFAULT, Format::Wire);
     /// ```
@@ -432,7 +143,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert!(Format::ALL.contains(&Format::Json));
     /// ```
@@ -451,7 +162,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert_eq!(Format::Wire.to_u8(), 3);
     /// assert_eq!(Format::from_u8(3), Some(Format::Wire));
@@ -476,7 +187,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert_eq!(Format::from_u8(1), Some(Format::Packed));
     /// assert_eq!(Format::from_u8(0), None);
@@ -499,7 +210,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert_eq!(Format::Wire.name(), "wire");
     /// ```
@@ -520,7 +231,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert!(Format::Wire.is_upgrade_safe());
     /// assert!(!Format::Packed.is_upgrade_safe());
@@ -536,7 +247,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert!(Format::Descriptive.is_self_descriptive());
     /// assert!(!Format::Wire.is_self_descriptive());
@@ -551,7 +262,7 @@ impl Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert!(Format::Json.is_human_readable());
     /// assert!(!Format::Wire.is_human_readable());
@@ -568,7 +279,7 @@ impl Default for Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert_eq!(Format::default(), Format::Wire);
     /// ```
@@ -593,7 +304,7 @@ impl fmt::Display for Format {
 /// # Examples
 ///
 /// ```
-/// use musli_net_core::api::Format;
+/// use musli_net_core::Format;
 ///
 /// let error = "yaml".parse::<Format>().unwrap_err();
 /// assert_eq!(error.to_string(), "unknown format, expected one of: packed, storage, wire, descriptive, json");
@@ -624,7 +335,7 @@ impl FromStr for Format {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Format;
+    /// use musli_net_core::Format;
     ///
     /// assert_eq!("wire".parse::<Format>(), Ok(Format::Wire));
     /// assert!("Wire".parse::<Format>().is_err());
@@ -650,12 +361,12 @@ impl FromStr for Format {
 /// orthogonal to the [`Format`] which bodies are encoded with, except that
 /// [`Mode::Text`] requires a human readable one, see the [text envelope].
 ///
-/// [text envelope]: crate::api#the-text-envelope
+/// [text envelope]: crate#the-text-envelope
 ///
 /// # Examples
 ///
 /// ```
-/// use musli_net_core::api::Mode;
+/// use musli_net_core::Mode;
 ///
 /// assert_eq!(Mode::default(), Mode::Binary);
 /// assert!(Mode::Text.is_text());
@@ -668,7 +379,7 @@ pub enum Mode {
     ///
     /// This is the compact representation and the default.
     ///
-    /// [binary envelope]: crate::api#the-binary-envelope
+    /// [binary envelope]: crate#the-binary-envelope
     Binary,
     /// Messages are text frames whose envelope is a block of
     /// `<key>: <value>` lines.
@@ -689,7 +400,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Mode;
+    /// use musli_net_core::Mode;
     ///
     /// assert_eq!(Mode::DEFAULT, Mode::Binary);
     /// ```
@@ -700,7 +411,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Mode;
+    /// use musli_net_core::Mode;
     ///
     /// assert!(Mode::ALL.contains(&Mode::Text));
     /// ```
@@ -711,7 +422,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Mode;
+    /// use musli_net_core::Mode;
     ///
     /// assert_eq!(Mode::Text.name(), "text");
     /// ```
@@ -728,7 +439,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Mode;
+    /// use musli_net_core::Mode;
     ///
     /// assert!(Mode::Text.is_text());
     /// assert!(!Mode::Binary.is_text());
@@ -746,7 +457,7 @@ impl Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::{Format, Mode};
+    /// use musli_net_core::{Format, Mode};
     ///
     /// assert!(Mode::Binary.accepts(Format::Wire));
     /// assert!(Mode::Text.accepts(Format::Json));
@@ -789,7 +500,7 @@ impl Default for Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Mode;
+    /// use musli_net_core::Mode;
     ///
     /// assert_eq!(Mode::default(), Mode::Binary);
     /// ```
@@ -814,7 +525,7 @@ impl fmt::Display for Mode {
 /// # Examples
 ///
 /// ```
-/// use musli_net_core::api::Mode;
+/// use musli_net_core::Mode;
 ///
 /// let error = "both".parse::<Mode>().unwrap_err();
 /// assert_eq!(error.to_string(), "unknown mode, expected one of: binary, text");
@@ -845,7 +556,7 @@ impl FromStr for Mode {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::Mode;
+    /// use musli_net_core::Mode;
     ///
     /// assert_eq!("text".parse::<Mode>(), Ok(Mode::Text));
     /// assert!("Text".parse::<Mode>().is_err());
@@ -889,12 +600,16 @@ impl<T> EncodeBody for T where T: ?Sized + Encode<Binary> + Encode<Text> {}
 ///
 /// Deriving [`Decode`] implements every mode, so this is implemented
 /// automatically unless the type has been restricted to a specific mode.
+#[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait DecodeBody<'de>
 where
     Self: Decode<'de, Binary, Global> + Decode<'de, Text, Global>,
 {
 }
 
+#[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 impl<'de, T> DecodeBody<'de> for T where T: Decode<'de, Binary, Global> + Decode<'de, Text, Global> {}
 
 /// A trait for constructing identifiers.
@@ -921,7 +636,7 @@ where
     ///
     /// ```
     /// use musli_core::{Decode, Encode};
-    /// use musli_net_core::api::{self, Id};
+    /// use musli_net_core::Id;
     ///
     /// #[derive(Encode, Decode)]
     /// pub struct HelloRequest;
@@ -929,7 +644,7 @@ where
     /// #[derive(Encode, Decode)]
     /// pub struct TickEvent;
     ///
-    /// api::define! {
+    /// musli_net_core::define! {
     ///     pub type Hello;
     ///
     ///     impl Endpoint for Hello {
@@ -967,12 +682,12 @@ where
     ///
     /// ```
     /// use musli_core::{Decode, Encode};
-    /// use musli_net_core::api::{self, Id, MessageId};
+    /// use musli_net_core::{Id, MessageId};
     ///
     /// #[derive(Encode, Decode)]
     /// pub struct HelloRequest;
     ///
-    /// api::define! {
+    /// musli_net_core::define! {
     ///     pub type Hello;
     ///
     ///     impl Endpoint for Hello {
@@ -1006,15 +721,14 @@ where
 ///
 /// ```
 /// use musli_core::{Decode, Encode};
-/// use musli_net_core::api::Id;
+/// use musli_net_core::Id;
 ///
 /// mod app {
 ///     # use musli_core::{Decode, Encode};
-///     # use musli_net_core::api;
 ///     #[derive(Encode, Decode)]
 ///     pub struct HelloRequest;
 ///
-///     api::define! {
+///     musli_net_core::define! {
 ///         pub type Hello;
 ///
 ///         impl Endpoint for Hello {
@@ -1026,11 +740,10 @@ where
 ///
 /// mod lib {
 ///     # use musli_core::{Decode, Encode};
-///     # use musli_net_core::api;
 ///     #[derive(Encode, Decode)]
 ///     pub struct LoginRequest;
 ///
-///     api::define! {
+///     musli_net_core::define! {
 ///         #![musli(namespace = "auth")]
 ///
 ///         pub type Login;
@@ -1177,7 +890,7 @@ impl ChannelId {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::ChannelId;
+    /// use musli_net_core::ChannelId;
     /// let id = ChannelId::from_u16(0);
     /// assert_eq!(id, ChannelId::NONE);
     /// ```
@@ -1224,7 +937,7 @@ impl fmt::Debug for ChannelId {
 /// ```
 /// use core::sync::atomic::Ordering;
 ///
-/// use musli_net_core::api::{AtomicChannelId, ChannelId};
+/// use musli_net_core::{AtomicChannelId, ChannelId};
 ///
 /// let channel = AtomicChannelId::NONE;
 /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::NONE);
@@ -1251,7 +964,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::NONE;
     /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::NONE);
@@ -1266,7 +979,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::from_u16(1));
@@ -1299,7 +1012,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::from_u16(1));
@@ -1330,7 +1043,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::NONE;
     /// channel.store(ChannelId::from_u16(1), Ordering::Release);
@@ -1357,7 +1070,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     ///
@@ -1382,7 +1095,7 @@ impl AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     ///
@@ -1402,7 +1115,7 @@ impl AtomicChannelId {
     /// # Examples
     ///
     /// ```
-    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::new(ChannelId::from_u16(1));
     /// assert_eq!(channel.into_inner(), ChannelId::from_u16(1));
@@ -1421,7 +1134,7 @@ impl Default for AtomicChannelId {
     /// ```
     /// use core::sync::atomic::Ordering;
     ///
-    /// use musli_net_core::api::{AtomicChannelId, ChannelId};
+    /// use musli_net_core::{AtomicChannelId, ChannelId};
     ///
     /// let channel = AtomicChannelId::default();
     /// assert_eq!(channel.load(Ordering::Acquire), ChannelId::NONE);
@@ -1457,7 +1170,7 @@ impl fmt::Debug for AtomicChannelId {
 /// # Examples
 ///
 /// ```
-/// use musli_net_core::api::MessageId;
+/// use musli_net_core::MessageId;
 ///
 /// let id = MessageId::new("Hello").unwrap();
 /// assert_eq!(id.as_str(), "Hello");
@@ -1517,7 +1230,7 @@ impl AsRef<str> for MessageId {
 /// # Examples
 ///
 /// ```
-/// use musli_net_core::api::MessageId;
+/// use musli_net_core::MessageId;
 ///
 /// assert!("Hello".parse::<MessageId>().is_ok());
 /// assert!("has space".parse::<MessageId>().is_err());
@@ -1618,7 +1331,7 @@ impl MessageId {
     ///
     /// See the [negotiation protocol] for how this is used.
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate#negotiating-the-format
     pub const NEGOTIATE: Self = Self::const_new("$negotiate");
 
     /// The message id reserved for empty packets.
@@ -1754,6 +1467,8 @@ const fn is_valid_message_id(bytes: &[u8]) -> bool {
 /// A trait implemented for types which can be decoded into something.
 ///
 /// Do not implement manually, instead use the [`define!`] macro.
+#[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait Decodable {
     /// The decodable type related to this.
     type Type<'de>: DecodeBody<'de>;
@@ -1765,6 +1480,8 @@ pub trait Decodable {
 /// An endpoint marker trait.
 ///
 /// Do not implement manually, instead use the [`define!`] macro.
+#[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait Endpoint
 where
     Self: 'static,
@@ -1795,6 +1512,8 @@ where
 }
 
 /// Trait implemented for broadcasts which have a primary event.
+#[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait BroadcastWithEvent
 where
     Self: Broadcast,
@@ -1810,6 +1529,8 @@ where
 /// A marker indicating a request type.
 ///
 /// Do not implement manually, instead use the [`define!`] macro.
+#[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait Request
 where
     Self: EncodeBody,
@@ -1840,7 +1561,7 @@ where
 /// This is the envelope of every message the server sends, see the [wire
 /// format].
 ///
-/// [wire format]: crate::api#wire-format
+/// [wire format]: crate#wire-format
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ResponseHeader {
     /// The version of the protocol this envelope was written against, which is
@@ -1852,7 +1573,7 @@ pub struct ResponseHeader {
     /// serial is 0.
     pub broadcast: Option<MessageId>,
     /// If non-zero, the response is an error and this says what its body
-    /// carries, see [error responses](crate::api#error-responses).
+    /// carries, see [error responses](crate#error-responses).
     pub error: u8,
     /// The [`Format`] the body of this response is encoded with, as given by
     /// [`Format::to_u8`]. Zero if the response carries no body.
@@ -1863,20 +1584,20 @@ pub struct ResponseHeader {
     /// versions]. Only [`MessageId::SERVER_HELLO`] carries it, and zero means
     /// that none is stated.
     ///
-    /// [application versions]: crate::api#application-versions
+    /// [application versions]: crate#application-versions
     pub app: u32,
 }
 
 impl ResponseHeader {
     /// The error code of a response whose body is an [`ErrorMessage`].
     ///
-    /// See [error responses](crate::api#error-responses).
+    /// See [error responses](crate#error-responses).
     pub const ERROR_MESSAGE: u8 = 1;
 
     /// The error code of a response whose body is an [`ErrorMessage`] followed
     /// by a typed payload.
     ///
-    /// See [error responses](crate::api#error-responses).
+    /// See [error responses](crate#error-responses).
     pub const TYPED_ERROR_MESSAGE: u8 = 2;
 }
 
@@ -1884,7 +1605,7 @@ impl ResponseHeader {
 ///
 /// When the response carries [`ResponseHeader::TYPED_ERROR_MESSAGE`] the typed
 /// payload follows it in the same body, see [error
-/// responses](crate::api#error-responses).
+/// responses](crate#error-responses).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 #[musli(crate = musli_core, packed)]
 pub struct ErrorMessage<'de> {
@@ -1893,11 +1614,14 @@ pub struct ErrorMessage<'de> {
 }
 
 /// Error returned when a [`Metadata`] entry or block violates protocol limits.
+#[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MetadataError {
     kind: MetadataErrorKind,
 }
 
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum MetadataErrorKind {
     Name,
@@ -1907,6 +1631,7 @@ enum MetadataErrorKind {
     TooLarge,
 }
 
+#[cfg(feature = "alloc")]
 impl fmt::Display for MetadataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
@@ -1931,6 +1656,7 @@ impl fmt::Display for MetadataError {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::error::Error for MetadataError {}
 
 /// Connection metadata, the named values a client states when it negotiates,
@@ -1943,12 +1669,12 @@ impl core::error::Error for MetadataError {}
 /// Values may be credentials, so the [`Debug`] implementation only shows
 /// names.
 ///
-/// [connection metadata]: crate::api#connection-metadata
+/// [connection metadata]: crate#connection-metadata
 ///
 /// # Examples
 ///
 /// ```
-/// use musli_net_core::api::Metadata;
+/// use musli_net_core::Metadata;
 ///
 /// let mut metadata = Metadata::new();
 /// metadata.insert("session", "abc");
@@ -1957,6 +1683,8 @@ impl core::error::Error for MetadataError {}
 /// assert_eq!(metadata.get("session"), Some("def"));
 /// assert_eq!(metadata.len(), 1);
 /// ```
+#[cfg(feature = "alloc")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Metadata {
     entries: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>,
@@ -1964,6 +1692,7 @@ pub struct Metadata {
     invalid: Option<MetadataError>,
 }
 
+#[cfg(feature = "alloc")]
 impl Metadata {
     /// The longest name a [`Metadata`] entry may have, in bytes.
     pub const MAX_NAME: usize = 255;
@@ -2128,6 +1857,7 @@ impl Metadata {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl fmt::Debug for Metadata {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut list = f.debug_list();
@@ -2140,6 +1870,7 @@ impl fmt::Debug for Metadata {
     }
 }
 
+#[cfg(feature = "alloc")]
 fn is_metadata_name(name: &[u8]) -> bool {
     (1..=Metadata::MAX_NAME).contains(&name.len())
         && name
@@ -2147,6 +1878,7 @@ fn is_metadata_name(name: &[u8]) -> bool {
             .all(|&b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
+#[cfg(feature = "alloc")]
 fn is_metadata_value(value: &str) -> bool {
     value.len() <= Metadata::MAX_VALUE && !value.chars().any(char::is_control)
 }
@@ -2156,7 +1888,7 @@ fn is_metadata_value(value: &str) -> bool {
 /// This is the envelope of every message the client sends, see the [wire
 /// format].
 ///
-/// [wire format]: crate::api#wire-format
+/// [wire format]: crate#wire-format
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestHeader {
     /// The version of the protocol this envelope was written against, which is
@@ -2175,12 +1907,13 @@ pub struct RequestHeader {
     /// versions]. Only [`MessageId::NEGOTIATE`] carries it, and zero means
     /// that none is stated.
     ///
-    /// [application versions]: crate::api#application-versions
+    /// [application versions]: crate#application-versions
     pub app: u32,
 }
 
 #[cfg(test)]
 mod from_str_tests {
+    #[cfg(feature = "alloc")]
     use alloc::string::ToString;
 
     use super::{Format, Mode};
@@ -2189,6 +1922,7 @@ mod from_str_tests {
     fn format_round_trips() {
         for &format in Format::ALL {
             assert_eq!(format.name().parse::<Format>(), Ok(format));
+            #[cfg(feature = "alloc")]
             assert_eq!(format.to_string().parse::<Format>(), Ok(format));
         }
     }
@@ -2197,6 +1931,7 @@ mod from_str_tests {
     fn mode_round_trips() {
         for &mode in Mode::ALL {
             assert_eq!(mode.name().parse::<Mode>(), Ok(mode));
+            #[cfg(feature = "alloc")]
             assert_eq!(mode.to_string().parse::<Mode>(), Ok(mode));
         }
     }
@@ -2242,10 +1977,13 @@ mod from_str_tests {
         assert!(!MessageId::SERVER_HELLO.is_user());
         assert!(MessageId::new("$custom-1").unwrap().is_control());
 
-        let max = "a".repeat(MessageId::MAX_LEN);
-        assert!(MessageId::new(&max).is_some());
-        let too_long = "a".repeat(MessageId::MAX_LEN + 1);
-        assert!(MessageId::new(&too_long).is_none());
+        let max = [b'a'; MessageId::MAX_LEN];
+        let max = core::str::from_utf8(&max).unwrap();
+        assert!(MessageId::new(max).is_some());
+
+        let too_long = [b'a'; MessageId::MAX_LEN + 1];
+        let too_long = core::str::from_utf8(&too_long).unwrap();
+        assert!(MessageId::new(too_long).is_none());
 
         for bad in ["", "$", "$Upper", "a b", "a\nb", "a\0b", "a$b", "héllo"] {
             assert!(MessageId::new(bad).is_none(), "{bad:?}");
@@ -2254,9 +1992,12 @@ mod from_str_tests {
         assert_eq!("Hello".parse::<MessageId>(), Ok(a));
         assert!("bad id".parse::<MessageId>().is_err());
 
-        let mut map = alloc::collections::BTreeMap::new();
-        map.insert(a, 1u32);
-        assert_eq!(map.get("Hello"), Some(&1));
+        #[cfg(feature = "alloc")]
+        {
+            let mut map = alloc::collections::BTreeMap::new();
+            map.insert(a, 1u32);
+            assert_eq!(map.get("Hello"), Some(&1));
+        }
 
         // Verify `Hash` matches `str::hash` as required by `Borrow<str>`.
         struct SimpleHasher(u64);

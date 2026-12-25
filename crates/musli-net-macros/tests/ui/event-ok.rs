@@ -1,5 +1,5 @@
 use musli::{Encode, Decode};
-use musli_net_core::api::EncodeBody;
+use musli_net_core::EncodeBody;
 
 #[derive(Encode, Decode)]
 struct Lifetime<'a> {

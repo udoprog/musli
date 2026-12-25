@@ -13,7 +13,7 @@ use proc_macro::TokenStream;
 mod define;
 
 /// Expand an API definition. Prefer the hygienic wrapper in
-/// [musli-net-core](https://docs.rs/musli-net-core/latest/musli_net_core/api/macro.define.html).
+/// [musli-net-core](https://docs.rs/musli-net-core/latest/musli_net_core/macro.define.html).
 #[proc_macro]
 pub fn define(input: TokenStream) -> TokenStream {
     let (opts, input) = match define::split_options(input.into()) {

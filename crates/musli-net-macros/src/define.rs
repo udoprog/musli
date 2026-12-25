@@ -9,7 +9,7 @@ use syn::{
     Attribute, GenericParam, Generics, Ident, LitStr, Path, Token, Type, Visibility, WhereClause,
 };
 
-/// Maximum byte length of a `MessageId`, matching `musli_net_core::api::MessageId::MAX_LEN`.
+/// Maximum byte length of a `MessageId`, matching `musli_net_core::MessageId::MAX_LEN`.
 const MAX_ID_LEN: usize = 31;
 
 /// List-level options parsed from leading `#![musli(...)]` inner attributes.
@@ -137,10 +137,13 @@ pub(super) fn cx(opts: &Options) -> Context<'_> {
     Context {
         opts,
         t: Tokens {
-            api: path!(api),
-            message_id: path!(api::MessageId),
-            id: path!(api::Id),
-            id_set: path!(api::IdSet),
+            api: TraitPath {
+                base,
+                segments: Vec::new(),
+            },
+            message_id: path!(MessageId),
+            id: path!(Id),
+            id_set: path!(IdSet),
             fmt: path!(__macros::fmt),
             macro_new_id: path!(__macros::macro_new_id),
             brace: syn::token::Brace::default(),

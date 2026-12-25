@@ -2,7 +2,7 @@
 #![deny(warnings)]
 
 use musli::{Decode, Encode};
-use musli_net_core::api::{self, BroadcastWithEvent, Decodable, EncodeBody, Id};
+use musli_net_core::{BroadcastWithEvent, Decodable, EncodeBody, Id};
 
 // Explicit `type Event<'de>` works even when a generic sender is listed first.
 mod explicit_broadcast {
@@ -21,7 +21,7 @@ mod explicit_broadcast {
         pub text: S,
     }
 
-    api::define! {
+    musli_net_core::define! {
         pub type Tick;
 
         impl Broadcast for Tick {
@@ -49,7 +49,7 @@ mod inferred_broadcast {
         pub text: S,
     }
 
-    api::define! {
+    musli_net_core::define! {
         pub type Tick;
 
         impl Broadcast for Tick {
@@ -64,9 +64,7 @@ mod vis_test {
     use super::*;
 
     pub mod inner {
-        use super::*;
-
-        api::define! {
+        musli_net_core::define! {
             #![musli(vis = pub(super))]
 
             pub(super) type Hidden;
@@ -96,9 +94,7 @@ mod old_types {
 }
 
 mod owned_and_deprecated_broadcast {
-    use super::*;
-
-    api::define! {
+    musli_net_core::define! {
         #![musli(namespace = "legacy", vis = pub(super), crate = musli_net_core)]
 
         #[musli(id = "legacy.old",)]
@@ -116,7 +112,7 @@ mod owned_and_deprecated_broadcast {
 mod private_override {
     use super::*;
 
-    api::define! {
+    musli_net_core::define! {
         #![musli(vis = )]
 
         pub type OnlyTypePublic;
@@ -142,7 +138,7 @@ pub mod documented_and_owned_endpoint {
     #[derive(Encode, Decode)]
     pub struct OwnedResponse;
 
-    api::define! {
+    musli_net_core::define! {
         /// A documented endpoint with an owned response.
         pub type Ping;
 
@@ -165,7 +161,7 @@ pub mod documented_and_owned_endpoint {
 mod no_prelude {
     #![no_implicit_prelude]
 
-    ::musli_net_core::api::define! {
+    ::musli_net_core::define! {
         pub type Bare;
 
         impl Endpoint for Bare {

@@ -6,14 +6,16 @@
 //!
 //! Depend on this crate in API libraries shared by clients and servers. Runtime
 //! codecs and framework integrations live in [musli-net](https://docs.rs/musli-net),
-//! which re-exports these same types.
+//! which re-exports this crate as `api`.
 //!
 //! * Typed endpoints, requests, responses and broadcasts through [`define!`].
 //! * Wire protocol identifiers, headers, metadata and format/mode descriptors.
 //! * Zero codec or framework dependencies — only `musli-core` and `musli-net-macros`.
 //!
-//! Enable `alloc` for use without the standard library. The default `std`
-//! feature includes `alloc`.
+//! All wire identifiers, headers, format/mode descriptors, and encoding traits
+//! are available in pure `no_std` without `alloc`. Enable `alloc` (included in
+//! the default `std` feature) for [`define!`], [`Endpoint`], [`DecodeBody`],
+//! and [`Metadata`].
 //!
 //! Core is versioned independently of the runtime integrations. Public Rust
 //! types and methods follow semantic versioning; hidden macro support is tied
@@ -26,7 +28,6 @@
 //!
 //! ```
 //! use musli_core::{Decode, Encode};
-//! use musli_net_core::api;
 //!
 //! #[derive(Encode)]
 //! pub struct Hello;
@@ -36,7 +37,7 @@
 //!     pub text: &'a str,
 //! }
 //!
-//! api::define! {
+//! musli_net_core::define! {
 //!     pub type HelloEndpoint;
 //!
 //!     impl Endpoint for HelloEndpoint {
@@ -45,21 +46,315 @@
 //!     }
 //! }
 //! ```
+//!
+//! # Wire format
+//!
+//! Every websocket message consists of a fixed *envelope* followed by an
+//! optional *body*:
+//!
+//! ```text
+//! +--------------------------+--------------------------------+
+//! | envelope (Mode)          | body (negotiated Format)       |
+//! +--------------------------+--------------------------------+
+//! ```
+//!
+//! The envelope is a block of *headers*: a [`RequestHeader`] for messages sent
+//! by the client and a [`ResponseHeader`] for messages sent by the server. How
+//! it is spelled is decided by the [`Mode`] the socket runs in and never
+//! changes with the negotiated format. This is what makes the format negotiable
+//! at all, since both peers can always read the envelope regardless of what
+//! they have agreed on for bodies.
+//!
+//! The body is encoded with the [`Format`] identified by the `format` header of
+//! the envelope, so every message is self-describing in this respect. A `format`
+//! of zero means the message carries no body.
+//!
+//! # The protocol version
+//!
+//! Every envelope states the version of the wire protocol it was written
+//! against in its `version` header, and a peer refuses an envelope which states
+//! anything other than [`VERSION`]. The very first message each side sees
+//! carries it — [`MessageId::SERVER_HELLO`] for the client and
+//! [`MessageId::NEGOTIATE`] for the server — so a session between peers which
+//! do not speak the same protocol is rejected before either of them has acted
+//! on anything the other said.
+//!
+//! This is what a header being unknown is measured against. A version bump is
+//! the deliberate way to change what the envelope may contain, so an unknown
+//! header arriving under a version we do accept means something has gone wrong
+//! that neither peer planned for, which is why it is refused outright rather
+//! than skipped.
+//!
+//! # Headers
+//!
+//! Every header carries either an unsigned integer or a [`MessageId`] and is
+//! addressed by a name. An absent integer header reads as zero and an absent
+//! [`MessageId`] header reads as `None`, and headers may arrive in any order,
+//! so a message which has no use for a header simply does not write one.
+//!
+//! Both spellings are *self-delimiting*: a reader can find the end of a header
+//! it has never seen without understanding what it means. That is deliberate,
+//! and it is what makes the next rule possible.
+//!
+//! **A header which this build does not know about is refused.** It is read,
+//! stepped over so that the position of everything after it is still known, and
+//! then reported as an error which tears the connection down. A peer writing a
+//! header we have never seen is a peer speaking a protocol we do not have, and
+//! acting on the part of the message we happen to recognize would mean acting
+//! on a message we have not actually understood.
+//!
+//! A version which does not match is reported ahead of an unknown header, since
+//! the version is what explains the header.
+//!
+//! # The binary envelope
+//!
+//! In [`Mode::Binary`] each header is a tag byte followed by its value, and a
+//! tag byte of zero ends the block:
+//!
+//! ```text
+//! +-----+---------------------+     +-----+
+//! | tag | value (1/2/4/bytes) | ... |  0  |
+//! +-----+---------------------+     +-----+
+//! ```
+//!
+//! The low six bits of the tag are the header's id, which is never zero. The
+//! top two bits say how the value is encoded:
+//!
+//! * `0` - one byte unsigned integer
+//! * `1` - two byte little endian unsigned integer
+//! * `2` - four byte little endian unsigned integer
+//! * `3` - one byte length followed by that many UTF-8 bytes
+//!
+//! This is what lets an unknown header be stepped over. An integer value is
+//! written in the narrowest of classes `0..=2` which holds it, so a small value
+//! costs no more than it has to.
+//!
+//! # The text envelope
+//!
+//! In [`Mode::Text`] the envelope is instead a block of `<key>: <value>` lines
+//! terminated by an empty line, carried in a text frame:
+//!
+//! ```text
+//! version: 4
+//! serial: 1
+//! id: Hello
+//! format: 5
+//! channel: 0
+//! app: 0
+//!
+//! {"message":"Hello!"}
+//! ```
+//!
+//! Every header is written, in the order it is declared, with integer values in
+//! decimal and [`MessageId`] values verbatim (empty when absent). Being
+//! explicit is worth more than being terse in a spelling meant to be read by
+//! people, so a header which is zero or absent is written out too.
+//!
+//! Nothing about the message is otherwise different, which means the mode only
+//! decides how the frame is *spelled*. Since a text frame has to be valid UTF-8
+//! in its entirety the body has to be human readable too, so [`Mode::Text`]
+//! requires a [`Format`] for which [`Format::is_human_readable`] holds. This is
+//! what [`Mode::accepts`] tests.
+//!
+//! # Negotiating the mode
+//!
+//! Unlike the format, the mode is never carried in a field. The frame type
+//! *is* the mode, so a peer can always tell which envelope it is looking at,
+//! and a message can be read before anything has been agreed on.
+//!
+//! A client sends its [`MessageId::NEGOTIATE`] request in the mode it wants,
+//! and the server replies in the mode it settled on. A server which is asked
+//! for [`Mode::Text`] together with a format it cannot carry that way settles
+//! on [`Mode::DEFAULT`], exactly like it does for a format it does not support.
+//! The client adopts whichever mode the reply arrived in, and the mode is then
+//! fixed for the lifetime of the connection.
+//!
+//! The one message which precedes all of this is
+//! [`MessageId::SERVER_HELLO`], which is always sent in [`Mode::DEFAULT`] since
+//! the server has not heard from the client yet.
+//!
+//! # Negotiating the format
+//!
+//! A client picks the [`Format`] it wants to use, defaulting to
+//! [`Format::DEFAULT`]. The exchange is:
+//!
+//! 1. The server sends [`MessageId::SERVER_HELLO`] as soon as the connection is
+//!    established. This carries no body.
+//! 2. The client responds with a [`MessageId::NEGOTIATE`] request whose
+//!    envelope carries the desired [`Format`]. Its body is the client's
+//!    [connection metadata], which may be empty.
+//! 3. The server checks the protocol and [application versions], and passes
+//!    the metadata to [`ws::Handler::connect`], which may refuse the
+//!    connection. If it is accepted and the server supports the format it
+//!    records it for the connection and replies with an empty response whose
+//!    envelope carries the format that was accepted. If it does not support
+//!    it, it replies with an error listing the formats it does support, and
+//!    the connection settles on [`Format::DEFAULT`].
+//!
+//! Both peers are forced through this before anything else can happen:
+//!
+//! * A client only reports itself as connected once step 3 has resolved.
+//! * A server has no way to write a message until then either, since
+//!   [`ws::Connect::connect`] is what produces the [`ws::Server`] which can, and
+//!   it does not resolve until step 3 has been flushed. Any other message
+//!   arriving in place of step 2 is a protocol violation which closes the
+//!   connection.
+//!
+//! Together this guarantees that server-initiated messages such as broadcasts
+//! are encoded with a format the client understands. The format is fixed for
+//! the lifetime of a connection, so a second negotiation is refused — a client
+//! which wants a different one reconnects.
+//!
+//! Requests additionally carry their own format in the envelope, so the server
+//! decodes each request body with the format that request declares and replies
+//! in the same format. Negotiation therefore only matters for messages the
+//! server sends on its own initiative.
+//!
+//! Since formats are gated behind [features], a server may genuinely be unable
+//! to speak a format a client asks for, which is why step 3 can fail.
+//!
+//! # Application versions
+//!
+//! [`VERSION`] only covers the envelope. The requests and broadcasts an
+//! application defines with [`define!`] are its own protocol, and a page which
+//! was loaded before the server was upgraded keeps speaking the old one for as
+//! long as it stays open. An upgrade safe [`Format`] tolerates added and
+//! missing fields, but not every change is like that.
+//!
+//! To find out, both peers can state an *application version* in the
+//! handshake: a number the application bumps whenever its API changes in a
+//! way an older peer cannot cope with, kept in a crate both sides depend on.
+//! The server states it with [`ws::Connect::app_version`] and a client with
+//! `ServiceBuilder::app_version`, in [`web`] or in [`client`].
+//!
+//! 1. The server states its version in the `app` header of
+//!    [`MessageId::SERVER_HELLO`].
+//! 2. The client compares it with its own. It always sends its
+//!    [`MessageId::NEGOTIATE`] request, stating its own version in the same
+//!    header, so that the server can tell why it goes away.
+//! 3. If the two differ the client closes the connection and reports it as
+//!    incompatible, with both versions, instead of opening it. It does not
+//!    reconnect, since that reaches the same server. A page usually responds
+//!    by reloading, which fetches the page the server is built with.
+//! 4. A server which is negotiated with by a client stating another version
+//!    refuses it with a close frame, and [`ws::Connect::connect`] fails with an
+//!    error for which [`ws::Error::is_incompatible`] holds.
+//!
+//! Zero means that no version is stated, and is what both sides default to.
+//! Versions are only compared when both peers state one, so a peer which does
+//! not opt in behaves exactly as it would without this, whatever the other
+//! one does. Every other message leaves the header at zero, which a binary
+//! envelope does not write at all.
+//!
+//! [`web`]: <https://docs.rs/musli-net/latest/musli_net/web/>
+//! [`client`]: <https://docs.rs/musli-net/latest/musli_net/client/>
+//! [`ws::Connect::app_version`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Connect.html#method.app_version>
+//! [`ws::Error::is_incompatible`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Error.html#method.is_incompatible>
+//!
+//! # Connection metadata
+//!
+//! The body of a [`MessageId::NEGOTIATE`] request is a block of named string
+//! values, the [`Metadata`] the client states for this connection, such as a
+//! credential. A request without a body states none. The block is not encoded
+//! with the negotiated [`Format`] but spelled by the [`Mode`] like the
+//! envelope, so the server can read it before any format has been agreed.
+//!
+//! In [`Mode::Binary`] the block is entries until the end of the frame, each a
+//! one byte name length, the name, a two byte little endian value length and
+//! the value:
+//!
+//! ```text
+//! +----------+------+-----------------+-------+
+//! | name_len | name | value_len (u16) | value | ...
+//! +----------+------+-----------------+-------+
+//! ```
+//!
+//! In [`Mode::Text`] it is one `<name>: <value>` line per entry after the
+//! envelope's empty line, each ended by `\n`. The value is everything after
+//! the first `": "`:
+//!
+//! ```text
+//! version: 4
+//! serial: 1
+//! id: $negotiate
+//! format: 5
+//! channel: 0
+//! app: 0
+//!
+//! session: abc
+//! ```
+//!
+//! A name is 1 to 255 bytes of `a-z`, `0-9`, `.`, `_` and `-`, and a value is
+//! UTF-8 without control characters of at most 65535 bytes. Names are unique,
+//! and a block holds at most 64 entries and 16 KiB, counting three bytes per
+//! entry on top of its name and value. A server which reads a block breaking
+//! any of this closes the connection with a protocol error.
+//!
+//! The server passes the metadata to [`ws::Handler::connect`] before it replies
+//! to the negotiation. The handler can set up its per-connection state from
+//! it, or refuse the connection, which closes it with a code in `4000..=4999`
+//! and a reason, see [`ws::Refuse`].
+//!
+//! A client states its metadata with `ServiceBuilder::metadata`, in [`web`] or
+//! in [`client`], as a closure which is called for every negotiation, so a
+//! reconnect states what holds then. A refusal is reported as
+//! `State::Refused` with the code and reason, and the client does not
+//! reconnect, since stating the same metadata again would be refused again.
+//!
+//! [`ws::Handler::connect`]: <https://docs.rs/musli-net/latest/musli_net/ws/trait.Handler.html#method.connect>
+//! [`ws::Refuse`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Refuse.html>
+//!
+//! # Error responses
+//!
+//! A request which fails is answered with a response whose `error` header is
+//! non-zero, and whose body is encoded with the format the connection
+//! negotiated (rather than the one the request declared, since the request
+//! might have failed precisely because its format is not supported):
+//!
+//! * [`ResponseHeader::ERROR_MESSAGE`] - the body is an [`ErrorMessage`], which
+//!   carries a human readable message and nothing else. This is what the server
+//!   sends when it fails a request on its own, such as one it does not support,
+//!   and for a handler error which is plain text.
+//! * [`ResponseHeader::TYPED_ERROR_MESSAGE`] - the body is an [`ErrorMessage`]
+//!   followed by a second value, the *payload*, which is the error the handler
+//!   returned encoded the same way a response body would be. The message is
+//!   still there so that a client which does not know the type of the payload
+//!   can show something.
+//!
+//! Any other non-zero value is an error the client has no message for, which
+//! it reports as an unsupported request (or broadcast).
+//!
+//! On the server a handler opts into the typed form by failing with a
+//! [`ws::TypedError`]. A client reads the payload back with
+//! `web::Error::server_error` or `client::Error::server_error`.
+//!
+//! [features]: <https://docs.rs/musli-net/latest/musli_net/#features>
+//! [connection metadata]: #connection-metadata
+//! [application versions]: #application-versions
+//! [`ws::Connect::connect`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Connect.html#method.connect>
+//! [`ws::TypedError`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.TypedError.html>
+//! [`ws::Server`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Server.html>
 
 #![deny(missing_docs)]
 #![no_std]
 #![cfg_attr(doc_cfg, feature(doc_cfg))]
+#![cfg_attr(not(feature = "alloc"), allow(rustdoc::broken_intra_doc_links))]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
-#[cfg(feature = "alloc")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
-pub mod api;
+mod api;
+pub use self::api::{
+    AtomicChannelId, Broadcast, ChannelId, EncodeBody, ErrorMessage, Event, Format, Id, IdSet,
+    MessageId, Mode, ParseFormatError, ParseMessageIdError, ParseModeError, RequestHeader,
+    ResponseHeader, VERSION,
+};
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
-pub use self::api::{AtomicChannelId, ChannelId, Format, MessageId, Metadata, Mode, VERSION};
+pub use self::api::{
+    BroadcastWithEvent, Decodable, DecodeBody, Endpoint, Metadata, MetadataError, Request,
+};
 
 mod macros;
 
@@ -70,6 +365,6 @@ pub mod __macros {
 
     #[inline]
     pub const fn macro_new_id(id: &str) -> crate::MessageId {
-        crate::api::MessageId::const_new(id)
+        crate::MessageId::const_new(id)
     }
 }

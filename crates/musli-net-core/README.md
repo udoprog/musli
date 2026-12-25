@@ -9,14 +9,16 @@ Shared API definitions and wire protocol types for Müsli networking.
 
 Depend on this crate in API libraries shared by clients and servers. Runtime
 codecs and framework integrations live in [musli-net](https://docs.rs/musli-net),
-which re-exports these same types.
+which re-exports this crate as `api`.
 
 * Typed endpoints, requests, responses and broadcasts through [`define!`].
 * Wire protocol identifiers, headers, metadata and format/mode descriptors.
 * Zero codec or framework dependencies — only `musli-core` and `musli-net-macros`.
 
-Enable `alloc` for use without the standard library. The default `std`
-feature includes `alloc`.
+All wire identifiers, headers, format/mode descriptors, and encoding traits
+are available in pure `no_std` without `alloc`. Enable `alloc` (included in
+the default `std` feature) for [`define!`], `Endpoint`, `DecodeBody`, and
+`Metadata`.
 
 Core is versioned independently of the runtime integrations. Public Rust
 types and methods follow semantic versioning; hidden macro support is tied
@@ -29,7 +31,6 @@ coordinated peer upgrade. Application versions are negotiated separately.
 
 ```rust
 use musli_core::{Decode, Encode};
-use musli_net_core::api;
 
 #[derive(Encode)]
 pub struct Hello;
@@ -39,7 +40,7 @@ pub struct Greeting<'a> {
     pub text: &'a str,
 }
 
-api::define! {
+musli_net_core::define! {
     pub type HelloEndpoint;
 
     impl Endpoint for HelloEndpoint {
@@ -50,4 +51,4 @@ api::define! {
 ```
 
 [`define!`]: https://docs.rs/musli-net-core/latest/musli_net_core/macro.define.html
-[`VERSION`]: https://docs.rs/musli-net-core/latest/musli_net_core/api/constant.VERSION.html
+[`VERSION`]: https://docs.rs/musli-net-core/latest/musli_net_core/constant.VERSION.html

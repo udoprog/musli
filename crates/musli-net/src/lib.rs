@@ -186,7 +186,7 @@ pub use self::json::Json;
 pub use self::api::{AtomicChannelId, ChannelId, Format, MessageId, Metadata, Mode, VERSION};
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
-pub use musli_net_core::api;
+pub use musli_net_core as api;
 
 #[macro_use]
 mod macros;

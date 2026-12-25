@@ -10,6 +10,6 @@ fn main() {
     assert_eq!(format!("{:?}", debug_id(Debug::ID)), "Debug");
     assert_eq!(
         Request::Debug,
-        <Request as musli_net_core::api::Id>::from_id(Debug::ID)
+        <Request as musli_net_core::Id>::from_id(Debug::ID)
     );
 }
