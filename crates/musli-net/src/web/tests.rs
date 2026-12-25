@@ -2973,7 +2973,7 @@ fn hello_metadata(service: &Service<MockImpl>) -> (api::RequestHeader, Vec<(Stri
     let request: api::RequestHeader = api::RequestHeader::decode(*mode, bytes, &mut at).unwrap();
     assert_eq!(request.id, Some(MessageId::NEGOTIATE));
 
-    let metadata = format::decode_metadata(*mode, &bytes[at..]).unwrap();
+    let metadata = api::Metadata::decode(*mode, &bytes[at..]).unwrap();
 
     let metadata = metadata
         .iter()

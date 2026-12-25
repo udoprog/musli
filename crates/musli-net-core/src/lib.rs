@@ -18,15 +18,15 @@
 //!
 //! Core is versioned independently of the runtime integrations. Public Rust
 //! types and methods follow semantic versioning; hidden macro support is tied
-//! to the matching macro release. Serialization bounds use Müsli's traits, so
-//! compatible users must also share the same Müsli trait generation.
+//! to the matching macro release. Serialization bounds use `musli-core`'s
+//! traits, so compatible users must share the same `musli-core` major version.
 //!
-//! Rust API compatibility does not imply protocol compatibility. Peers must
-//! speak the same [`VERSION`]; changing the protocol requires a coordinated
-//! peer upgrade. Application versions are negotiated separately.
+//! Peers must speak the same [`VERSION`]. Within a major release, [`VERSION`]
+//! is frozen; changing the wire protocol requires a new major version and a
+//! coordinated peer upgrade. Application versions are negotiated separately.
 //!
 //! ```
-//! use musli::{Decode, Encode};
+//! use musli_core::{Decode, Encode};
 //! use musli_net_core::api;
 //!
 //! #[derive(Encode)]
@@ -47,6 +47,7 @@
 //! }
 //! ```
 
+#![deny(missing_docs)]
 #![no_std]
 #![cfg_attr(doc_cfg, feature(doc_cfg))]
 
@@ -62,7 +63,7 @@ pub mod format;
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
-pub use self::api::{AtomicChannelId, ChannelId, Format, Mode, VERSION};
+pub use self::api::{AtomicChannelId, ChannelId, Format, MessageId, Metadata, Mode, VERSION};
 
 mod macros;
 

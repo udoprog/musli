@@ -1610,10 +1610,7 @@ where
     A: Id,
     B: Id,
 {
-    const IDS: IdSet = IdSet {
-        __ids: &[],
-        __includes: &[&A::IDS, &B::IDS],
-    };
+    const IDS: IdSet = IdSet::new(&[], &[&A::IDS, &B::IDS]);
 
     #[inline]
     fn id(&self) -> MessageId {
@@ -1639,9 +1636,6 @@ where
 
         Some(Either::Second(B::try_from_id(id)?))
     }
-
-    #[doc(hidden)]
-    fn __do_not_implement_id() {}
 }
 
 impl<A, B> IntoResponse for Either<A, B>
@@ -2696,10 +2690,7 @@ where
         }
 
         // NB: The rest of the frame is the metadata block.
-        let metadata = match bytes
-            .get(at..)
-            .map(|rest| format::decode_metadata(mode, rest))
-        {
+        let metadata = match bytes.get(at..).map(|rest| Metadata::decode(mode, rest)) {
             Some(Ok(metadata)) => metadata,
             Some(Err(error)) => {
                 self.close(CLOSE_PROTOCOL_ERROR, "Invalid metadata");
@@ -3671,7 +3662,11 @@ where
             let message = match self.mode {
                 Mode::Binary => S::binary(frame),
                 Mode::Text => S::text(frame),
-                _ => return Err(Error::outgoing(format::Error::unsupported_mode(self.mode))),
+                _ => {
+                    return Err(Error::outgoing(format::Error::new_unsupported_mode(
+                        self.mode,
+                    )));
+                }
             };
 
             socket.as_mut().start_send(message)?;
@@ -4468,8 +4463,6 @@ mod tests {
         fn try_from_id(_: MessageId) -> Option<Self> {
             None
         }
-
-        fn __do_not_implement_id() {}
     }
 
     #[derive(Clone, Default)]
@@ -5386,7 +5379,7 @@ mod tests {
 
     fn encoded(mode: Mode, metadata: &Metadata) -> Vec<u8> {
         let mut out = Vec::new();
-        format::encode_metadata(mode, &mut out, metadata).unwrap();
+        metadata.encode(mode, &mut out).unwrap();
         out
     }
 

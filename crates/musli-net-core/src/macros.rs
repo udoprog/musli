@@ -5,16 +5,11 @@
 ///
 /// Defining a broadcast simply associates a broadcast with a marker type.
 ///
-/// The marker type is used with the various types used when interacting with an
-/// API endpoint or broadcast, such as:
+/// The marker type is used with the runtime integrations in `musli-net` when
+/// interacting with an API endpoint or broadcast, such as:
 ///
 /// * [`web::Request`]
 /// * [`web::Listener`]
-///
-/// These are in turn extended with the relevant API using them:
-///
-/// * [`yew022`] for yew `0.22.x`.
-/// * [`yew023`] for yew `0.23.x`.
 ///
 /// <br>
 ///
@@ -332,14 +327,14 @@
 /// input and can be specified at most once:
 ///
 /// ```
-/// # extern crate musli_net_core as musli_net04;
-/// use musli::{Decode, Encode};
+/// # extern crate musli_net_core as musli_net_custom;
+/// use musli_core::{Decode, Encode};
 ///
 /// #[derive(Encode, Decode)]
 /// pub struct HelloRequest;
 ///
-/// musli_net04::api::define! {
-///     #![musli(crate = musli_net04)]
+/// musli_net_custom::api::define! {
+///     #![musli(crate = musli_net_custom)]
 ///
 ///     pub type Hello;
 ///
@@ -351,9 +346,9 @@
 /// ```
 ///
 /// The path is used verbatim to refer to the crate, so it can be anything that
-/// resolves to it from where the macro is invoked, like `::musli_net04` or
-/// `crate::reexports::musli_net`. Note that an `include`d list is unaffected,
-/// since it is a path to the other list and not to the crate.
+/// resolves to it from where the macro is invoked, like `::musli_net_custom` or
+/// `crate::reexports::musli_net_core`. Note that an `include`d list is
+/// unaffected, since it is a path to the other list and not to the crate.
 ///
 /// <br>
 ///
@@ -409,18 +404,16 @@
 /// assert_eq!(format!("{:?}", debug_id(Tick::ID)), "Tick");
 /// ```
 ///
-/// [`api::Id`]: <https://docs.rs/musli-net-core/latest/musli_net_core/api/trait.Id.html>
+/// [`api::Id`]: crate::api::Id
 /// [`ws::Handler::Id`]: <https://docs.rs/musli-net/latest/musli_net/ws/trait.Handler.html#associatedtype.Id>
 /// [`ws::Handler::or`]: <https://docs.rs/musli-net/latest/musli_net/ws/trait.Handler.html#method.or>
-/// [`api::Broadcast`]: <https://docs.rs/musli-net-core/latest/musli_net_core/api/trait.Broadcast.html>
-/// [`api::Endpoint`]: <https://docs.rs/musli-net-core/latest/musli_net_core/api/trait.Endpoint.html>
-/// [`MessageId`]: <https://docs.rs/musli-net-core/latest/musli_net_core/api/struct.MessageId.html>
-/// [`musli::Decode`]: <https://docs.rs/musli/latest/musli/trait.Decode.html>
-/// [`musli::Encode`]: <https://docs.rs/musli/latest/musli/trait.Encode.html>
+/// [`api::Broadcast`]: crate::api::Broadcast
+/// [`api::Endpoint`]: crate::api::Endpoint
+/// [`MessageId`]: crate::api::MessageId
+/// [`musli::Decode`]: musli_core::Decode
+/// [`musli::Encode`]: musli_core::Encode
 /// [`web::Listener`]: <https://docs.rs/musli-net/latest/musli_net/web/struct.Listener.html>
 /// [`web::Request`]: <https://docs.rs/musli-net/latest/musli_net/web/struct.Request.html>
-/// [`yew022`]: <https://docs.rs/musli-net/latest/musli_net/yew022/>
-/// [`yew023`]: <https://docs.rs/musli-net/latest/musli_net/yew023/>
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 #[macro_export]

@@ -11,8 +11,8 @@ documentation = "https://docs.rs/musli-net-macros"
 readme = "README.md"
 repository = "https://github.com/udoprog/musli"
 license = "MIT OR Apache-2.0"
-keywords = ["no_std", "serialization", "zerocopy"]
-categories = ["encoding", "no-std", "no-std::no-alloc"]
+keywords = ["macros", "protocol", "rpc", "websocket"]
+categories = ["network-programming", "web-programming::websocket"]
 
 [lib]
 proc-macro = true

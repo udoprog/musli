@@ -1658,7 +1658,8 @@ where
                 .map_err(Error::encoding_header)?;
 
             if let Some(metadata) = &metadata {
-                format::encode_metadata(mode, &mut *out, metadata)
+                metadata
+                    .encode(mode, &mut *out)
                     .map_err(Error::encoding_metadata)?;
             }
 

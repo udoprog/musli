@@ -51,3 +51,21 @@ error: `id` is specified more than once
    |
 53 |         #[musli(id = "b")]
    |                 ^^
+
+error: `id` is specified more than once
+  --> tests/ui/options-error.rs:60:27
+   |
+60 |         #[musli(id = "a", id = "b")]
+   |                           ^^
+
+error: `Both` cannot implement both `Endpoint` and `Broadcast`
+  --> tests/ui/options-error.rs:73:28
+   |
+73 |         impl Broadcast for Both {
+   |                            ^^^^
+
+error: `impl Endpoint` cannot declare generic parameters
+  --> tests/ui/options-error.rs:83:13
+   |
+83 |         impl<T> Endpoint for Gen {
+   |             ^^^

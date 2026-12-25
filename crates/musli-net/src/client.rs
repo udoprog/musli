@@ -2383,7 +2383,7 @@ where
             let mut metadata = Metadata::new();
             build(&mut metadata);
 
-            if let Err(error) = format::encode_metadata(mode, &mut data, &metadata) {
+            if let Err(error) = metadata.encode(mode, &mut data) {
                 let error = Arc::new(error);
                 self.on_error.call(Error::invalid_metadata(error.clone()));
                 self.stop(Stopped::InvalidMetadata(error), State::Closed)

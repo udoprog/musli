@@ -131,6 +131,49 @@ mod private_override {
     }
 }
 
+/// `#![deny(missing_docs)]`, lifetime-less `type Response = Owned;`, and
+/// `#[deprecated]` on a declared `pub type`.
+pub mod documented_and_owned_endpoint {
+    #![deny(missing_docs)]
+
+    use super::*;
+
+    /// Owned response type.
+    #[derive(Encode, Decode)]
+    pub struct OwnedResponse;
+
+    api::define! {
+        /// A documented endpoint with an owned response.
+        pub type Ping;
+
+        impl Endpoint for Ping {
+            type Response = OwnedResponse;
+        }
+
+        /// A deprecated endpoint.
+        #[deprecated]
+        pub type OldPing;
+
+        #[allow(deprecated)]
+        impl Endpoint for OldPing {
+            type Response = OwnedResponse;
+        }
+    }
+}
+
+// Works with `#![no_implicit_prelude]`.
+mod no_prelude {
+    #![no_implicit_prelude]
+
+    ::musli_net_core::api::define! {
+        pub type Bare;
+
+        impl Endpoint for Bare {
+            type Response = ();
+        }
+    }
+}
+
 fn assert_broadcast_event<B: BroadcastWithEvent + Decodable>() {}
 
 fn main() {
@@ -139,6 +182,8 @@ fn main() {
     assert_broadcast_event::<owned_and_deprecated_broadcast::Tick>();
     assert_eq!(explicit_broadcast::Tick::ID.as_str(), "Tick");
     assert_eq!(owned_and_deprecated_broadcast::Tick::ID.as_str(), "legacy.old");
+    assert_eq!(documented_and_owned_endpoint::Ping::ID.as_str(), "Ping");
+    assert_eq!(no_prelude::Bare::ID.as_str(), "Bare");
     vis_test::check();
     private_override::check();
 }

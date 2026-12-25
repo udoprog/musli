@@ -417,103 +417,105 @@ where
     Ok(())
 }
 
-/// Encode a [`Metadata`] block, which is the body of a negotiation, see
-/// [connection metadata].
-///
-/// [connection metadata]: crate::api#connection-metadata
-pub fn encode_metadata(mode: Mode, out: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
-    metadata.validate().map_err(Error::invalid_metadata)?;
+impl Metadata {
+    /// Encode this [`Metadata`] block, which is the body of a negotiation, see
+    /// [connection metadata].
+    ///
+    /// [connection metadata]: crate::api#connection-metadata
+    pub fn encode(&self, mode: Mode, out: &mut Vec<u8>) -> Result<(), Error> {
+        self.validate().map_err(Error::invalid_metadata)?;
 
-    for (name, value) in metadata.iter() {
+        for (name, value) in self.iter() {
+            match mode {
+                Mode::Binary => {
+                    // NB: Lengths are bounded by `validate`.
+                    out.push(name.len() as u8);
+                    out.extend_from_slice(name.as_bytes());
+                    out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+                    out.extend_from_slice(value.as_bytes());
+                }
+                Mode::Text => {
+                    out.extend_from_slice(name.as_bytes());
+                    out.extend_from_slice(b": ");
+                    out.extend_from_slice(value.as_bytes());
+                    out.push(b'\n');
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Decode a [`Metadata`] block from everything in `buf`.
+    pub fn decode(mode: Mode, buf: &[u8]) -> Result<Self, Error> {
+        let mut metadata = Metadata::new();
+
+        if buf.len() > METADATA_MAX_BYTES {
+            return Err(Error::invalid_metadata(InvalidMetadata::TooLarge));
+        }
+
+        let mut rest = buf;
+
         match mode {
             Mode::Binary => {
-                // NB: Lengths are bounded by `validate`.
-                out.push(name.len() as u8);
-                out.extend_from_slice(name.as_bytes());
-                out.extend_from_slice(&(value.len() as u16).to_le_bytes());
-                out.extend_from_slice(value.as_bytes());
+                while let Some((&name_len, next)) = rest.split_first() {
+                    let Some((name, next)) = next.split_at_checked(usize::from(name_len)) else {
+                        return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
+                    };
+
+                    let Some((value_len, next)) = next.split_first_chunk::<2>() else {
+                        return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
+                    };
+
+                    let value_len = usize::from(u16::from_le_bytes(*value_len));
+
+                    let Some((value, next)) = next.split_at_checked(value_len) else {
+                        return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
+                    };
+
+                    rest = next;
+
+                    metadata
+                        .push_decoded(name, value)
+                        .map_err(Error::invalid_metadata)?;
+                }
             }
             Mode::Text => {
-                out.extend_from_slice(name.as_bytes());
-                out.extend_from_slice(b": ");
-                out.extend_from_slice(value.as_bytes());
-                out.push(b'\n');
+                while !rest.is_empty() {
+                    let Some(end) = rest.iter().position(|&b| b == b'\n') else {
+                        return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
+                    };
+
+                    let (line, next) = rest
+                        .split_at_checked(end)
+                        .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
+                    rest = next
+                        .strip_prefix(b"\n")
+                        .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
+
+                    // NB: Tolerated like it is in the envelope. A value cannot
+                    // contain a carriage return, so this never eats into one.
+                    let line = line.strip_suffix(b"\r").unwrap_or(line);
+
+                    let Some(split) = line.windows(2).position(|w| w == b": ") else {
+                        return Err(Error::invalid_metadata(InvalidMetadata::Separator));
+                    };
+
+                    let (name, value) = line
+                        .split_at_checked(split)
+                        .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
+                    let value = value
+                        .strip_prefix(b": ")
+                        .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
+                    metadata
+                        .push_decoded(name, value)
+                        .map_err(Error::invalid_metadata)?;
+                }
             }
         }
+
+        Ok(metadata)
     }
-
-    Ok(())
-}
-
-/// Decode a [`Metadata`] block, which is everything in `buf`.
-pub fn decode_metadata(mode: Mode, buf: &[u8]) -> Result<Metadata, Error> {
-    let mut metadata = Metadata::new();
-
-    if buf.len() > METADATA_MAX_BYTES {
-        return Err(Error::invalid_metadata(InvalidMetadata::TooLarge));
-    }
-
-    let mut rest = buf;
-
-    match mode {
-        Mode::Binary => {
-            while let Some((&name_len, next)) = rest.split_first() {
-                let Some((name, next)) = next.split_at_checked(usize::from(name_len)) else {
-                    return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
-                };
-
-                let Some((value_len, next)) = next.split_first_chunk::<2>() else {
-                    return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
-                };
-
-                let value_len = usize::from(u16::from_le_bytes(*value_len));
-
-                let Some((value, next)) = next.split_at_checked(value_len) else {
-                    return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
-                };
-
-                rest = next;
-
-                metadata
-                    .push_decoded(name, value)
-                    .map_err(Error::invalid_metadata)?;
-            }
-        }
-        Mode::Text => {
-            while !rest.is_empty() {
-                let Some(end) = rest.iter().position(|&b| b == b'\n') else {
-                    return Err(Error::invalid_metadata(InvalidMetadata::Truncated));
-                };
-
-                let (line, next) = rest
-                    .split_at_checked(end)
-                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
-                rest = next
-                    .strip_prefix(b"\n")
-                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Truncated))?;
-
-                // NB: Tolerated like it is in the envelope. A value cannot
-                // contain a carriage return, so this never eats into one.
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
-
-                let Some(split) = line.windows(2).position(|w| w == b": ") else {
-                    return Err(Error::invalid_metadata(InvalidMetadata::Separator));
-                };
-
-                let (name, value) = line
-                    .split_at_checked(split)
-                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
-                let value = value
-                    .strip_prefix(b": ")
-                    .ok_or_else(|| Error::invalid_metadata(InvalidMetadata::Separator))?;
-                metadata
-                    .push_decoded(name, value)
-                    .map_err(Error::invalid_metadata)?;
-            }
-        }
-    }
-
-    Ok(metadata)
 }
 
 /// Decode the fixed envelope of a message, advancing `at` past it.
@@ -893,8 +895,18 @@ impl Error {
     }
 
     /// Construct an error for a socket mode an integration cannot handle.
-    pub const fn unsupported_mode(mode: Mode) -> Self {
+    pub const fn new_unsupported_mode(mode: Mode) -> Self {
         Self::new(Message::UnsupportedMode { mode })
+    }
+
+    /// Test if the error is caused by a socket mode which is not supported, and
+    /// if so return it.
+    #[inline]
+    pub fn unsupported_mode(&self) -> Option<Mode> {
+        match self.message {
+            Message::UnsupportedMode { mode } => Some(mode),
+            _ => None,
+        }
     }
 
     /// Construct an error indicating that the given format is not supported by
@@ -1904,11 +1916,14 @@ mod tests {
 
             let mut buf = Vec::new();
             encode_envelope(mode, &mut buf, &header).unwrap();
-            encode_metadata(mode, &mut buf, &metadata).unwrap();
+            metadata.encode(mode, &mut buf).unwrap();
 
             let mut at = 0;
-            decode_envelope::<RequestHeader>(mode, &buf, &mut at).unwrap();
-            let decoded = decode_metadata(mode, &buf[at..]).unwrap();
+            assert_eq!(
+                decode_envelope::<RequestHeader>(mode, &buf, &mut at).unwrap(),
+                header
+            );
+            let decoded = Metadata::decode(mode, &buf[at..]).unwrap();
 
             assert_eq!(decoded, metadata, "{mode}");
             assert_eq!(decoded.get("watchword-session"), Some("abc: def"));
@@ -1918,7 +1933,7 @@ mod tests {
             );
 
             // NB: No body is valid and states nothing.
-            assert!(decode_metadata(mode, &[]).unwrap().is_empty());
+            assert!(Metadata::decode(mode, &[]).unwrap().is_empty());
         }
     }
 
@@ -1928,14 +1943,14 @@ mod tests {
         metadata.insert("k", "v1");
 
         let mut buf = Vec::new();
-        encode_metadata(Mode::Text, &mut buf, &metadata).unwrap();
+        metadata.encode(Mode::Text, &mut buf).unwrap();
         assert_eq!(buf, b"k: v1\n");
 
         let mut buf = Vec::new();
-        encode_metadata(Mode::Binary, &mut buf, &metadata).unwrap();
+        metadata.encode(Mode::Binary, &mut buf).unwrap();
         assert_eq!(buf, b"\x01k\x02\x00v1");
 
-        let decoded = decode_metadata(Mode::Text, b"k: v1\r\nother: x\n").unwrap();
+        let decoded = Metadata::decode(Mode::Text, b"k: v1\r\nother: x\n").unwrap();
         assert_eq!(decoded.get("k"), Some("v1"));
         assert_eq!(decoded.get("other"), Some("x"));
     }
@@ -1959,9 +1974,12 @@ mod tests {
             assert_eq!(metadata.validate(), Err(expected), "{name:?}");
 
             for &mode in Mode::ALL {
-                let error = encode_metadata(mode, &mut Vec::new(), &metadata).unwrap_err();
+                let error = metadata.encode(mode, &mut Vec::new()).unwrap_err();
                 assert!(error.is_invalid_metadata());
             }
+            assert!(!metadata.is_valid());
+            metadata.clear();
+            assert!(metadata.is_valid());
         }
 
         let long = "a".repeat(256);
@@ -2013,7 +2031,7 @@ mod tests {
     }
 
     fn decode_error(mode: Mode, buf: &[u8]) -> String {
-        let error = decode_metadata(mode, buf).unwrap_err();
+        let error = Metadata::decode(mode, buf).unwrap_err();
         assert!(error.is_invalid_metadata(), "{error}");
         error.to_string()
     }

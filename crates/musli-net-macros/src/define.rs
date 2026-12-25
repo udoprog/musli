@@ -366,9 +366,12 @@ impl TypeDecl {
         self.name.to_tokens(t);
         cx.t.brace.surround(t, |_| {});
 
+        t.extend(quote!(#[allow(deprecated)]));
         cx.t.impl_.to_tokens(t);
         self.name.to_tokens(t);
         cx.t.brace.surround(t, |t| {
+            let doc = format!("The message id for [`{}`].", self.name);
+            t.extend(quote!(#[doc = #doc]));
             self.vis.to_tokens(t);
             cx.define_id("ID", &self.id, self.valid_id, t);
         });
@@ -398,6 +401,13 @@ impl Endpoint {
         input: ParseStream,
     ) -> syn::Result<Self> {
         parsed_attrs.deny(cx);
+
+        if !generics.params.is_empty() {
+            return Err(syn::Error::new_spanned(
+                &generics,
+                "`impl Endpoint` cannot declare generic parameters",
+            ));
+        }
 
         let for_ = input.parse()?;
         let name = input.parse::<Ident>()?;
@@ -435,7 +445,7 @@ impl Endpoint {
                     if let Some(response) = response.take() {
                         cx.errors.borrow_mut().push(syn::Error::new(
                             response.span(),
-                            "Expected at most one `response`",
+                            "Expected at most one `Response`",
                         ));
                     }
 
@@ -481,9 +491,36 @@ impl Endpoint {
             return;
         };
 
+        if ty.endpoint {
+            cx.errors.borrow_mut().push(syn::Error::new(
+                self.name.span(),
+                format_args!("Duplicate `impl Endpoint` for `{}`", self.name),
+            ));
+            return;
+        }
+
+        if ty.broadcast {
+            cx.errors.borrow_mut().push(syn::Error::new(
+                self.name.span(),
+                format_args!(
+                    "`{}` cannot implement both `Endpoint` and `Broadcast`",
+                    self.name
+                ),
+            ));
+            return;
+        }
+
         ty.endpoint = true;
 
         let (impl_generics, type_generics, where_clause) = self.generics.split_for_impl();
+
+        let res_generics = if self.res.generics.params.is_empty() {
+            let lt = &cx.t.anon_de_lt;
+            quote!(<#lt>)
+        } else {
+            let g = &self.res.generics;
+            quote!(#g)
+        };
 
         // Implement the Endpoint trait.
         {
@@ -510,7 +547,7 @@ impl Endpoint {
 
                 self.res.type_.to_tokens(t);
                 self.res.what.to_tokens(t);
-                self.res.generics.to_tokens(t);
+                res_generics.to_tokens(t);
                 self.res.eq.to_tokens(t);
                 self.res.ty.to_tokens(t);
                 self.res.where_clause.to_tokens(t);
@@ -543,7 +580,7 @@ impl Endpoint {
 
                 self.res.type_.to_tokens(t);
                 Ident::new("Type", Span::call_site()).to_tokens(t);
-                self.res.generics.to_tokens(t);
+                res_generics.to_tokens(t);
                 self.res.eq.to_tokens(t);
                 self.res.ty.to_tokens(t);
                 self.res.where_clause.to_tokens(t);
@@ -609,6 +646,13 @@ impl Broadcast {
     ) -> syn::Result<Self> {
         parsed_attrs.deny(cx);
 
+        if !generics.params.is_empty() {
+            return Err(syn::Error::new_spanned(
+                &generics,
+                "`impl Broadcast` cannot declare generic parameters",
+            ));
+        }
+
         let for_ = input.parse()?;
         let name = input.parse::<Ident>()?;
 
@@ -665,7 +709,7 @@ impl Broadcast {
         if events.is_empty() {
             return Err(syn::Error::new(
                 name.span(),
-                "Expected at least one `event`",
+                "Expected at least one `Event`",
             ));
         }
 
@@ -693,6 +737,25 @@ impl Broadcast {
             ));
             return;
         };
+
+        if ty.broadcast {
+            cx.errors.borrow_mut().push(syn::Error::new(
+                self.name.span(),
+                format_args!("Duplicate `impl Broadcast` for `{}`", self.name),
+            ));
+            return;
+        }
+
+        if ty.endpoint {
+            cx.errors.borrow_mut().push(syn::Error::new(
+                self.name.span(),
+                format_args!(
+                    "`{}` cannot implement both `Endpoint` and `Broadcast`",
+                    self.name
+                ),
+            ));
+            return;
+        }
 
         ty.broadcast = true;
 
@@ -737,10 +800,7 @@ impl Broadcast {
                 .map(|lt| &lt.lifetime)
                 .unwrap_or(&cx.t.anon_de_lt);
 
-            let event_where = match &ev.where_clause {
-                Some(wc) => quote!(#wc),
-                None => quote!(where Self: #lt),
-            };
+            let event_where = &ev.where_clause;
 
             let ev_generics = if ev.generics.params.is_empty() {
                 quote!(<#lt>)
@@ -761,7 +821,7 @@ impl Broadcast {
                 #(#broadcast_attrs)*
                 impl #impl_generics #api::Decodable for #name #type_generics #where_clause {
                     #(#ev_attrs)*
-                    type Type #ev_generics = #ev_ty;
+                    type Type #ev_generics = #ev_ty #event_where;
 
                     fn __do_not_implement_decodable() {}
                 }
@@ -771,7 +831,7 @@ impl Broadcast {
                 #(#broadcast_attrs)*
                 impl #impl_generics #api::BroadcastWithEvent for #name #type_generics #where_clause {
                     #(#ev_attrs)*
-                    type Event<#decode_lt> = #primary_ty where Self: #decode_lt;
+                    type Event<#decode_lt> = #primary_ty;
 
                     fn __do_not_implement_broadcast_with_event() {}
                 }
@@ -877,28 +937,32 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
                 }
 
                 let result = attr.parse_args_with(|input: ParseStream| {
-                    let key = input.parse::<Ident>()?;
+                    while !input.is_empty() {
+                        let key = input.parse::<Ident>()?;
 
-                    if key == "id" {
-                        input.parse::<Token![=]>()?;
-                        let lit = input.parse::<LitStr>()?;
-                        let id = lit.value();
+                        if key == "id" {
+                            input.parse::<Token![=]>()?;
+                            let lit = input.parse::<LitStr>()?;
+                            let id = lit.value();
+                            if parsed_attrs.id.replace((id, lit.span())).is_some() {
+                                return Err(syn::Error::new(
+                                    key.span(),
+                                    "`id` is specified more than once",
+                                ));
+                            }
+                        } else {
+                            return Err(syn::Error::new(
+                                key.span(),
+                                "Unsupported attribute, expected `id`",
+                            ));
+                        }
+
                         if !input.is_empty() {
                             input.parse::<Token![,]>()?;
                         }
-                        if parsed_attrs.id.replace((id, lit.span())).is_some() {
-                            return Err(syn::Error::new(
-                                key.span(),
-                                "`id` is specified more than once",
-                            ));
-                        }
-                        return Ok(());
                     }
 
-                    Err(syn::Error::new(
-                        key.span(),
-                        "Unsupported attribute, expected `id`",
-                    ))
+                    Ok(())
                 });
 
                 if let Err(error) = result {
@@ -1183,7 +1247,7 @@ pub(super) fn expand(cx: &Context, input: TokenStream) -> TokenStream {
     } else {
         quote! {
             match id.as_str() {
-                #(#id_strs => __DebugId::Known(stringify!(#idents)),)*
+                #(#id_strs => __DebugId::Known(::core::stringify!(#idents)),)*
                 _ => {
                     #included_lookup
                     __DebugId::Unknown(id)
@@ -1255,7 +1319,6 @@ fn id_enum(
         .map(|t| t.id.as_str())
         .collect::<Vec<_>>();
 
-    let include_attrs = includes.iter().map(|i| i.attrs.as_slice());
     let include_names = includes.iter().map(|i| &i.name).collect::<Vec<_>>();
     let include_paths = includes.iter().map(|i| &i.path).collect::<Vec<_>>();
 
@@ -1293,21 +1356,62 @@ fn id_enum(
         }
     };
 
+    let variant_docs = types
+        .iter()
+        .map(|t| {
+            let docs: Vec<_> = t
+                .attrs
+                .iter()
+                .filter(|a| a.path().is_ident("doc"))
+                .collect();
+            if docs.is_empty() {
+                let fallback = format!("Identifier for [`{}`].", t.name);
+                quote!(#[doc = #fallback])
+            } else {
+                quote!(#(#docs)*)
+            }
+        })
+        .collect::<Vec<_>>();
+
+    let include_variant_attrs = includes
+        .iter()
+        .map(|i| {
+            let attrs = i.attrs.as_slice();
+            let has_doc = attrs.iter().any(|a| a.path().is_ident("doc"));
+            if has_doc {
+                quote!(#(#attrs)*)
+            } else {
+                let fallback = format!("Identifier from included `{}`.", i.name);
+                quote!(#[doc = #fallback] #(#attrs)*)
+            }
+        })
+        .collect::<Vec<_>>();
+
     quote! {
         #[doc = #doc]
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(
+            ::core::fmt::Debug,
+            ::core::clone::Clone,
+            ::core::marker::Copy,
+            ::core::cmp::PartialEq,
+            ::core::cmp::Eq,
+            ::core::cmp::PartialOrd,
+            ::core::cmp::Ord,
+            ::core::hash::Hash,
+        )]
         #vis enum #ty {
-            #(#names,)*
-            #(#(#include_attrs)* #include_names(#include_paths::#ty),)*
+            #(#variant_docs #names,)*
+            #(#include_variant_attrs #include_names(#include_paths::#ty),)*
             /// A message id which is not part of this protocol.
             Unknown(#message_id),
         }
 
+        #[allow(deprecated)]
         impl #id for #ty {
-            const IDS: #id_set = #id_set {
-                __ids: &[#(#valid_names::ID,)*],
-                __includes: &[#(&<#include_paths::#ty as #id>::IDS,)*],
-            };
+            const IDS: #id_set = #id_set::new(
+                &[#(#valid_names::ID,)*],
+                &[#(&<#include_paths::#ty as #id>::IDS,)*],
+            );
 
             #[inline]
             fn id(&self) -> #message_id {
@@ -1330,9 +1434,6 @@ fn id_enum(
             fn try_from_id(id: #message_id) -> ::core::option::Option<Self> {
                 #try_from_body
             }
-
-            #[doc(hidden)]
-            fn __do_not_implement_id() {}
         }
     }
 }
