@@ -178,6 +178,7 @@ where
 
     /// Coerce into a std string.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
     pub fn into_std(self) -> Result<rust_alloc::string::String, Self> {
         match self.vec.into_std() {
             Ok(vec) => {
@@ -560,13 +561,14 @@ where
 
 impl<A> Eq for String<A> where A: Allocator {}
 
-impl<A> PartialOrd for String<A>
+impl<A, B> PartialOrd<String<B>> for String<A>
 where
     A: Allocator,
+    B: Allocator,
 {
     #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+    fn partial_cmp(&self, other: &String<B>) -> Option<Ordering> {
+        Some(self.as_str().cmp(other.as_str()))
     }
 }
 

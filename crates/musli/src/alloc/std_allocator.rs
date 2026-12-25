@@ -239,7 +239,7 @@ where
     }
 }
 
-impl<T, A> Alloc<T> for StdAlloc<T, A>
+unsafe impl<T, A> Alloc<T> for StdAlloc<T, A>
 where
     A: StdAllocator,
 {

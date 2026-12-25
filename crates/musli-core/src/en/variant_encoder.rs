@@ -3,7 +3,7 @@ use crate::Context;
 use super::{Encode, Encoder};
 
 /// Trait governing how to encode a variant.
-#[must_use = "Must call end_variant to finish encoding"]
+#[must_use = "Must call finish_variant to finish encoding"]
 pub trait VariantEncoder: Sized {
     /// Context associated with the encoder.
     type Cx: Context<Error = Self::Error>;
@@ -11,11 +11,11 @@ pub trait VariantEncoder: Sized {
     type Error;
     /// The mode of the encoder.
     type Mode: 'static;
-    /// The encoder returned when advancing the map encoder to encode the key.
+    /// The encoder returned when encoding the variant tag.
     type EncodeTag<'this>: Encoder<Cx = Self::Cx, Error = Self::Error, Mode = Self::Mode>
     where
         Self: 'this;
-    /// The encoder returned when advancing the map encoder to encode the value.
+    /// The encoder returned when encoding the variant data.
     type EncodeData<'this>: Encoder<Cx = Self::Cx, Error = Self::Error, Mode = Self::Mode>
     where
         Self: 'this;

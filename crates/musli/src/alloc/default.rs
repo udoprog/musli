@@ -137,7 +137,7 @@ unsafe impl<'a, const BUF: usize> Allocator for &'a DefaultAllocator<'_, BUF> {
     }
 }
 
-impl<T, const BUF: usize> Alloc<T> for DefaultAlloc<'_, T, BUF> {
+unsafe impl<T, const BUF: usize> Alloc<T> for DefaultAlloc<'_, T, BUF> {
     #[inline]
     fn as_ptr(&self) -> *const T {
         Alloc::as_ptr(&self.inner)

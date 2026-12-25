@@ -295,7 +295,7 @@ impl<T> SliceAlloc<'_, T> {
     }
 }
 
-impl<T> Alloc<T> for SliceAlloc<'_, T> {
+unsafe impl<T> Alloc<T> for SliceAlloc<'_, T> {
     #[inline]
     fn as_ptr(&self) -> *const T {
         let (Some(region), Some(internal)) = (self.region, self.internal) else {

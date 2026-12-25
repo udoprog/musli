@@ -1,79 +1,91 @@
-error[E0277]: `Ipv4Addr` cannot be encoded in the mode `Packed`
+error[E0277]: `Packed` is not one of the default modes `Binary` and `Text`
   --> tests/ui/as_mode_missing_error.rs:10:11
    |
 10 |     addr: Ipv4Addr,
-   |           ^^^^^^^^ the trait `Encode<Packed>` is not implemented for `Ipv4Addr`
+   |           ^^^^^^^^ unsatisfied trait bound
    |
-   = note: `Ipv4Addr` has to derive or implement `Encode`, or the field has to specify how to encode it with `#[musli(with = <path>)]`
-   = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to encode it in a default mode instead
-help: `Ipv4Addr` implements trait `Encode<M>`
-  --> $WORKSPACE/crates/musli-core/src/impls/net.rs
+help: the trait `DefaultMode` is not implemented for `Packed`
+  --> tests/ui/as_mode_missing_error.rs:5:1
    |
-   | impl Encode<Binary> for Ipv4Addr {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Encode<musli::mode::Binary>`
+ 5 | enum Packed {}
+   | ^^^^^^^^^^^
+   = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
+help: the following other types implement trait `DefaultMode`
+  --> $WORKSPACE/crates/musli-core/src/mode.rs
+   |
+   | impl DefaultMode for Binary {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `musli::mode::Binary`
 ...
-   | impl Encode<Text> for Ipv4Addr {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Encode<Text>`
+   | impl DefaultMode for Text {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `Text`
+   = note: required for `Ipv4Addr` to implement `Encode<Packed>`
 
-error[E0277]: `Ipv4Addr` cannot be encoded in the mode `Packed`
+error[E0277]: `Packed` is not one of the default modes `Binary` and `Text`
  --> tests/ui/as_mode_missing_error.rs:7:10
   |
 7 | #[derive(Encode, Decode)]
-  |          ^^^^^^ the trait `Encode<Packed>` is not implemented for `Ipv4Addr`
+  |          ^^^^^^ unsatisfied trait bound
   |
-  = note: `Ipv4Addr` has to derive or implement `Encode`, or the field has to specify how to encode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to encode it in a default mode instead
-help: `Ipv4Addr` implements trait `Encode<M>`
- --> $WORKSPACE/crates/musli-core/src/impls/net.rs
+help: the trait `DefaultMode` is not implemented for `Packed`
+ --> tests/ui/as_mode_missing_error.rs:5:1
   |
-  | impl Encode<Binary> for Ipv4Addr {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Encode<musli::mode::Binary>`
+5 | enum Packed {}
+  | ^^^^^^^^^^^
+  = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
+help: the following other types implement trait `DefaultMode`
+ --> $WORKSPACE/crates/musli-core/src/mode.rs
+  |
+  | impl DefaultMode for Binary {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `musli::mode::Binary`
 ...
-  | impl Encode<Text> for Ipv4Addr {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Encode<Text>`
+  | impl DefaultMode for Text {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `Text`
+  = note: required for `Ipv4Addr` to implement `Encode<Packed>`
   = note: this error originates in the derive macro `Encode` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: `Ipv4Addr` cannot be decoded in the mode `Packed` with the allocator `__A`
+error[E0277]: `Packed` is not one of the default modes `Binary` and `Text`
   --> tests/ui/as_mode_missing_error.rs:10:11
    |
 10 |     addr: Ipv4Addr,
-   |           ^^^^^^^^ the trait `Decode<'_, Packed, __A>` is not implemented for `Ipv4Addr`
+   |           ^^^^^^^^ unsatisfied trait bound
    |
-   = note: `Ipv4Addr` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`
-   = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead
-help: `Ipv4Addr` implements trait `Decode<'de, M, A>`
-  --> $WORKSPACE/crates/musli-core/src/impls/net.rs
+help: the trait `DefaultMode` is not implemented for `Packed`
+  --> tests/ui/as_mode_missing_error.rs:5:1
    |
-   | / impl<'de, A> Decode<'de, Binary, A> for Ipv4Addr
-   | | where
-   | |     A: Allocator,
-   | |_________________^ `Decode<'_, musli::mode::Binary, A>`
+ 5 | enum Packed {}
+   | ^^^^^^^^^^^
+   = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
+help: the following other types implement trait `DefaultMode`
+  --> $WORKSPACE/crates/musli-core/src/mode.rs
+   |
+   | impl DefaultMode for Binary {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `musli::mode::Binary`
 ...
-   | / impl<'de, A> Decode<'de, Text, A> for Ipv4Addr
-   | | where
-   | |     A: Allocator,
-   | |_________________^ `Decode<'_, Text, A>`
+   | impl DefaultMode for Text {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `Text`
+   = note: required for `Ipv4Addr` to implement `Decode<'_, Packed, __A>`
 
-error[E0277]: `Ipv4Addr` cannot be decoded in the mode `Packed` with the allocator `__A`
+error[E0277]: `Packed` is not one of the default modes `Binary` and `Text`
  --> tests/ui/as_mode_missing_error.rs:7:18
   |
 7 | #[derive(Encode, Decode)]
-  |                  ^^^^^^ the trait `Decode<'_, Packed, __A>` is not implemented for `Ipv4Addr`
+  |                  ^^^^^^ unsatisfied trait bound
   |
-  = note: `Ipv4Addr` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead
-help: `Ipv4Addr` implements trait `Decode<'de, M, A>`
- --> $WORKSPACE/crates/musli-core/src/impls/net.rs
+help: the trait `DefaultMode` is not implemented for `Packed`
+ --> tests/ui/as_mode_missing_error.rs:5:1
   |
-  | / impl<'de, A> Decode<'de, Binary, A> for Ipv4Addr
-  | | where
-  | |     A: Allocator,
-  | |_________________^ `Decode<'_, musli::mode::Binary, A>`
+5 | enum Packed {}
+  | ^^^^^^^^^^^
+  = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
+help: the following other types implement trait `DefaultMode`
+ --> $WORKSPACE/crates/musli-core/src/mode.rs
+  |
+  | impl DefaultMode for Binary {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `musli::mode::Binary`
 ...
-  | / impl<'de, A> Decode<'de, Text, A> for Ipv4Addr
-  | | where
-  | |     A: Allocator,
-  | |_________________^ `Decode<'_, Text, A>`
+  | impl DefaultMode for Text {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `Text`
+  = note: required for `Ipv4Addr` to implement `Decode<'_, Packed, __A>`
 note: required by a bound in `musli::Decoder::decode`
  --> $WORKSPACE/crates/musli-core/src/de/decoder.rs
   |
@@ -85,23 +97,24 @@ note: required by a bound in `musli::Decoder::decode`
   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Decoder::decode`
   = note: this error originates in the derive macro `Decode` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: `Ipv4Addr` cannot be decoded in the mode `Packed` with the allocator `__A`
+error[E0277]: `Packed` is not one of the default modes `Binary` and `Text`
  --> tests/ui/as_mode_missing_error.rs:8:16
   |
 8 | #[musli(mode = Packed, packed)]
-  |                ^^^^^^ the trait `Decode<'_, Packed, __A>` is not implemented for `Ipv4Addr`
+  |                ^^^^^^ unsatisfied trait bound
   |
-  = note: `Ipv4Addr` has to derive or implement `Decode`, or the field has to specify how to decode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to decode it in a default mode instead
-help: `Ipv4Addr` implements trait `Decode<'de, M, A>`
- --> $WORKSPACE/crates/musli-core/src/impls/net.rs
+help: the trait `DefaultMode` is not implemented for `Packed`
+ --> tests/ui/as_mode_missing_error.rs:5:1
   |
-  | / impl<'de, A> Decode<'de, Binary, A> for Ipv4Addr
-  | | where
-  | |     A: Allocator,
-  | |_________________^ `Decode<'_, musli::mode::Binary, A>`
+5 | enum Packed {}
+  | ^^^^^^^^^^^
+  = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
+help: the following other types implement trait `DefaultMode`
+ --> $WORKSPACE/crates/musli-core/src/mode.rs
+  |
+  | impl DefaultMode for Binary {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `musli::mode::Binary`
 ...
-  | / impl<'de, A> Decode<'de, Text, A> for Ipv4Addr
-  | | where
-  | |     A: Allocator,
-  | |_________________^ `Decode<'_, Text, A>`
+  | impl DefaultMode for Text {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `Text`
+  = note: required for `Ipv4Addr` to implement `Decode<'_, Packed, __A>`

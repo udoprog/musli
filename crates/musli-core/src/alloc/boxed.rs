@@ -1,10 +1,13 @@
+use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::mem::needs_drop;
 use core::ops::{Deref, DerefMut};
 
-use super::{Alloc, AllocError, Allocator, GlobalAllocator};
+use crate::{Context, Decode, Decoder, Encode, Encoder};
+
+use super::{Alloc, AllocError, Allocator, FromAllocator, GlobalAllocator};
 
 /// A Müsli-allocated pointer type that uniquely owns a heap allocation of type
 /// `T`.
@@ -158,6 +161,84 @@ where
     #[inline]
     fn as_ref(&self) -> &T {
         self
+    }
+}
+
+impl<T, A> AsMut<T> for Box<T, A>
+where
+    A: Allocator,
+{
+    #[inline]
+    fn as_mut(&mut self) -> &mut T {
+        self
+    }
+}
+
+impl<T, A> Borrow<T> for Box<T, A>
+where
+    A: Allocator,
+{
+    #[inline]
+    fn borrow(&self) -> &T {
+        self
+    }
+}
+
+impl<T, A> BorrowMut<T> for Box<T, A>
+where
+    A: Allocator,
+{
+    #[inline]
+    fn borrow_mut(&mut self) -> &mut T {
+        self
+    }
+}
+
+impl<M, T, A> Encode<M> for Box<T, A>
+where
+    T: Encode<M>,
+    A: Allocator,
+{
+    const IS_BITWISE_ENCODE: bool = false;
+
+    type Encode = T;
+
+    #[inline]
+    fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
+    where
+        E: Encoder<Mode = M>,
+    {
+        self.as_ref().encode(encoder)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        self.as_ref().size_hint()
+    }
+
+    #[inline]
+    fn as_encode(&self) -> &Self::Encode {
+        self
+    }
+}
+
+impl<'de, M, A, B, T> Decode<'de, M, A> for Box<T, B>
+where
+    A: Allocator,
+    B: Allocator + FromAllocator<A>,
+    T: Decode<'de, M, A>,
+{
+    const IS_BITWISE_DECODE: bool = false;
+
+    #[inline]
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de, Mode = M, Allocator = A>,
+    {
+        let cx = decoder.cx();
+        let alloc = B::from_allocator(cx.alloc());
+        let value = T::decode(decoder)?;
+        Self::new_in(value, alloc).map_err(cx.map())
     }
 }
 

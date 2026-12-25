@@ -1385,7 +1385,7 @@ impl TypeConfig {
                         return Err(syn::Error::new(
                             s,
                             format_args!(
-                                "#[{ATTR}({name}(value = ..))]: Duplicate value for attribute)"
+                                "#[{ATTR}({name}(value = ..))]: Duplicate value for attribute"
                             ),
                         ));
                     }

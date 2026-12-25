@@ -1,17 +1,22 @@
-error[E0277]: `Ipv4Addr` cannot be encoded in the mode `Alt`
+error[E0277]: `Alt` is not one of the default modes `Binary` and `Text`
  --> tests/ui/as_mode_override_error.rs:7:10
   |
 7 | #[derive(Encode)]
-  |          ^^^^^^ the trait `Encode<Alt>` is not implemented for `Ipv4Addr`
+  |          ^^^^^^ unsatisfied trait bound
   |
-  = note: `Ipv4Addr` has to derive or implement `Encode`, or the field has to specify how to encode it with `#[musli(with = <path>)]`
-  = note: a custom mode is only supported by types which mention it, use `#[musli(mode = <path>, as = Binary)]` on the field or its container to encode it in a default mode instead
-help: `Ipv4Addr` implements trait `Encode<M>`
- --> $WORKSPACE/crates/musli-core/src/impls/net.rs
+help: the trait `DefaultMode` is not implemented for `Alt`
+ --> tests/ui/as_mode_override_error.rs:5:1
   |
-  | impl Encode<Binary> for Ipv4Addr {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Encode<musli::mode::Binary>`
+5 | enum Alt {}
+  | ^^^^^^^^
+  = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
+help: the following other types implement trait `DefaultMode`
+ --> $WORKSPACE/crates/musli-core/src/mode.rs
+  |
+  | impl DefaultMode for Binary {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `musli::mode::Binary`
 ...
-  | impl Encode<Text> for Ipv4Addr {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Encode<Text>`
+  | impl DefaultMode for Text {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `Text`
+  = note: required for `Ipv4Addr` to implement `Encode<Alt>`
   = note: this error originates in the derive macro `Encode` (in Nightly builds, run with -Z macro-backtrace for more info)

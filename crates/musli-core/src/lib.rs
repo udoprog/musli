@@ -38,13 +38,12 @@ extern crate std;
 
 mod expecting;
 mod impls;
-#[doc(hidden)]
-pub mod internal;
+mod internal;
 mod never;
 
 pub mod alloc;
 #[doc(inline)]
-pub use self::alloc::Allocator;
+pub use self::alloc::{Allocator, GlobalAllocator};
 
 mod context;
 #[doc(inline)]
@@ -52,7 +51,7 @@ pub use self::context::Context;
 
 pub mod de;
 #[doc(inline)]
-pub use self::de::{Decode, Decoder};
+pub use self::de::{Decode, DecodeOwned, Decoder};
 
 pub mod display;
 
@@ -428,7 +427,7 @@ pub mod __priv {
             C: Context,
         {
             cx.message(format_args!(
-                "Type {type_name} is missing invalid field tag {tag:?}"
+                "Type {type_name} received invalid field tag {tag:?}"
             ))
         }
 
@@ -485,7 +484,7 @@ pub mod __priv {
             C: Context,
         {
             cx.message(format_args!(
-                "Encoding format does not supported decoding type {type_name} as a tagged enum"
+                "Encoding format does not support decoding type {type_name} as a tagged enum"
             ))
         }
 

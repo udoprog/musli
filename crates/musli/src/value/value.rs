@@ -3,8 +3,6 @@ use core::fmt::{self, Write};
 use core::marker::PhantomData;
 use core::str;
 
-use musli_core::internal::size_hint::cautious;
-
 #[cfg(feature = "alloc")]
 use crate::alloc::Global;
 use crate::alloc::{AllocError, Box, FromAllocator, GlobalAllocator, String, Vec};
@@ -18,6 +16,19 @@ use crate::{Allocator, Context, Options};
 
 use super::de::ValueDecoder;
 use super::type_hint::{FloatKind, IntegerKind, NumberHint, TypeHint};
+
+#[inline]
+fn cautious<T>(hint: impl Into<SizeHint>) -> usize {
+    const MAX_PREALLOC_BYTES: usize = 1024 * 1024;
+
+    if size_of::<T>() == 0 {
+        return 0;
+    }
+
+    hint.into()
+        .or_default()
+        .min(MAX_PREALLOC_BYTES / size_of::<T>())
+}
 
 /// This is a type-erased value which can be deserialized from any [Müsli]
 /// supported type.

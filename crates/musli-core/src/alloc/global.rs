@@ -188,7 +188,7 @@ impl<T> GlobalAlloc<T> {
 unsafe impl<T> Send for GlobalAlloc<T> where T: Send {}
 unsafe impl<T> Sync for GlobalAlloc<T> where T: Sync {}
 
-impl<T> Alloc<T> for GlobalAlloc<T> {
+unsafe impl<T> Alloc<T> for GlobalAlloc<T> {
     #[inline]
     fn as_ptr(&self) -> *const T {
         self.data.as_ptr().cast_const().cast()

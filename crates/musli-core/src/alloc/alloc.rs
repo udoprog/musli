@@ -6,11 +6,10 @@ use super::AllocError;
 ///
 /// # Safety
 ///
-/// This is not meant to be implemented outside of Müsli. Implementations are
-/// trusted by unsafe code even though implementing it does not require
-/// `unsafe`. The ones provided by Müsli are always safe to use. Using any other
-/// implementation, which includes passing it to [`try_merge`], is undefined
-/// behavior unless all of the following hold:
+/// This is not meant to be implemented outside of Müsli. The implementations
+/// provided by Müsli are always safe to use. An implementation must uphold all
+/// of the following invariants or using it (including passing it to
+/// [`try_merge`]) is undefined behavior:
 ///
 /// * [`as_ptr`] and [`as_mut_ptr`] return the same pointer, which is aligned and
 ///   not null even if the buffer does not own any memory. It stays the same until
@@ -91,7 +90,7 @@ use super::AllocError;
 /// # Ok::<_, AllocError>(())
 /// ```
 #[doc(hidden)]
-pub trait Alloc<T>: Sized {
+pub unsafe trait Alloc<T>: Sized {
     /// Get a pointer into the allocation.
     ///
     /// ## Examples

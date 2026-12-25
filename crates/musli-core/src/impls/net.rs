@@ -1,9 +1,9 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::str::FromStr;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use core::str::FromStr;
 
 use crate::de::{Decode, Decoder, SequenceDecoder, VariantDecoder};
 use crate::en::{Encode, Encoder, SequenceEncoder, VariantEncoder};
-use crate::mode::{Binary, Text};
+use crate::mode::{Binary, DefaultMode, Text};
 use crate::{Allocator, Context};
 
 #[derive(Encode, Decode)]
@@ -22,7 +22,10 @@ enum SocketAddrTag {
     V6,
 }
 
-impl Encode<Binary> for Ipv4Addr {
+impl<M> Encode<M> for Ipv4Addr
+where
+    M: DefaultMode,
+{
     type Encode = Self;
 
     // Not packed since it doesn't have a strongly defined memory layout, even
@@ -32,9 +35,13 @@ impl Encode<Binary> for Ipv4Addr {
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
     where
-        E: Encoder,
+        E: Encoder<Mode = M>,
     {
-        encoder.encode_array(&self.octets())
+        if M::IS_TEXT {
+            encoder.collect_string(self)
+        } else {
+            encoder.encode_array(&self.octets())
+        }
     }
 
     #[inline]
@@ -43,7 +50,33 @@ impl Encode<Binary> for Ipv4Addr {
     }
 }
 
-impl Encode<Text> for Ipv4Addr {
+impl<'de, M, A> Decode<'de, M, A> for Ipv4Addr
+where
+    M: DefaultMode,
+    A: Allocator,
+{
+    // Not packed since it doesn't have a strongly defined memory layout, even
+    // though it has a particular size.
+    const IS_BITWISE_DECODE: bool = false;
+
+    #[inline]
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de, Mode = M, Allocator = A>,
+    {
+        if M::IS_TEXT {
+            let cx = decoder.cx();
+            decoder.decode_unsized(|string: &str| Ipv4Addr::from_str(string).map_err(cx.map()))
+        } else {
+            decoder.decode_array::<4>().map(Ipv4Addr::from)
+        }
+    }
+}
+
+impl<M> Encode<M> for Ipv6Addr
+where
+    M: DefaultMode,
+{
     type Encode = Self;
 
     // Not packed since it doesn't have a strongly defined memory layout, even
@@ -53,9 +86,13 @@ impl Encode<Text> for Ipv4Addr {
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
     where
-        E: Encoder,
+        E: Encoder<Mode = M>,
     {
-        encoder.collect_string(self)
+        if M::IS_TEXT {
+            encoder.collect_string(self)
+        } else {
+            encoder.encode_array(&self.octets())
+        }
     }
 
     #[inline]
@@ -64,8 +101,9 @@ impl Encode<Text> for Ipv4Addr {
     }
 }
 
-impl<'de, A> Decode<'de, Binary, A> for Ipv4Addr
+impl<'de, M, A> Decode<'de, M, A> for Ipv6Addr
 where
+    M: DefaultMode,
     A: Allocator,
 {
     // Not packed since it doesn't have a strongly defined memory layout, even
@@ -75,112 +113,20 @@ where
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
     where
-        D: Decoder<'de>,
+        D: Decoder<'de, Mode = M, Allocator = A>,
     {
-        decoder.decode_array::<4>().map(Ipv4Addr::from)
-    }
-}
-
-impl<'de, A> Decode<'de, Text, A> for Ipv4Addr
-where
-    A: Allocator,
-{
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_DECODE: bool = false;
-
-    #[inline]
-    fn decode<D>(decoder: D) -> Result<Self, D::Error>
-    where
-        D: Decoder<'de>,
-    {
-        let cx = decoder.cx();
-        decoder.decode_unsized(|string: &str| Ipv4Addr::from_str(string).map_err(cx.map()))
-    }
-}
-
-impl Encode<Binary> for Ipv6Addr {
-    type Encode = Self;
-
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_ENCODE: bool = false;
-
-    #[inline]
-    fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
-    where
-        E: Encoder<Mode = Binary>,
-    {
-        encoder.encode_array(&self.octets())
-    }
-
-    #[inline]
-    fn as_encode(&self) -> &Self::Encode {
-        self
-    }
-}
-
-impl Encode<Text> for Ipv6Addr {
-    type Encode = Self;
-
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_ENCODE: bool = false;
-
-    #[inline]
-    fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
-    where
-        E: Encoder<Mode = Text>,
-    {
-        encoder.collect_string(self)
-    }
-
-    #[inline]
-    fn as_encode(&self) -> &Self::Encode {
-        self
-    }
-}
-
-impl<'de, A> Decode<'de, Binary, A> for Ipv6Addr
-where
-    A: Allocator,
-{
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_DECODE: bool = false;
-
-    #[inline]
-    fn decode<D>(decoder: D) -> Result<Self, D::Error>
-    where
-        D: Decoder<'de>,
-    {
-        decoder.decode_array::<16>().map(Ipv6Addr::from)
-    }
-}
-
-impl<'de, A> Decode<'de, Text, A> for Ipv6Addr
-where
-    A: Allocator,
-{
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_DECODE: bool = false;
-
-    #[inline]
-    fn decode<D>(decoder: D) -> Result<Self, D::Error>
-    where
-        D: Decoder<'de>,
-    {
-        let cx = decoder.cx();
-        decoder.decode_unsized(|string: &str| Ipv6Addr::from_str(string).map_err(cx.map()))
+        if M::IS_TEXT {
+            let cx = decoder.cx();
+            decoder.decode_unsized(|string: &str| Ipv6Addr::from_str(string).map_err(cx.map()))
+        } else {
+            decoder.decode_array::<16>().map(Ipv6Addr::from)
+        }
     }
 }
 
 impl<M> Encode<M> for IpAddr
 where
-    IpAddrTag: Encode<M>,
-    Ipv4Addr: Encode<M>,
-    Ipv6Addr: Encode<M>,
+    M: DefaultMode,
 {
     type Encode = Self;
 
@@ -191,12 +137,25 @@ where
     where
         E: Encoder<Mode = M>,
     {
-        let variant = encoder.encode_variant()?;
+        let mut variant = encoder.encode_variant()?;
+
+        let tag = match self {
+            IpAddr::V4(_) => IpAddrTag::Ipv4,
+            IpAddr::V6(_) => IpAddrTag::Ipv6,
+        };
+
+        if M::IS_TEXT {
+            variant.encode_tag()?.with_mode::<Text>().encode(&tag)?;
+        } else {
+            variant.encode_tag()?.with_mode::<Binary>().encode(&tag)?;
+        }
 
         match self {
-            IpAddr::V4(v4) => variant.insert_variant(&IpAddrTag::Ipv4, v4),
-            IpAddr::V6(v6) => variant.insert_variant(&IpAddrTag::Ipv6, v6),
+            IpAddr::V4(v4) => variant.encode_data()?.encode(v4)?,
+            IpAddr::V6(v6) => variant.encode_data()?.encode(v6)?,
         }
+
+        variant.finish_variant()
     }
 
     #[inline]
@@ -207,10 +166,8 @@ where
 
 impl<'de, M, A> Decode<'de, M, A> for IpAddr
 where
+    M: DefaultMode,
     A: Allocator,
-    IpAddrTag: Decode<'de, M, A>,
-    Ipv4Addr: Decode<'de, M, A>,
-    Ipv6Addr: Decode<'de, M, A>,
 {
     const IS_BITWISE_DECODE: bool = false;
 
@@ -220,7 +177,11 @@ where
         D: Decoder<'de, Mode = M, Allocator = A>,
     {
         decoder.decode_variant(|variant| {
-            let tag = variant.decode_tag()?.decode()?;
+            let tag: IpAddrTag = if M::IS_TEXT {
+                variant.decode_tag()?.with_mode::<Text>().decode()?
+            } else {
+                variant.decode_tag()?.with_mode::<Binary>().decode()?
+            };
 
             Ok(match tag {
                 IpAddrTag::Ipv4 => Self::V4(variant.decode_value()?.decode()?),
@@ -230,7 +191,10 @@ where
     }
 }
 
-impl Encode<Binary> for SocketAddrV4 {
+impl<M> Encode<M> for SocketAddrV4
+where
+    M: DefaultMode,
+{
     type Encode = Self;
 
     // Not packed since it doesn't have a strongly defined memory layout, even
@@ -240,13 +204,17 @@ impl Encode<Binary> for SocketAddrV4 {
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
     where
-        E: Encoder<Mode = Binary>,
+        E: Encoder<Mode = M>,
     {
-        encoder.encode_pack_fn(|pack| {
-            pack.push(self.ip())?;
-            pack.push(self.port())?;
-            Ok(())
-        })
+        if M::IS_TEXT {
+            encoder.collect_string(self)
+        } else {
+            encoder.encode_pack_fn(|pack| {
+                pack.push(self.ip())?;
+                pack.push(self.port())?;
+                Ok(())
+            })
+        }
     }
 
     #[inline]
@@ -255,7 +223,33 @@ impl Encode<Binary> for SocketAddrV4 {
     }
 }
 
-impl Encode<Text> for SocketAddrV4 {
+impl<'de, M, A> Decode<'de, M, A> for SocketAddrV4
+where
+    M: DefaultMode,
+    A: Allocator,
+{
+    // Not packed since it doesn't have a strongly defined memory layout, even
+    // though it has a particular size.
+    const IS_BITWISE_DECODE: bool = false;
+
+    #[inline]
+    fn decode<D>(decoder: D) -> Result<Self, D::Error>
+    where
+        D: Decoder<'de, Mode = M, Allocator = A>,
+    {
+        if M::IS_TEXT {
+            let cx = decoder.cx();
+            decoder.decode_unsized(|string: &str| SocketAddrV4::from_str(string).map_err(cx.map()))
+        } else {
+            decoder.decode_pack(|p| Ok(SocketAddrV4::new(p.next()?, p.next()?)))
+        }
+    }
+}
+
+impl<M> Encode<M> for SocketAddrV6
+where
+    M: DefaultMode,
+{
     type Encode = Self;
 
     // Not packed since it doesn't have a strongly defined memory layout, even
@@ -265,9 +259,19 @@ impl Encode<Text> for SocketAddrV4 {
     #[inline]
     fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
     where
-        E: Encoder<Mode = Text>,
+        E: Encoder<Mode = M>,
     {
-        encoder.collect_string(self)
+        if M::IS_TEXT {
+            encoder.collect_string(self)
+        } else {
+            encoder.encode_pack_fn(|pack| {
+                pack.push(self.ip())?;
+                pack.push(self.port())?;
+                pack.push(self.flowinfo())?;
+                pack.push(self.scope_id())?;
+                Ok(())
+            })
+        }
     }
 
     #[inline]
@@ -276,8 +280,9 @@ impl Encode<Text> for SocketAddrV4 {
     }
 }
 
-impl<'de, A> Decode<'de, Binary, A> for SocketAddrV4
+impl<'de, M, A> Decode<'de, M, A> for SocketAddrV6
 where
+    M: DefaultMode,
     A: Allocator,
 {
     // Not packed since it doesn't have a strongly defined memory layout, even
@@ -287,118 +292,20 @@ where
     #[inline]
     fn decode<D>(decoder: D) -> Result<Self, D::Error>
     where
-        D: Decoder<'de, Mode = Binary>,
+        D: Decoder<'de, Mode = M, Allocator = A>,
     {
-        decoder.decode_pack(|p| Ok(SocketAddrV4::new(p.next()?, p.next()?)))
-    }
-}
-
-impl<'de, A> Decode<'de, Text, A> for SocketAddrV4
-where
-    A: Allocator,
-{
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_DECODE: bool = false;
-
-    #[inline]
-    fn decode<D>(decoder: D) -> Result<Self, D::Error>
-    where
-        D: Decoder<'de>,
-    {
-        let cx = decoder.cx();
-        decoder.decode_unsized(|string: &str| SocketAddrV4::from_str(string).map_err(cx.map()))
-    }
-}
-
-impl Encode<Binary> for SocketAddrV6 {
-    type Encode = Self;
-
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_ENCODE: bool = false;
-
-    #[inline]
-    fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
-    where
-        E: Encoder<Mode = Binary>,
-    {
-        encoder.encode_pack_fn(|pack| {
-            pack.push(self.ip())?;
-            pack.push(self.port())?;
-            pack.push(self.flowinfo())?;
-            pack.push(self.scope_id())?;
-            Ok(())
-        })
-    }
-
-    #[inline]
-    fn as_encode(&self) -> &Self::Encode {
-        self
-    }
-}
-
-impl Encode<Text> for SocketAddrV6 {
-    type Encode = Self;
-
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_ENCODE: bool = false;
-
-    #[inline]
-    fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
-    where
-        E: Encoder<Mode = Text>,
-    {
-        encoder.collect_string(self)
-    }
-
-    #[inline]
-    fn as_encode(&self) -> &Self::Encode {
-        self
-    }
-}
-
-impl<'de, A> Decode<'de, Binary, A> for SocketAddrV6
-where
-    A: Allocator,
-{
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_DECODE: bool = false;
-
-    #[inline]
-    fn decode<D>(decoder: D) -> Result<Self, D::Error>
-    where
-        D: Decoder<'de, Mode = Binary>,
-    {
-        decoder.decode_pack(|p| Ok(Self::new(p.next()?, p.next()?, p.next()?, p.next()?)))
-    }
-}
-
-impl<'de, A> Decode<'de, Text, A> for SocketAddrV6
-where
-    A: Allocator,
-{
-    // Not packed since it doesn't have a strongly defined memory layout, even
-    // though it has a particular size.
-    const IS_BITWISE_DECODE: bool = false;
-
-    #[inline]
-    fn decode<D>(decoder: D) -> Result<Self, D::Error>
-    where
-        D: Decoder<'de>,
-    {
-        let cx = decoder.cx();
-        decoder.decode_unsized(|string: &str| SocketAddrV6::from_str(string).map_err(cx.map()))
+        if M::IS_TEXT {
+            let cx = decoder.cx();
+            decoder.decode_unsized(|string: &str| SocketAddrV6::from_str(string).map_err(cx.map()))
+        } else {
+            decoder.decode_pack(|p| Ok(Self::new(p.next()?, p.next()?, p.next()?, p.next()?)))
+        }
     }
 }
 
 impl<M> Encode<M> for SocketAddr
 where
-    SocketAddrTag: Encode<M>,
-    SocketAddrV4: Encode<M>,
-    SocketAddrV6: Encode<M>,
+    M: DefaultMode,
 {
     const IS_BITWISE_ENCODE: bool = false;
 
@@ -407,12 +314,25 @@ where
     where
         E: Encoder<Mode = M>,
     {
-        let variant = encoder.encode_variant()?;
+        let mut variant = encoder.encode_variant()?;
+
+        let tag = match self {
+            SocketAddr::V4(_) => SocketAddrTag::V4,
+            SocketAddr::V6(_) => SocketAddrTag::V6,
+        };
+
+        if M::IS_TEXT {
+            variant.encode_tag()?.with_mode::<Text>().encode(&tag)?;
+        } else {
+            variant.encode_tag()?.with_mode::<Binary>().encode(&tag)?;
+        }
 
         match self {
-            SocketAddr::V4(v4) => variant.insert_variant(&SocketAddrTag::V4, v4),
-            SocketAddr::V6(v6) => variant.insert_variant(&SocketAddrTag::V6, v6),
+            SocketAddr::V4(v4) => variant.encode_data()?.encode(v4)?,
+            SocketAddr::V6(v6) => variant.encode_data()?.encode(v6)?,
         }
+
+        variant.finish_variant()
     }
 
     type Encode = Self;
@@ -425,10 +345,8 @@ where
 
 impl<'de, M, A> Decode<'de, M, A> for SocketAddr
 where
+    M: DefaultMode,
     A: Allocator,
-    SocketAddrTag: Decode<'de, M, A>,
-    SocketAddrV4: Decode<'de, M, A>,
-    SocketAddrV6: Decode<'de, M, A>,
 {
     const IS_BITWISE_DECODE: bool = false;
 
@@ -438,7 +356,11 @@ where
         D: Decoder<'de, Mode = M, Allocator = A>,
     {
         decoder.decode_variant(|variant| {
-            let tag = variant.decode_tag()?.decode()?;
+            let tag: SocketAddrTag = if M::IS_TEXT {
+                variant.decode_tag()?.with_mode::<Text>().decode()?
+            } else {
+                variant.decode_tag()?.with_mode::<Binary>().decode()?
+            };
 
             Ok(match tag {
                 SocketAddrTag::V4 => Self::V4(variant.decode_value()?.decode()?),
@@ -450,9 +372,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::{Decode, Encode};
+    use core::net::{IpAddr, SocketAddr};
 
-    use std::net::{IpAddr, SocketAddr};
+    use crate::{Decode, Encode};
 
     #[derive(Encode, Decode)]
     #[musli(crate)]

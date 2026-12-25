@@ -68,7 +68,6 @@ pub(super) struct Attr {
 impl Parse for Attr {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut crate_path = None;
-        let mut done = false;
 
         while !input.is_empty() {
             let path = input.parse::<syn::Path>()?;
@@ -90,14 +89,8 @@ impl Parse for Attr {
                 crate_path = Some(path);
             }
 
-            if done {
-                break;
-            }
-
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
-            } else {
-                done = true;
             }
         }
 
@@ -225,6 +218,7 @@ pub(super) struct Types {
     self_ty: syn::Type,
     where_clause: Option<syn::WhereClause>,
     brace_token: syn::token::Brace,
+    inner_attrs: Vec<syn::Attribute>,
     items: Vec<Item>,
 }
 
@@ -290,6 +284,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
 
     let content;
     let brace_token = syn::braced!(content in input);
+    let inner_attrs = content.call(syn::Attribute::parse_inner)?;
 
     while !content.is_empty() {
         let attrs = content.call(syn::Attribute::parse_outer)?;
@@ -353,6 +348,7 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
         self_ty,
         where_clause,
         brace_token,
+        inner_attrs,
         items,
     })
 }
@@ -371,6 +367,10 @@ impl ToTokens for Types {
         self.where_clause.to_tokens(tokens);
 
         self.brace_token.surround(tokens, |tokens| {
+            for attr in &self.inner_attrs {
+                attr.to_tokens(tokens);
+            }
+
             for item in &self.items {
                 item.to_tokens(tokens);
             }
@@ -380,7 +380,7 @@ impl ToTokens for Types {
 
 fn ident_path(ident: syn::Ident) -> syn::Path {
     let mut path = syn::Path {
-        leading_colon: None,
+        leading_colon: Some(<Token![::]>::default()),
         segments: Punctuated::default(),
     };
 

@@ -139,8 +139,7 @@ macro_rules! cow {
         $encode:ident :: $encode_fn:ident,
         $as_encode:ident,
         $decode:ident :: $decode_fn:ident,
-        $encode_packed:ident,
-        $decode_packed:ident,
+        $( const ($encode_packed:ident, $decode_packed:ident), )?
         $ty:ty, $source:ty,
         $decode_method:ident, $cx:pat,
         $expecting:literal,
@@ -149,7 +148,7 @@ macro_rules! cow {
         |$reference:ident| $reference_expr:expr $(,)?
     ) => {
         impl<M> $encode<M> for Cow<'_, $ty> {
-            const $encode_packed: bool = false;
+            $( const $encode_packed: bool = false; )?
 
             type $encode = $ty;
 
@@ -171,7 +170,7 @@ macro_rules! cow {
         where
             A: Allocator,
         {
-            const $decode_packed: bool = false;
+            $( const $decode_packed: bool = false; )?
 
             #[inline]
             fn $decode_fn<D>(decoder: D) -> Result<Self, D::Error>
@@ -230,8 +229,7 @@ cow! {
     Encode::encode,
     as_encode,
     Decode::decode,
-    IS_BITWISE_ENCODE,
-    IS_BITWISE_DECODE,
+    const (IS_BITWISE_ENCODE, IS_BITWISE_DECODE),
     str, str, decode_string, _,
     "a string",
     |owned| {
@@ -250,8 +248,7 @@ cow! {
     Encode::encode,
     as_encode,
     Decode::decode,
-    IS_BITWISE_ENCODE,
-    IS_BITWISE_DECODE,
+    const (IS_BITWISE_ENCODE, IS_BITWISE_DECODE),
     CStr, [u8], decode_bytes, cx,
     "a cstring",
     |owned| {
@@ -274,8 +271,6 @@ cow! {
     EncodeBytes::encode_bytes,
     as_encode_bytes,
     DecodeBytes::decode_bytes,
-    ENCODE_BYTES_PACKED,
-    DECODE_BYTES_PACKED,
     [u8], [u8], decode_bytes, _,
     "bytes",
     |owned| {
@@ -496,7 +491,7 @@ macro_rules! map {
         $with_capacity:expr
     ) => {
         $(#[$($meta)*])*
-        impl<'de, M, K, V $(, $extra)*> Encode<M> for $ty<K, V $(, $extra)*>
+        impl<M, K, V $(, $extra)*> Encode<M> for $ty<K, V $(, $extra)*>
         where
             K: Encode<M>,
             V: Encode<M>,
@@ -534,7 +529,7 @@ macro_rules! map {
         }
 
         $(#[$($meta)*])*
-        impl<'de, M, K, V $(, $extra)*> EncodeTrace<M> for $ty<K, V $(, $extra)*>
+        impl<M, K, V $(, $extra)*> EncodeTrace<M> for $ty<K, V $(, $extra)*>
         where
             K: fmt::Display + Encode<M>,
             V: Encode<M>,
@@ -772,12 +767,27 @@ macro_rules! smart_pointer {
                 }
             }
 
+            impl<M> EncodeBytes<M> for $ty<[u8]> {
+                type EncodeBytes = [u8];
+
+                #[inline]
+                fn encode_bytes<E>(&self, encoder: E) -> Result<(), E::Error>
+                where
+                    E: Encoder<Mode = M>,
+                {
+                    encoder.encode_bytes(self.as_ref())
+                }
+
+                #[inline]
+                fn as_encode_bytes(&self) -> &Self::EncodeBytes {
+                    self
+                }
+            }
+
             impl<'de, M, A> DecodeBytes<'de, M, A> for $ty<[u8]>
             where
                 A: Allocator
             {
-                const DECODE_BYTES_PACKED: bool = false;
-
                 #[inline]
                 fn decode_bytes<D>(decoder: D) -> Result<Self, D::Error>
                 where
@@ -806,8 +816,8 @@ macro_rules! smart_pointer {
             #[cfg_attr(doc_cfg, doc(cfg(all(feature = "std", any(unix, windows)))))]
             impl<'de, M, A> Decode<'de, M, A> for $ty<Path>
             where
+                M: crate::mode::DefaultMode,
                 A: Allocator,
-                PlatformTag: Decode<'de, M, A>,
             {
                 const IS_BITWISE_DECODE: bool = false;
 
@@ -824,8 +834,8 @@ macro_rules! smart_pointer {
             #[cfg_attr(doc_cfg, doc(cfg(all(feature = "std", any(unix, windows)))))]
             impl<'de, M, A> Decode<'de, M, A> for $ty<OsStr>
             where
+                M: crate::mode::DefaultMode,
                 A: Allocator,
-                PlatformTag: Decode<'de, M, A>,
             {
                 const IS_BITWISE_DECODE: bool = false;
 
@@ -847,7 +857,7 @@ smart_pointer!(Box, Arc, Rc);
 #[cfg_attr(doc_cfg, doc(cfg(all(feature = "std", any(unix, windows)))))]
 impl<M> Encode<M> for OsStr
 where
-    PlatformTag: Encode<M>,
+    M: crate::mode::DefaultMode,
 {
     type Encode = Self;
 
@@ -921,7 +931,7 @@ where
 #[cfg_attr(doc_cfg, doc(cfg(all(feature = "std", any(unix, windows)))))]
 impl<M> Encode<M> for OsString
 where
-    PlatformTag: Encode<M>,
+    M: crate::mode::DefaultMode,
 {
     type Encode = OsStr;
 
@@ -945,8 +955,8 @@ where
 #[cfg_attr(doc_cfg, doc(cfg(all(feature = "std", any(unix, windows)))))]
 impl<'de, M, A> Decode<'de, M, A> for OsString
 where
+    M: crate::mode::DefaultMode,
     A: Allocator,
-    PlatformTag: Decode<'de, M, A>,
 {
     const IS_BITWISE_DECODE: bool = false;
 
@@ -1028,7 +1038,7 @@ where
 #[cfg_attr(doc_cfg, doc(cfg(all(feature = "std", any(unix, windows)))))]
 impl<M> Encode<M> for Path
 where
-    PlatformTag: Encode<M>,
+    M: crate::mode::DefaultMode,
 {
     type Encode = Self;
 
@@ -1052,9 +1062,9 @@ where
 #[cfg_attr(doc_cfg, doc(cfg(all(feature = "std", any(unix, windows)))))]
 impl<M> Encode<M> for PathBuf
 where
-    PlatformTag: Encode<M>,
+    M: crate::mode::DefaultMode,
 {
-    type Encode = Self;
+    type Encode = Path;
 
     const IS_BITWISE_ENCODE: bool = false;
 
@@ -1076,8 +1086,8 @@ where
 #[cfg_attr(doc_cfg, doc(cfg(all(feature = "std", any(unix, windows)))))]
 impl<'de, M, A> Decode<'de, M, A> for PathBuf
 where
+    M: crate::mode::DefaultMode,
     A: Allocator,
-    PlatformTag: Decode<'de, M, A>,
 {
     const IS_BITWISE_DECODE: bool = false;
 
@@ -1091,8 +1101,6 @@ where
 }
 
 impl<M> EncodeBytes<M> for Vec<u8> {
-    const ENCODE_BYTES_PACKED: bool = false;
-
     type EncodeBytes = [u8];
 
     #[inline]
@@ -1109,31 +1117,10 @@ impl<M> EncodeBytes<M> for Vec<u8> {
     }
 }
 
-impl<M> EncodeBytes<M> for Box<[u8]> {
-    const ENCODE_BYTES_PACKED: bool = false;
-
-    type EncodeBytes = [u8];
-
-    #[inline]
-    fn encode_bytes<E>(&self, encoder: E) -> Result<(), E::Error>
-    where
-        E: Encoder<Mode = M>,
-    {
-        encoder.encode_bytes(self.as_ref())
-    }
-
-    #[inline]
-    fn as_encode_bytes(&self) -> &Self::EncodeBytes {
-        self
-    }
-}
-
 impl<'de, M, A> DecodeBytes<'de, M, A> for Vec<u8>
 where
     A: Allocator,
 {
-    const DECODE_BYTES_PACKED: bool = false;
-
     #[inline]
     fn decode_bytes<D>(decoder: D) -> Result<Self, D::Error>
     where
@@ -1169,8 +1156,6 @@ where
 }
 
 impl<M> EncodeBytes<M> for VecDeque<u8> {
-    const ENCODE_BYTES_PACKED: bool = false;
-
     type EncodeBytes = VecDeque<u8>;
 
     #[inline]
@@ -1192,8 +1177,6 @@ impl<'de, M, A> DecodeBytes<'de, M, A> for VecDeque<u8>
 where
     A: Allocator,
 {
-    const DECODE_BYTES_PACKED: bool = false;
-
     #[inline]
     fn decode_bytes<D>(decoder: D) -> Result<Self, D::Error>
     where

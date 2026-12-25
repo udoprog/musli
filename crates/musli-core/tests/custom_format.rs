@@ -1183,3 +1183,104 @@ fn nesting_is_limited() {
     let error = from_slice::<Binary, Tree>(&bytes).unwrap_err();
     assert_eq!(error, Error(String::from("Nested too deeply")));
 }
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+struct Pair<A, B>(A, B);
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+enum EitherGeneric<A, B> {
+    Left(A),
+    Right(B),
+}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+enum HygieneEnum {
+    Fields { _0: u32, _encoder: String },
+}
+
+struct InnerAttrVisitor;
+
+#[musli_core::trait_defaults]
+impl<C> UnsizedVisitor<'_, C, str> for InnerAttrVisitor
+where
+    C: Context,
+{
+    #![allow(unused)]
+
+    type Ok = usize;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a string")
+    }
+
+    fn visit_ref(self, _: C, v: &str) -> Result<Self::Ok, Self::Error> {
+        Ok(v.len())
+    }
+}
+
+fn roundtrip_default<M, T>(value: T)
+where
+    M: musli_core::mode::DefaultMode,
+    T: fmt::Debug + PartialEq + Encode<M> + DecodeOwned<M, Global>,
+{
+    let bytes = to_vec::<M, _>(&value).unwrap();
+    let decoded: T = from_slice::<M, _>(&bytes).unwrap();
+    assert_eq!(decoded, value);
+}
+
+#[test]
+fn generic_a_and_hygiene_and_default_mode() {
+    use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV4};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    roundtrip::<Binary, _>(Pair(42u32, String::from("ok")));
+    roundtrip::<Text, _>(EitherGeneric::<u32, String>::Left(7));
+    roundtrip::<Text, _>(EitherGeneric::<u32, String>::Right(String::from("r")));
+    roundtrip::<Binary, _>(HygieneEnum::Fields {
+        _0: 1,
+        _encoder: String::from("x"),
+    });
+    roundtrip::<Text, _>(HygieneEnum::Fields {
+        _0: 2,
+        _encoder: String::from("y"),
+    });
+
+    // Generic over `M: DefaultMode` without leaking private tag bounds.
+    roundtrip_default::<Binary, Result<u32, String>>(Ok(10));
+    roundtrip_default::<Text, Result<u32, String>>(Err(String::from("nope")));
+    roundtrip_default::<Binary, IpAddr>(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    roundtrip_default::<Text, IpAddr>(IpAddr::V6(Ipv6Addr::LOCALHOST));
+    roundtrip_default::<Binary, SocketAddr>(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::LOCALHOST,
+        8080,
+    )));
+    roundtrip_default::<Text, SocketAddr>(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::LOCALHOST,
+        8080,
+    )));
+    roundtrip_default::<Binary, PhantomData<str>>(PhantomData);
+
+    // `musli_core::alloc::Box<T, A>` Encode/Decode.
+    let boxed = alloc::Box::new_in(123u32, Global::new()).unwrap();
+    let bytes = to_vec::<Binary, _>(&boxed).unwrap();
+    let decoded: alloc::Box<u32, Global> = from_slice::<Binary, _>(&bytes).unwrap();
+    assert_eq!(*decoded, 123);
+
+    // `Arc<[u8]>` and `Rc<[u8]>` EncodeBytes/DecodeBytes.
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    struct SharedBytes {
+        #[musli(bytes)]
+        arc: Arc<[u8]>,
+        #[musli(bytes)]
+        rc: Rc<[u8]>,
+    }
+
+    roundtrip::<Binary, _>(SharedBytes {
+        arc: Arc::from(&b"hello"[..]),
+        rc: Rc::from(&b"world"[..]),
+    });
+
+    // Ensure `InnerAttrVisitor` compiled with inner `#![allow(unused)]`.
+    let _ = InnerAttrVisitor;
+}
