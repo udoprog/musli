@@ -410,8 +410,6 @@
 /// [`Encode`]: musli_core::Encode
 /// [`web::Listener`]: <https://docs.rs/musli-net/latest/musli_net/web/struct.Listener.html>
 /// [`web::Request`]: <https://docs.rs/musli-net/latest/musli_net/web/struct.Request.html>
-#[cfg(feature = "alloc")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 #[macro_export]
 macro_rules! define {
     ($($input:tt)*) => {

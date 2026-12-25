@@ -12,10 +12,11 @@
 //! * Wire protocol identifiers, headers, metadata and format/mode descriptors.
 //! * Zero codec or framework dependencies — only `musli-core` and `musli-net-macros`.
 //!
-//! All wire identifiers, headers, format/mode descriptors, and encoding traits
-//! are available in pure `no_std` without `alloc`. Enable `alloc` (included in
-//! the default `std` feature) for [`define!`], [`Endpoint`], [`DecodeBody`],
-//! and [`Metadata`].
+//! Everything except [`Metadata`] and [`MetadataError`] is available in pure
+//! `no_std` without `alloc`, including [`define!`], [`Endpoint`], [`Request`],
+//! [`Broadcast`], and [`DecodeBody`]. Enable `alloc` (included in the default
+//! `std` feature) for [`Metadata`] and the default `Global` allocator parameter
+//! on [`DecodeBody`].
 //!
 //! Core is versioned independently of the runtime integrations. Public Rust
 //! types and methods follow semantic versioning; hidden macro support is tied
@@ -345,16 +346,14 @@ extern crate alloc;
 
 mod api;
 pub use self::api::{
-    AtomicChannelId, Broadcast, ChannelId, EncodeBody, ErrorMessage, Event, Format, Id, IdSet,
-    MessageId, Mode, ParseFormatError, ParseMessageIdError, ParseModeError, RequestHeader,
-    ResponseHeader, VERSION,
+    AtomicChannelId, Broadcast, BroadcastWithEvent, ChannelId, Decodable, DecodeBody, EncodeBody,
+    Endpoint, ErrorMessage, Event, Format, Id, IdSet, MessageId, Mode, ParseFormatError,
+    ParseMessageIdError, ParseModeError, Request, RequestHeader, ResponseHeader, VERSION,
 };
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
-pub use self::api::{
-    BroadcastWithEvent, Decodable, DecodeBody, Endpoint, Metadata, MetadataError, Request,
-};
+pub use self::api::{Metadata, MetadataError};
 
 mod macros;
 

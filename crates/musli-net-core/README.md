@@ -15,10 +15,10 @@ which re-exports this crate as `api`.
 * Wire protocol identifiers, headers, metadata and format/mode descriptors.
 * Zero codec or framework dependencies — only `musli-core` and `musli-net-macros`.
 
-All wire identifiers, headers, format/mode descriptors, and encoding traits
-are available in pure `no_std` without `alloc`. Enable `alloc` (included in
-the default `std` feature) for [`define!`], `Endpoint`, `DecodeBody`, and
-`Metadata`.
+Everything except `Metadata` and `MetadataError` is available in pure `no_std`
+without `alloc`, including [`define!`], `Endpoint`, `Request`, `Broadcast`, and
+`DecodeBody`. Enable `alloc` (included in the default `std` feature) for
+`Metadata` and the default `Global` allocator parameter on `DecodeBody`.
 
 Core is versioned independently of the runtime integrations. Public Rust
 types and methods follow semantic versioning; hidden macro support is tied

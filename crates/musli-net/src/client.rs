@@ -3490,7 +3490,10 @@ where
     ///
     /// You can check if the packet is empty using [`Packet::is_empty`].
     #[inline]
-    pub fn decode(&self) -> Result<T::Type<'_>> {
+    pub fn decode<'de>(&'de self) -> Result<T::Type<'de>>
+    where
+        T::Type<'de>: DecodeBody<'de>,
+    {
         self.decode_any()
     }
 
@@ -3520,7 +3523,10 @@ where
     ///
     /// You can check if the packet is empty using [`Packet::is_empty`].
     #[inline]
-    pub fn decode_response(&self) -> Result<T::Response<'_>> {
+    pub fn decode_response<'de>(&'de self) -> Result<T::Response<'de>>
+    where
+        T::Response<'de>: DecodeBody<'de>,
+    {
         self.decode_any_response()
     }
 
@@ -3548,6 +3554,7 @@ where
     pub fn decode_event<'de>(&'de self) -> Result<T::Event<'de>>
     where
         T: api::BroadcastWithEvent,
+        T::Event<'de>: DecodeBody<'de>,
     {
         self.decode_event_any()
     }

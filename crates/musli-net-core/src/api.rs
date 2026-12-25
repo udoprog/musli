@@ -5,7 +5,7 @@ use core::num::NonZeroU8;
 use core::str::FromStr;
 use core::sync::atomic::{AtomicU16, Ordering};
 
-#[cfg(all(doc, feature = "alloc"))]
+#[cfg(doc)]
 use crate::define;
 
 #[cfg(feature = "alloc")]
@@ -598,19 +598,46 @@ impl<T> EncodeBody for T where T: ?Sized + Encode<Binary> + Encode<Text> {}
 /// [`Text`] modes, which is what allows a message body to be decoded with any
 /// [`Format`] including [`Format::Json`].
 ///
-/// Deriving [`Decode`] implements every mode, so this is implemented
-/// automatically unless the type has been restricted to a specific mode.
+/// Deriving [`Decode`] implements every mode and allocator, so this is
+/// implemented automatically unless the type has been restricted to a specific
+/// mode or allocator.
+///
+/// With the `alloc` feature enabled the allocator defaults to [`Global`], so
+/// the bound can be written as `DecodeBody<'de>`. Without `alloc`, specify the
+/// allocator explicitly as `DecodeBody<'de, A>`.
 #[cfg(feature = "alloc")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
-pub trait DecodeBody<'de>
+pub trait DecodeBody<'de, A = Global>
 where
-    Self: Decode<'de, Binary, Global> + Decode<'de, Text, Global>,
+    Self: Decode<'de, Binary, A> + Decode<'de, Text, A>,
+    A: Allocator,
 {
 }
 
-#[cfg(feature = "alloc")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
-impl<'de, T> DecodeBody<'de> for T where T: Decode<'de, Binary, Global> + Decode<'de, Text, Global> {}
+/// Types which can be decoded in every mode that this crate supports.
+///
+/// This is a blanket trait covering [`Decode`] in both the [`Binary`] and
+/// [`Text`] modes, which is what allows a message body to be decoded with any
+/// [`Format`] including [`Format::Json`].
+///
+/// Deriving [`Decode`] implements every mode and allocator, so this is
+/// implemented automatically unless the type has been restricted to a specific
+/// mode or allocator.
+///
+/// With the `alloc` feature enabled the allocator defaults to `Global`.
+#[cfg(not(feature = "alloc"))]
+pub trait DecodeBody<'de, A>
+where
+    Self: Decode<'de, Binary, A> + Decode<'de, Text, A>,
+    A: Allocator,
+{
+}
+
+impl<'de, T, A> DecodeBody<'de, A> for T
+where
+    T: Decode<'de, Binary, A> + Decode<'de, Text, A>,
+    A: Allocator,
+{
+}
 
 /// A trait for constructing identifiers.
 ///
@@ -1467,11 +1494,9 @@ const fn is_valid_message_id(bytes: &[u8]) -> bool {
 /// A trait implemented for types which can be decoded into something.
 ///
 /// Do not implement manually, instead use the [`define!`] macro.
-#[cfg(feature = "alloc")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait Decodable {
     /// The decodable type related to this.
-    type Type<'de>: DecodeBody<'de>;
+    type Type<'de>;
 
     #[doc(hidden)]
     fn __do_not_implement_decodable();
@@ -1480,8 +1505,6 @@ pub trait Decodable {
 /// An endpoint marker trait.
 ///
 /// Do not implement manually, instead use the [`define!`] macro.
-#[cfg(feature = "alloc")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait Endpoint
 where
     Self: 'static,
@@ -1491,7 +1514,7 @@ where
     const ID: MessageId;
 
     /// The primary response type related to the endpoint.
-    type Response<'de>: DecodeBody<'de>;
+    type Response<'de>;
 
     #[doc(hidden)]
     fn __do_not_implement_endpoint();
@@ -1512,15 +1535,13 @@ where
 }
 
 /// Trait implemented for broadcasts which have a primary event.
-#[cfg(feature = "alloc")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait BroadcastWithEvent
 where
     Self: Broadcast,
     for<'de> Self: Decodable<Type<'de> = Self::Event<'de>>,
 {
     /// The event type related to the broadcast.
-    type Event<'de>: Event<Broadcast = Self> + DecodeBody<'de>;
+    type Event<'de>: Event<Broadcast = Self>;
 
     #[doc(hidden)]
     fn __do_not_implement_broadcast_with_event();
@@ -1529,8 +1550,6 @@ where
 /// A marker indicating a request type.
 ///
 /// Do not implement manually, instead use the [`define!`] macro.
-#[cfg(feature = "alloc")]
-#[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
 pub trait Request
 where
     Self: EncodeBody,
@@ -1749,7 +1768,7 @@ impl Metadata {
     }
 
     /// Insert a unique entry, refusing invalid names or values, duplicate
-    /// names, and exceeding [`Metadata::MAX_ENTRIES`].
+    /// names, and exceeding [`Metadata::MAX_ENTRIES`] or [`Metadata::MAX_BYTES`].
     ///
     /// Unlike [`Metadata::insert`], this returns an error immediately without
     /// modifying the metadata block.
@@ -1772,9 +1791,24 @@ impl Metadata {
             });
         }
 
-        if self.entries.len() == Self::MAX_ENTRIES {
+        if self.entries.len() >= Self::MAX_ENTRIES {
             return Err(MetadataError {
                 kind: MetadataErrorKind::TooManyEntries,
+            });
+        }
+
+        let new_bytes = self
+            .encoded_len()
+            .and_then(|total| total.checked_add(name.len()))
+            .and_then(|total| total.checked_add(value.len()))
+            .and_then(|total| total.checked_add(Self::ENTRY_OVERHEAD))
+            .ok_or(MetadataError {
+                kind: MetadataErrorKind::TooLarge,
+            })?;
+
+        if new_bytes > Self::MAX_BYTES {
+            return Err(MetadataError {
+                kind: MetadataErrorKind::TooLarge,
             });
         }
 
@@ -1822,6 +1856,15 @@ impl Metadata {
         self.invalid = None;
     }
 
+    fn encoded_len(&self) -> Option<usize> {
+        self.entries.iter().try_fold(0usize, |total, (n, v)| {
+            total
+                .checked_add(n.len())?
+                .checked_add(v.len())?
+                .checked_add(Self::ENTRY_OVERHEAD)
+        })
+    }
+
     /// Check that the block is valid and within wire limits.
     pub fn validate(&self) -> Result<(), MetadataError> {
         if let Some(invalid) = self.invalid {
@@ -1834,18 +1877,9 @@ impl Metadata {
             });
         }
 
-        let bytes = self
-            .entries
-            .iter()
-            .try_fold(0usize, |total, (n, v)| {
-                total
-                    .checked_add(n.len())?
-                    .checked_add(v.len())?
-                    .checked_add(Self::ENTRY_OVERHEAD)
-            })
-            .ok_or(MetadataError {
-                kind: MetadataErrorKind::TooLarge,
-            })?;
+        let bytes = self.encoded_len().ok_or(MetadataError {
+            kind: MetadataErrorKind::TooLarge,
+        })?;
 
         if bytes > Self::MAX_BYTES {
             return Err(MetadataError {
@@ -2019,5 +2053,89 @@ mod from_str_tests {
         }
         assert_eq!(hash_of(&a), hash_of("Hello"));
         assert_eq!(hash_of(&c), hash_of("auth.Login"));
+    }
+
+    #[test]
+    fn no_std_define_and_decode_body() {
+        use musli_core::alloc::Disabled;
+        use musli_core::{Decode, Encode};
+
+        use super::{BroadcastWithEvent, Decodable, DecodeBody, Endpoint, Id};
+
+        #[derive(Encode, Decode)]
+        #[musli(crate = musli_core)]
+        pub struct Ping;
+
+        #[derive(Encode, Decode)]
+        #[musli(crate = musli_core)]
+        pub struct Pong<'de> {
+            pub text: &'de str,
+        }
+
+        #[derive(Encode, Decode)]
+        #[musli(crate = musli_core)]
+        pub struct TickEvent {
+            pub tick: u32,
+        }
+
+        crate::define! {
+            #![musli(crate = crate)]
+
+            pub type PingEndpoint;
+
+            impl Endpoint for PingEndpoint {
+                impl Request for Ping;
+                type Response<'de> = Pong<'de>;
+            }
+
+            pub type Tick;
+
+            impl Broadcast for Tick {
+                impl Event for TickEvent;
+            }
+        }
+
+        fn assert_decode_body<'de, T: DecodeBody<'de, Disabled>>() {}
+        fn assert_endpoint<E: Endpoint>() {}
+        fn assert_request<R: super::Request>(_: R) {}
+        fn assert_broadcast<B: BroadcastWithEvent + Decodable>() {}
+
+        assert_endpoint::<PingEndpoint>();
+        assert_request(Ping);
+        assert_broadcast::<Tick>();
+        assert_decode_body::<Pong<'_>>();
+        assert_decode_body::<TickEvent>();
+        assert_eq!(Pong { text: "ok" }.text, "ok");
+        assert_eq!(TickEvent { tick: 1 }.tick, 1);
+        assert_eq!(Request::from_id(PingEndpoint::ID), Request::PingEndpoint);
+        assert_eq!(Event::from_id(Tick::ID), Event::Tick);
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn metadata_try_insert_unique_limits() {
+        use alloc::format;
+        use alloc::string::String;
+
+        use super::Metadata;
+
+        // Rejects inserting beyond MAX_ENTRIES even if `insert` already exceeded it.
+        let mut metadata = Metadata::new();
+
+        for i in 0..=Metadata::MAX_ENTRIES {
+            let name = format!("k{i}");
+            metadata.insert(&name, "v");
+        }
+
+        assert!(metadata.len() > Metadata::MAX_ENTRIES);
+        assert!(metadata.try_insert_unique("extra", "v").is_err());
+
+        // Rejects entries that would exceed MAX_BYTES without mutating metadata.
+        let mut sized = Metadata::new();
+        let big = String::from_utf8(alloc::vec![b'a'; Metadata::MAX_BYTES - 4]).unwrap();
+        assert!(sized.try_insert_unique("a", &big).is_ok());
+        assert!(sized.try_insert_unique("b", "x").is_err());
+        assert_eq!(sized.len(), 1);
+        assert!(sized.is_valid());
     }
 }
