@@ -78,7 +78,9 @@
 //!   fields being added, removed and unknown, so client and server can be
 //!   deployed separately. `Format` implements `FromStr` and `Display`, so a
 //!   choice can come from a configuration value or a query string, as in
-//!   `"json".parse::<Format>()`.
+//!   `"json".parse::<Format>()`. Use [`format::is_supported`] (or
+//!   [`format::supported`]) to check which formats were compiled into this
+//!   build.
 //! * The server accepts. By default it accepts every format it was built with.
 //!   Call `with_formats` on the server to narrow that to a list, such as
 //!   `.with_formats(&[Format::Wire, Format::Json])`. This can never add a format

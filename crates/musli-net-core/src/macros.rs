@@ -342,10 +342,13 @@
 /// }
 /// ```
 ///
-/// The path is used verbatim to refer to the crate, so it can be anything that
-/// resolves to it from where the macro is invoked, like `::musli_net_custom` or
-/// `crate::reexports::musli_net_core`. Note that an `include`d list is
-/// unaffected, since it is a path to the other list and not to the crate.
+/// The path is used verbatim to refer to the crate (or `musli_net::api`
+/// module), so it can be anything that resolves to `musli-net-core`'s root
+/// items from where the macro is invoked, like `::musli_net_custom::api` or
+/// `crate::reexports::musli_net_core`. In most cases `#![musli(crate = ..)]`
+/// can be omitted completely even when the dependency is renamed. Note that an
+/// `include`d list is unaffected, since it is a path to the other list and not
+/// to the crate.
 ///
 /// <br>
 ///
