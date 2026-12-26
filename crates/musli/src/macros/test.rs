@@ -32,20 +32,24 @@ impl fmt::Display for FormatBytes {
     }
 }
 
+#[cfg(feature = "alloc")]
 macro_rules! test_include_if {
     (#[musli_value] => $($rest:tt)*) => { $($rest)* };
     (#[json] => $($_:tt)*) => {};
     (=> $($_:tt)*) => {};
 }
 
+#[cfg(feature = "alloc")]
 pub(crate) use test_include_if;
 
+#[cfg(feature = "alloc")]
 macro_rules! test_include_if_json {
     (#[json] => $($rest:tt)*) => { $($rest)* };
     (#[musli_value] => $($_:tt)*) => {};
     (=> $($_:tt)*) => {};
 }
 
+#[cfg(feature = "alloc")]
 pub(crate) use test_include_if_json;
 
 #[doc(hidden)]
@@ -69,30 +73,26 @@ macro_rules! test_fns {
             M: 'static,
         {
             use ::core::any::type_name;
+            use $crate::macros::support;
 
             let encoding = super::Encoding::new().with_mode::<M>();
-            let what = ::std::format!("{} ({})", $what, type_name::<M>());
-
+            let mode = type_name::<M>();
+            let ty = type_name::<T>();
             let cx = $crate::context::new().with_trace().with_type();
 
             let out = match encoding.to_vec_with(&cx, &value) {
                 Ok(out) => out,
-                Err(..) => {
-                    let error = cx.report();
-                    panic!("{what}: {}: failed to encode:\n{error}", type_name::<T>())
-                }
+                Err(..) => support::fail_encode($what, mode, ty, &cx.report()),
             };
 
             let immutable_decoded: T = match encoding.from_slice_with(&cx, out.as_slice()) {
                 Ok(decoded) => decoded,
-                Err(..) => {
-                    let out = $crate::macros::FormatBytes::new(&out);
-                    let error = cx.report();
-                    panic!("{what}: {}: failed to decode:\nValue: {value:?}\nBytes: {out}\n{error}", type_name::<T>())
-                }
+                Err(..) => support::fail_decode($what, mode, ty, "decode", &value, &out, &cx.report()),
             };
 
-            assert_eq!(immutable_decoded, value, "{what}: {}: roundtrip does not match\nValue: {value:?}", type_name::<T>());
+            if immutable_decoded != value {
+                support::fail_mismatch($what, mode, ty, "roundtrip", &immutable_decoded, &value, None);
+            }
 
             let mut cursor = out.as_slice();
 
@@ -101,22 +101,38 @@ macro_rules! test_fns {
             #[allow(clippy::needless_borrows_for_generic_args)]
             let decoded: T = match encoding.decode_with(&cx, &mut cursor) {
                 Ok(decoded) => decoded,
-                Err(..) => {
-                    let out = $crate::macros::FormatBytes::new(&out);
-                    let remainder = $crate::macros::FormatBytes::new(cursor);
-                    let error = cx.report();
-                    panic!("{what}: {}: failed to decode mutable byte cursor:\nValue: {value:?}\nBytes: {out}\nRemainder: {remainder}\n{error}", type_name::<T>())
-                }
+                Err(..) => support::fail_decode_cursor(
+                    $what,
+                    mode,
+                    ty,
+                    &value,
+                    &out,
+                    cursor,
+                    &cx.report(),
+                ),
             };
 
-            assert_eq!(decoded, value, "{what}: {}: mutable byte cursor roundtrip does not match\nValue: {value:?}\nBytes: {}", type_name::<T>(), $crate::macros::FormatBytes::new(&out));
-            assert!(cursor.is_empty(), "{what}: {}: mutable byte cursor was not exhausted\nValue: {value:?}\nBytes: {}\nRemainder: {}", type_name::<T>(), $crate::macros::FormatBytes::new(&out), $crate::macros::FormatBytes::new(cursor));
+            if decoded != value {
+                support::fail_mismatch(
+                    $what,
+                    mode,
+                    ty,
+                    "mutable byte cursor roundtrip",
+                    &decoded,
+                    &value,
+                    Some(&out),
+                );
+            }
+
+            if !cursor.is_empty() {
+                support::fail_not_exhausted($what, mode, ty, &value, &out, cursor);
+            }
 
             $crate::macros::test_include_if_json! {
                 $($(#[$option])*)* =>
                 let string = match ::core::str::from_utf8(&out) {
                     Ok(string) => string,
-                    Err(error) => panic!("{what}: {}: encoded JSON is not valid utf-8:\nValue: {value:?}\nBytes: {}\n{error}", type_name::<T>(), $crate::macros::FormatBytes::new(&out)),
+                    Err(error) => support::fail_invalid_utf8($what, mode, ty, &value, &out, &error),
                 };
 
                 let mut cursor = string;
@@ -126,15 +142,32 @@ macro_rules! test_fns {
                 #[allow(clippy::needless_borrows_for_generic_args)]
                 let decoded: T = match encoding.decode_with(&cx, &mut cursor) {
                     Ok(decoded) => decoded,
-                    Err(..) => {
-                        let out = $crate::macros::FormatBytes::new(&out);
-                        let error = cx.report();
-                        panic!("{what}: {}: failed to decode mutable string cursor:\nValue: {value:?}\nBytes: {out}\nRemainder: {cursor:?}\n{error}", type_name::<T>())
-                    }
+                    Err(..) => support::fail_decode_str_cursor(
+                        $what,
+                        mode,
+                        ty,
+                        &value,
+                        &out,
+                        cursor,
+                        &cx.report(),
+                    ),
                 };
 
-                assert_eq!(decoded, value, "{what}: {}: mutable string cursor roundtrip does not match\nValue: {value:?}\nBytes: {}", type_name::<T>(), $crate::macros::FormatBytes::new(&out));
-                assert!(cursor.is_empty(), "{what}: {}: mutable string cursor was not exhausted\nValue: {value:?}\nBytes: {}\nRemainder: {cursor:?}", type_name::<T>(), $crate::macros::FormatBytes::new(&out));
+                if decoded != value {
+                    support::fail_mismatch(
+                        $what,
+                        mode,
+                        ty,
+                        "mutable string cursor roundtrip",
+                        &decoded,
+                        &value,
+                        Some(&out),
+                    );
+                }
+
+                if !cursor.is_empty() {
+                    support::fail_str_not_exhausted($what, mode, ty, &value, &out, cursor);
+                }
             }
 
             $crate::macros::test_include_if! {
@@ -143,23 +176,41 @@ macro_rules! test_fns {
 
                 let value_decode: $crate::value::Value<$crate::alloc::Global> = match encoding.from_slice_with(&cx, out.as_slice()) {
                     Ok(decoded) => decoded,
-                    Err(..) => {
-                        let out = $crate::macros::FormatBytes::new(&out);
-                        let error = cx.report();
-                        panic!("{what}: {}: failed to decode to value type:\nValue: {value:?}\nBytes:{out}\n{error}", type_name::<T>())
-                    }
+                    Err(..) => support::fail_decode(
+                        $what,
+                        mode,
+                        ty,
+                        "decode to value type",
+                        &value,
+                        &out,
+                        &cx.report(),
+                    ),
                 };
 
                 let value_decoded: T = match value_encoding.decode_with(&cx, &value_decode) {
                     Ok(decoded) => decoded,
-                    Err(..) => {
-                        let out = $crate::macros::FormatBytes::new(&out);
-                        let error = cx.report();
-                        panic!("{what}: {}: failed to decode from value type:\nValue: {value:?}\nBytes: {out}\nBuffered value: {value_decode:?}\n{error}", type_name::<T>())
-                    }
+                    Err(..) => support::fail_value_decode(
+                        $what,
+                        mode,
+                        ty,
+                        &value,
+                        &out,
+                        &value_decode,
+                        &cx.report(),
+                    ),
                 };
 
-                assert_eq!(value_decoded, value, "{what}: {}: musli-value roundtrip does not match\nValue: {value:?}", type_name::<T>());
+                if value_decoded != value {
+                    support::fail_mismatch(
+                        $what,
+                        mode,
+                        ty,
+                        "musli-value roundtrip",
+                        &value_decoded,
+                        &value,
+                        None,
+                    );
+                }
             }
 
             immutable_decoded
@@ -177,39 +228,37 @@ macro_rules! test_fns {
             U: ::core::fmt::Debug + ::core::cmp::PartialEq,
             M: 'static,
         {
-            let what = ::std::format!("{} ({})", $what, type_name::<M>());
+            use ::core::any::type_name;
+            use $crate::macros::support;
 
             let encoding = super::Encoding::new().with_mode::<M>();
-
-            use ::core::any::type_name;
-
+            let mode = type_name::<M>();
             let cx = $crate::context::new().with_trace().with_type();
 
             out.clear();
 
-            match encoding.to_writer_with(&cx, &mut *out, &value) {
-                Ok(()) => (),
-                Err(..) => {
-                    let error = cx.report();
-                    panic!("{what}: {}: failed to encode:\n{error}", type_name::<T>())
-                }
-            };
+            if encoding.to_writer_with(&cx, &mut *out, &value).is_err() {
+                support::fail_encode($what, mode, type_name::<T>(), &cx.report());
+            }
+
+            let ty = type_name::<U>();
 
             let immutable_actual: U = match encoding.from_slice_with(&cx, &*out) {
                 Ok(decoded) => decoded,
-                Err(..) => {
-                    let out = $crate::macros::FormatBytes::new(&*out);
-                    let error = cx.report();
-                    panic!("{what}: {}: failed to decode:\nValue: {value:?}\nBytes: {out}\n{error}", type_name::<U>())
-                }
+                Err(..) => support::fail_decode($what, mode, ty, "decode", &value, &*out, &cx.report()),
             };
 
-            assert_eq!(
-                immutable_actual,
-                *expected,
-                "{what}: decoded value does not match expected\nBytes: {}",
-                $crate::macros::FormatBytes::new(&*out),
-            );
+            if immutable_actual != *expected {
+                support::fail_mismatch(
+                    $what,
+                    mode,
+                    ty,
+                    "decoded value",
+                    &immutable_actual,
+                    expected,
+                    Some(&*out),
+                );
+            }
 
             let mut cursor = out.as_slice();
 
@@ -218,27 +267,38 @@ macro_rules! test_fns {
             #[allow(clippy::needless_borrows_for_generic_args)]
             let actual: U = match encoding.decode_with(&cx, &mut cursor) {
                 Ok(decoded) => decoded,
-                Err(..) => {
-                    let out = $crate::macros::FormatBytes::new(&*out);
-                    let remainder = $crate::macros::FormatBytes::new(cursor);
-                    let error = cx.report();
-                    panic!("{what}: {}: failed to decode mutable byte cursor:\nValue: {value:?}\nBytes: {out}\nRemainder: {remainder}\n{error}", type_name::<U>())
-                }
+                Err(..) => support::fail_decode_cursor(
+                    $what,
+                    mode,
+                    ty,
+                    &value,
+                    &*out,
+                    cursor,
+                    &cx.report(),
+                ),
             };
 
-            assert_eq!(
-                actual,
-                *expected,
-                "{what}: mutable byte cursor decoded value does not match expected\nBytes: {}",
-                $crate::macros::FormatBytes::new(&*out),
-            );
-            assert!(cursor.is_empty(), "{what}: {}: mutable byte cursor was not exhausted\nBytes: {}\nRemainder: {}", type_name::<U>(), $crate::macros::FormatBytes::new(&*out), $crate::macros::FormatBytes::new(cursor));
+            if actual != *expected {
+                support::fail_mismatch(
+                    $what,
+                    mode,
+                    ty,
+                    "mutable byte cursor decoded value",
+                    &actual,
+                    expected,
+                    Some(&*out),
+                );
+            }
+
+            if !cursor.is_empty() {
+                support::fail_not_exhausted($what, mode, ty, &value, &*out, cursor);
+            }
 
             $crate::macros::test_include_if_json! {
                 $($(#[$option])*)* =>
                 let string = match ::core::str::from_utf8(&*out) {
                     Ok(string) => string,
-                    Err(error) => panic!("{what}: {}: encoded JSON is not valid utf-8:\nValue: {value:?}\nBytes: {}\n{error}", type_name::<U>(), $crate::macros::FormatBytes::new(&*out)),
+                    Err(error) => support::fail_invalid_utf8($what, mode, ty, &value, &*out, &error),
                 };
 
                 let mut cursor = string;
@@ -248,20 +308,32 @@ macro_rules! test_fns {
                 #[allow(clippy::needless_borrows_for_generic_args)]
                 let actual: U = match encoding.decode_with(&cx, &mut cursor) {
                     Ok(decoded) => decoded,
-                    Err(..) => {
-                        let out = $crate::macros::FormatBytes::new(&*out);
-                        let error = cx.report();
-                        panic!("{what}: {}: failed to decode mutable string cursor:\nValue: {value:?}\nBytes: {out}\nRemainder: {cursor:?}\n{error}", type_name::<U>())
-                    }
+                    Err(..) => support::fail_decode_str_cursor(
+                        $what,
+                        mode,
+                        ty,
+                        &value,
+                        &*out,
+                        cursor,
+                        &cx.report(),
+                    ),
                 };
 
-                assert_eq!(
-                    actual,
-                    *expected,
-                    "{what}: mutable string cursor decoded value does not match expected\nBytes: {}",
-                    $crate::macros::FormatBytes::new(&*out),
-                );
-                assert!(cursor.is_empty(), "{what}: {}: mutable string cursor was not exhausted\nBytes: {}\nRemainder: {cursor:?}", type_name::<U>(), $crate::macros::FormatBytes::new(&*out));
+                if actual != *expected {
+                    support::fail_mismatch(
+                        $what,
+                        mode,
+                        ty,
+                        "mutable string cursor decoded value",
+                        &actual,
+                        expected,
+                        Some(&*out),
+                    );
+                }
+
+                if !cursor.is_empty() {
+                    support::fail_str_not_exhausted($what, mode, ty, &value, &*out, cursor);
+                }
             }
 
             immutable_actual
@@ -276,21 +348,21 @@ macro_rules! test_fns {
             T: $crate::en::Encode<M>,
             M: 'static,
         {
-            let what = ::std::format!("{} ({})", $what, type_name::<M>());
+            use ::core::any::type_name;
 
             let encoding = super::Encoding::new().with_mode::<M>();
-
-            use ::core::any::type_name;
 
             $crate::alloc::default(|alloc| {
                 let cx = $crate::context::new_in(alloc).with_trace().with_type();
 
                 match encoding.to_vec_with(&cx, &value) {
                     Ok(out) => out,
-                    Err(..) => {
-                        let error = cx.report();
-                        panic!("{what}: {}: failed to encode:\n{error}", type_name::<T>())
-                    }
+                    Err(..) => $crate::macros::support::fail_encode(
+                        $what,
+                        type_name::<M>(),
+                        type_name::<T>(),
+                        &cx.report(),
+                    ),
                 }
             })
         }
@@ -354,12 +426,14 @@ macro_rules! assert_roundtrip_eq {
 
         macro_rules! inner {
             ($name:ident, $mode:ident) => {{
-                assert_eq!(
-                    $crate::$name::test::rt::<_, $crate::mode::$mode>($expr),
-                    expected,
-                    "{}: roundtripped value does not match expected",
-                    stringify!($name),
-                );
+                let actual = $crate::$name::test::rt::<_, $crate::mode::$mode>($expr);
+                if actual != expected {
+                    $crate::macros::support::fail_roundtrip(
+                        stringify!($name),
+                        &actual,
+                        &expected,
+                    );
+                }
             }}
         }
 
@@ -424,35 +498,27 @@ macro_rules! assert_roundtrip_borrowed_eq {
     ($support:ident, $name:ident $(::$variant:ident)? { $($body:tt)* } $(, $($extra:tt)*)?) => {{
         macro_rules! inner {
             ($framework:ident, $mode:ident) => {{
-                let what = ::std::format!("{}/{}/{}", stringify!($framework), stringify!($name $(::$variant)*), stringify!($mode));
+                let framework = stringify!($framework);
+                let mode = stringify!($mode);
+                let ty = stringify!($name $(::$variant)*);
                 let encoding = musli::$framework::Encoding::new().with_mode::<musli::mode::$mode>();
 
                 let value = $name $(::$variant)* { $($body)* };
-
                 let cx = $crate::context::new().with_trace().with_type();
 
                 let bytes = match encoding.to_vec_with(&cx, &value) {
                     Ok(out) => out,
-                    Err(..) => {
-                        let error = cx.report();
-                        ::std::panic!("{what}: failed to encode:\n{error}")
-                    }
+                    Err(..) => $crate::macros::support::fail_encode(framework, mode, ty, &cx.report()),
                 };
 
                 let immutable_decoded: $name<'_> = match encoding.from_slice_with(&cx, &bytes) {
                     Ok(out) => out,
-                    Err(..) => {
-                        let out = $crate::macros::FormatBytes::new(&bytes);
-                        let error = cx.report();
-                        ::std::panic!("{what}: failed to decode:\nValue: {value:?}\nBytes: {out}\n{error}")
-                    }
+                    Err(..) => $crate::macros::support::fail_decode(framework, mode, ty, "decode", &value, &bytes, &cx.report()),
                 };
 
-                assert_eq!(
-                    value,
-                    immutable_decoded,
-                    "{what}: roundtripped value does not match expected",
-                );
+                if value != immutable_decoded {
+                    $crate::macros::support::fail_mismatch(framework, mode, ty, "roundtrip", &immutable_decoded, &value, None);
+                }
 
                 let mut cursor = bytes.as_slice();
 
@@ -461,22 +527,22 @@ macro_rules! assert_roundtrip_borrowed_eq {
                 #[allow(clippy::needless_borrows_for_generic_args)]
                 let decoded: $name<'_> = match encoding.decode_with(&cx, &mut cursor) {
                     Ok(out) => out,
-                    Err(..) => {
-                        let out = $crate::macros::FormatBytes::new(&bytes);
-                        let remainder = $crate::macros::FormatBytes::new(cursor);
-                        let error = cx.report();
-                        ::std::panic!("{what}: failed to decode mutable byte cursor:\nValue: {value:?}\nBytes: {out}\nRemainder: {remainder}\n{error}")
-                    }
+                    Err(..) => $crate::macros::support::fail_decode_cursor(framework, mode, ty, &value, &bytes, cursor, &cx.report()),
                 };
 
-                assert_eq!(value, decoded, "{what}: mutable byte cursor roundtripped value does not match expected\nBytes: {}", $crate::macros::FormatBytes::new(&bytes));
-                assert!(cursor.is_empty(), "{what}: mutable byte cursor was not exhausted\nValue: {value:?}\nBytes: {}\nRemainder: {}", $crate::macros::FormatBytes::new(&bytes), $crate::macros::FormatBytes::new(cursor));
+                if value != decoded {
+                    $crate::macros::support::fail_mismatch(framework, mode, ty, "mutable byte cursor roundtrip", &decoded, &value, Some(&bytes));
+                }
+
+                if !cursor.is_empty() {
+                    $crate::macros::support::fail_not_exhausted(framework, mode, ty, &value, &bytes, cursor);
+                }
 
                 $crate::__test_include_if_json_format! {
                     $framework =>
                     let string = match ::core::str::from_utf8(&bytes) {
                         Ok(string) => string,
-                        Err(error) => ::std::panic!("{what}: encoded JSON is not valid utf-8:\nValue: {value:?}\nBytes: {}\n{error}", $crate::macros::FormatBytes::new(&bytes)),
+                        Err(error) => $crate::macros::support::fail_invalid_utf8(framework, mode, ty, &value, &bytes, &error),
                     };
 
                     let mut cursor = string;
@@ -486,15 +552,16 @@ macro_rules! assert_roundtrip_borrowed_eq {
                     #[allow(clippy::needless_borrows_for_generic_args)]
                     let decoded: $name<'_> = match encoding.decode_with(&cx, &mut cursor) {
                         Ok(out) => out,
-                        Err(..) => {
-                            let out = $crate::macros::FormatBytes::new(&bytes);
-                            let error = cx.report();
-                            ::std::panic!("{what}: failed to decode mutable string cursor:\nValue: {value:?}\nBytes: {out}\nRemainder: {cursor:?}\n{error}")
-                        }
+                        Err(..) => $crate::macros::support::fail_decode_str_cursor(framework, mode, ty, &value, &bytes, cursor, &cx.report()),
                     };
 
-                    assert_eq!(value, decoded, "{what}: mutable string cursor roundtripped value does not match expected\nBytes: {}", $crate::macros::FormatBytes::new(&bytes));
-                    assert!(cursor.is_empty(), "{what}: mutable string cursor was not exhausted\nValue: {value:?}\nBytes: {}\nRemainder: {cursor:?}", $crate::macros::FormatBytes::new(&bytes));
+                    if value != decoded {
+                        $crate::macros::support::fail_mismatch(framework, mode, ty, "mutable string cursor roundtrip", &decoded, &value, Some(&bytes));
+                    }
+
+                    if !cursor.is_empty() {
+                        $crate::macros::support::fail_str_not_exhausted(framework, mode, ty, &value, &bytes, cursor);
+                    }
                 }
             }}
         }
@@ -592,24 +659,14 @@ macro_rules! __test_extra {
 
     ($expr:expr, json = $json_expected:expr $(, $($extra:tt)*)?) => {{
         let json = $crate::json::test::to_vec::<_, $crate::mode::Text>($expr);
-        let string = ::std::string::String::from_utf8(json).expect("Encoded JSON is not valid utf-8");
-
-        assert_eq!(
-            string, $json_expected,
-            "json: encoded json does not match expected value"
-        );
+        $crate::macros::support::assert_json_eq(json, &$json_expected);
 
         $crate::macros::__test_extra!($expr $(, $($extra)*)*);
     }};
 
     ($expr:expr, json_binary = $json_expected:expr $(, $($extra:tt)*)?) => {{
         let json = $crate::json::test::to_vec::<_, $crate::mode::Binary>($expr);
-        let string = ::std::string::String::from_utf8(json).expect("Encoded JSON is not valid utf-8");
-
-        assert_eq!(
-            string, $json_expected,
-            "json: encoded json does not match expected value"
-        );
+        $crate::macros::support::assert_json_eq(json, &$json_expected);
 
         $crate::macros::__test_extra!($expr $(, $($extra)*)*);
     }};
@@ -703,9 +760,12 @@ pub use __test_matrix;
 #[doc(hidden)]
 #[cfg(feature = "alloc")]
 pub mod support {
+    use core::fmt;
+
     pub use rust_alloc::vec::Vec;
 
     use crate::alloc::Global;
+    use crate::macros::FormatBytes;
     use crate::mode::Binary;
     use crate::value::{self, Value};
     use crate::{Decode, Encode};
@@ -714,13 +774,207 @@ pub mod support {
     pub fn musli_value_rt<T>(expected: T)
     where
         T: Encode<Binary> + for<'de> Decode<'de, Binary, Global>,
-        T: PartialEq + core::fmt::Debug,
+        T: PartialEq + fmt::Debug,
     {
-        let value: Value<_> = value::encode(&expected).expect("value: Encoding should succeed");
-        let actual: T = value::decode(&value).expect("value: Decoding should succeed");
+        let value: Value<_> = match value::encode(&expected) {
+            Ok(value) => value,
+            Err(error) => fail_encode("value", "Binary", core::any::type_name::<T>(), &error),
+        };
+        let actual: T = match value::decode(&value) {
+            Ok(actual) => actual,
+            Err(error) => fail_value_decode(
+                "value",
+                "Binary",
+                core::any::type_name::<T>(),
+                &expected,
+                &[],
+                &value,
+                &error,
+            ),
+        };
+        if actual != expected {
+            fail_roundtrip("value", &actual, &expected);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn assert_json_eq(json: Vec<u8>, expected: &str) {
+        let string =
+            rust_alloc::string::String::from_utf8(json).expect("Encoded JSON is not valid utf-8");
+
         assert_eq!(
-            actual, expected,
-            "value: roundtripped value does not match expected"
+            string, expected,
+            "json: encoded json does not match expected value"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_roundtrip(name: &str, actual: &dyn fmt::Debug, expected: &dyn fmt::Debug) -> ! {
+        panic!(
+            "{name}: roundtripped value does not match expected\n  left: {actual:?}\n right: {expected:?}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_encode(what: &str, mode: &str, ty: &str, error: &dyn fmt::Display) -> ! {
+        panic!("{what} ({mode}): {ty}: failed to encode:\n{error}");
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_decode(
+        what: &str,
+        mode: &str,
+        ty: &str,
+        stage: &str,
+        value: &dyn fmt::Debug,
+        bytes: &[u8],
+        error: &dyn fmt::Display,
+    ) -> ! {
+        let out = FormatBytes::new(bytes);
+        panic!(
+            "{what} ({mode}): {ty}: failed to {stage}:\nValue: {value:?}\nBytes: {out}\n{error}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_decode_cursor(
+        what: &str,
+        mode: &str,
+        ty: &str,
+        value: &dyn fmt::Debug,
+        bytes: &[u8],
+        remainder: &[u8],
+        error: &dyn fmt::Display,
+    ) -> ! {
+        let out = FormatBytes::new(bytes);
+        let remainder = FormatBytes::new(remainder);
+        panic!(
+            "{what} ({mode}): {ty}: failed to decode mutable byte cursor:\nValue: {value:?}\nBytes: {out}\nRemainder: {remainder}\n{error}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_decode_str_cursor(
+        what: &str,
+        mode: &str,
+        ty: &str,
+        value: &dyn fmt::Debug,
+        bytes: &[u8],
+        remainder: &str,
+        error: &dyn fmt::Display,
+    ) -> ! {
+        let out = FormatBytes::new(bytes);
+        panic!(
+            "{what} ({mode}): {ty}: failed to decode mutable string cursor:\nValue: {value:?}\nBytes: {out}\nRemainder: {remainder:?}\n{error}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_value_decode(
+        what: &str,
+        mode: &str,
+        ty: &str,
+        value: &dyn fmt::Debug,
+        bytes: &[u8],
+        buffered: &dyn fmt::Debug,
+        error: &dyn fmt::Display,
+    ) -> ! {
+        let out = FormatBytes::new(bytes);
+        panic!(
+            "{what} ({mode}): {ty}: failed to decode from value type:\nValue: {value:?}\nBytes: {out}\nBuffered value: {buffered:?}\n{error}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_mismatch(
+        what: &str,
+        mode: &str,
+        ty: &str,
+        kind: &str,
+        actual: &dyn fmt::Debug,
+        expected: &dyn fmt::Debug,
+        bytes: Option<&[u8]>,
+    ) -> ! {
+        match bytes {
+            Some(bytes) => {
+                let out = FormatBytes::new(bytes);
+                panic!(
+                    "{what} ({mode}): {ty}: {kind} does not match\n  left: {actual:?}\n right: {expected:?}\nBytes: {out}"
+                );
+            }
+            None => {
+                panic!(
+                    "{what} ({mode}): {ty}: {kind} does not match\n  left: {actual:?}\n right: {expected:?}"
+                );
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_not_exhausted(
+        what: &str,
+        mode: &str,
+        ty: &str,
+        value: &dyn fmt::Debug,
+        bytes: &[u8],
+        remainder: &[u8],
+    ) -> ! {
+        let out = FormatBytes::new(bytes);
+        let remainder = FormatBytes::new(remainder);
+        panic!(
+            "{what} ({mode}): {ty}: mutable byte cursor was not exhausted\nValue: {value:?}\nBytes: {out}\nRemainder: {remainder}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_str_not_exhausted(
+        what: &str,
+        mode: &str,
+        ty: &str,
+        value: &dyn fmt::Debug,
+        bytes: &[u8],
+        remainder: &str,
+    ) -> ! {
+        let out = FormatBytes::new(bytes);
+        panic!(
+            "{what} ({mode}): {ty}: mutable string cursor was not exhausted\nValue: {value:?}\nBytes: {out}\nRemainder: {remainder:?}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn fail_invalid_utf8(
+        what: &str,
+        mode: &str,
+        ty: &str,
+        value: &dyn fmt::Debug,
+        bytes: &[u8],
+        error: &dyn fmt::Display,
+    ) -> ! {
+        let out = FormatBytes::new(bytes);
+        panic!(
+            "{what} ({mode}): {ty}: encoded JSON is not valid utf-8:\nValue: {value:?}\nBytes: {out}\n{error}"
         );
     }
 }

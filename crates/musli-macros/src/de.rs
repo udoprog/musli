@@ -2962,7 +2962,12 @@ fn expand_decode_fields_tagged(
         quote!(#(#exprs)&&*)
     };
 
-    let match_str_body = {
+    let has_match_str =
+        (matches!(key_kind, OwnKeyKind::Str) && !reg_fields.is_empty()) || !flat_fields.is_empty();
+    let has_match_usize = (matches!(key_kind, OwnKeyKind::Usize) && !reg_fields.is_empty())
+        || !flat_fields.is_empty();
+
+    let match_str_fn = has_match_str.then(|| {
         let own_check =
             (matches!(key_kind, OwnKeyKind::Str) && !reg_fields.is_empty()).then(|| {
                 quote! {
@@ -2975,14 +2980,26 @@ fn expand_decode_fields_tagged(
                 }
             });
 
-        quote! {
-            #own_check
-            #(#flat_match_str)*
-            #result::Ok(#option::None)
-        }
-    };
+        let match_str_cx = if flat_fields.is_empty() {
+            quote!(_)
+        } else {
+            quote!(#ctx_var)
+        };
 
-    let match_usize_body = {
+        quote! {
+            #[inline]
+            fn match_str<__C>(&mut self, #match_str_cx: __C, #key_ident: &str) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
+            where
+                __C: #context_t<Allocator = #allocator>,
+            {
+                #own_check
+                #(#flat_match_str)*
+                #result::Ok(#option::None)
+            }
+        }
+    });
+
+    let match_usize_fn = has_match_usize.then(|| {
         let own_check =
             (matches!(key_kind, OwnKeyKind::Usize) && !reg_fields.is_empty()).then(|| {
                 quote! {
@@ -2995,12 +3012,24 @@ fn expand_decode_fields_tagged(
                 }
             });
 
+        let match_usize_cx = if flat_fields.is_empty() {
+            quote!(_)
+        } else {
+            quote!(#ctx_var)
+        };
+
         quote! {
-            #own_check
-            #(#flat_match_usize)*
-            #result::Ok(#option::None)
+            #[inline]
+            fn match_usize<__C>(&mut self, #match_usize_cx: __C, #key_ident: usize) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
+            where
+                __C: #context_t<Allocator = #allocator>,
+            {
+                #own_check
+                #(#flat_match_usize)*
+                #result::Ok(#option::None)
+            }
         }
-    };
+    });
 
     let match_key_body = build_match_key_body(
         b,
@@ -3026,30 +3055,6 @@ fn expand_decode_fields_tagged(
         }
     };
 
-    let match_str_cx = if flat_fields.is_empty() {
-        quote!(_)
-    } else {
-        quote!(#ctx_var)
-    };
-    let match_str_key = if matches!(key_kind, OwnKeyKind::Str) && !reg_fields.is_empty()
-        || !flat_fields.is_empty()
-    {
-        quote!(#key_ident)
-    } else {
-        quote!(_)
-    };
-    let match_usize_cx = if flat_fields.is_empty() {
-        quote!(_)
-    } else {
-        quote!(#ctx_var)
-    };
-    let match_usize_key = if matches!(key_kind, OwnKeyKind::Usize) && !reg_fields.is_empty()
-        || !flat_fields.is_empty()
-    {
-        quote!(#key_ident)
-    } else {
-        quote!(_)
-    };
     let match_key_entry = if reg_fields.is_empty() && flat_fields.is_empty() {
         quote!(_)
     } else {
@@ -3096,21 +3101,9 @@ fn expand_decode_fields_tagged(
             type Output = #type_ident #type_generics;
             type Field = #field_type_expr;
 
-            #[inline]
-            fn match_str<__C>(&mut self, #match_str_cx: __C, #match_str_key: &str) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
-            where
-                __C: #context_t<Allocator = #allocator>,
-            {
-                #match_str_body
-            }
+            #match_str_fn
 
-            #[inline]
-            fn match_usize<__C>(&mut self, #match_usize_cx: __C, #match_usize_key: usize) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
-            where
-                __C: #context_t<Allocator = #allocator>,
-            {
-                #match_usize_body
-            }
+            #match_usize_fn
 
             #[inline]
             fn match_key<__E>(&mut self, #match_key_entry: &mut __E) -> #result<#option<Self::Field>, <__E as #entry_decoder_t<#lt>>::Error>

@@ -17,6 +17,25 @@ mod error_marker;
 #[doc(inline)]
 pub use self::error_marker::ErrorMarker;
 
+#[cfg(any(
+    feature = "storage",
+    feature = "wire",
+    feature = "descriptive",
+    feature = "sqlite-jsonb",
+    feature = "csv",
+    feature = "value"
+))]
+mod error_impl;
+#[cfg(any(
+    feature = "storage",
+    feature = "wire",
+    feature = "descriptive",
+    feature = "sqlite-jsonb",
+    feature = "csv",
+    feature = "value"
+))]
+pub(crate) use self::error_impl::ErrorImpl;
+
 mod default_context;
 #[doc(inline)]
 pub use self::default_context::{DEFAULT_NESTING_LIMIT, DefaultContext};

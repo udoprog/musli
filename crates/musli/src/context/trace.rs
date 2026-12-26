@@ -303,11 +303,9 @@ where
         drop(self.exclusive());
     }
 
-    #[inline]
-    fn format_string<T>(&self, alloc: A, value: T) -> Option<String<A>>
-    where
-        T: fmt::Display,
-    {
+    #[cold]
+    #[inline(never)]
+    fn format_string(&self, alloc: A, value: &dyn fmt::Display) -> Option<String<A>> {
         use core::fmt::Write;
 
         let mut string = String::new_in(alloc);
@@ -316,7 +314,8 @@ where
     }
 
     /// Push an error into the collection.
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn push_error(&self, range: Range<usize>, error: String<A>) {
         let Some(_access) = self.exclusive() else {
             return;
@@ -325,6 +324,14 @@ where
         // SAFETY: We've checked that we have exclusive access just above.
         unsafe {
             _ = (*self.errors.get()).push((range, error));
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_message(&self, alloc: A, start: usize, message: &dyn fmt::Display) {
+        if let Some(string) = self.format_string(alloc, message) {
+            self.push_error(start..self.mark.get(), string);
         }
     }
 }
@@ -394,9 +401,7 @@ where
     where
         T: 'static + Send + Sync + fmt::Display + fmt::Debug,
     {
-        if let Some(string) = self.format_string(alloc, message) {
-            self.push_error(self.mark.get()..self.mark.get(), string);
-        }
+        self.record_message(alloc, self.mark.get(), message);
     }
 
     #[inline]
@@ -404,9 +409,7 @@ where
     where
         T: fmt::Display,
     {
-        if let Some(string) = self.format_string(alloc, message) {
-            self.push_error(self.mark.get()..self.mark.get(), string);
-        }
+        self.record_message(alloc, self.mark.get(), message);
     }
 
     #[inline]
@@ -414,9 +417,7 @@ where
     where
         T: fmt::Display,
     {
-        if let Some(string) = self.format_string(alloc, message) {
-            self.push_error(mark.mark..self.mark.get(), string);
-        }
+        self.record_message(alloc, mark.mark, message);
     }
 
     #[inline]
@@ -424,9 +425,7 @@ where
     where
         T: 'static + Send + Sync + fmt::Display + fmt::Debug,
     {
-        if let Some(string) = self.format_string(alloc, message) {
-            self.push_error(mark.mark..self.mark.get(), string);
-        }
+        self.record_message(alloc, mark.mark, message);
     }
 
     #[inline]

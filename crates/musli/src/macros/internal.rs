@@ -1282,7 +1282,7 @@ macro_rules! implement_error {
         where
             A: $crate::Allocator,
         {
-            err: Impl<A>,
+            err: $crate::context::ErrorImpl<A>,
         }
 
         $(#[$($meta)*])*
@@ -1292,7 +1292,7 @@ macro_rules! implement_error {
         where
             A: $crate::Allocator,
         {
-            err: Impl<A>,
+            err: $crate::context::ErrorImpl<A>,
         }
 
         impl<A> $id<A>
@@ -1311,10 +1311,7 @@ macro_rules! implement_error {
             /// [`DefaultContext::with_trace`]: crate::context::DefaultContext::with_trace
             #[inline]
             pub fn path(&self) -> Option<&str> {
-                match &self.err {
-                    Impl::Traced(Some(traced)) => Some(traced.path()),
-                    _ => None,
-                }
+                self.err.path()
             }
 
             /// The range of bytes in the input the error was raised at.
@@ -1326,10 +1323,7 @@ macro_rules! implement_error {
             #[doc = concat!("[`path`]: ", stringify!($id), "::path")]
             #[inline]
             pub fn range(&self) -> Option<core::ops::Range<usize>> {
-                match &self.err {
-                    Impl::Traced(Some(traced)) => Some(traced.range.clone()),
-                    _ => None,
-                }
+                self.err.range()
             }
         }
 
@@ -1353,104 +1347,6 @@ macro_rules! implement_error {
             }
         }
 
-        #[derive(PartialEq, Eq)]
-        enum Impl<A>
-        where
-            A: $crate::Allocator,
-        {
-            Message($crate::alloc::String<A>),
-            // A traced error, or `None` if allocating the error failed.
-            //
-            // This is boxed and doubles as the allocation error so that the
-            // error stays as small as a string, since it is returned through
-            // every level of decoding.
-            Traced(Option<$crate::alloc::Box<Traced<A>, A>>),
-        }
-
-        /// An error decorated with the location it was raised at.
-        #[derive(PartialEq, Eq)]
-        struct Traced<A>
-        where
-            A: $crate::Allocator,
-        {
-            /// The path followed by the message, split at `split`.
-            text: $crate::alloc::String<A>,
-            split: usize,
-            range: core::ops::Range<usize>,
-        }
-
-        impl<A> Traced<A>
-        where
-            A: $crate::Allocator,
-        {
-            #[inline]
-            fn path(&self) -> &str {
-                &self.text.as_str()[..self.split]
-            }
-
-            #[inline]
-            fn message(&self) -> &str {
-                &self.text.as_str()[self.split..]
-            }
-        }
-
-        impl<A> core::fmt::Display for Impl<A>
-        where
-            A: $crate::Allocator,
-        {
-            #[inline]
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                match self {
-                    Impl::Message(message) => message.fmt(f),
-                    Impl::Traced(Some(traced)) => {
-                        let path = traced.path();
-
-                        if !path.is_empty() {
-                            write!(f, "{path}: ")?;
-                        }
-
-                        traced.message().fmt(f)?;
-
-                        let range = &traced.range;
-
-                        if range.start != 0 || range.end != 0 {
-                            if range.start == range.end {
-                                write!(f, " (at byte {})", range.start)?;
-                            } else {
-                                write!(f, " (at bytes {}-{})", range.start, range.end)?;
-                            }
-                        }
-
-                        Ok(())
-                    }
-                    Impl::Traced(None) => $crate::alloc::AllocError.fmt(f),
-                }
-            }
-        }
-
-        impl<A> core::fmt::Debug for Impl<A>
-        where
-            A: $crate::Allocator,
-        {
-            #[inline]
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                match self {
-                    Impl::Message(message) => {
-                        f.debug_tuple("Message").field(message).finish()
-                    }
-                    Impl::Traced(Some(traced)) => f
-                        .debug_struct("Traced")
-                        .field("path", &traced.path())
-                        .field("message", &traced.message())
-                        .field("range", &traced.range)
-                        .finish(),
-                    Impl::Traced(None) => {
-                        f.debug_tuple("Alloc").field(&$crate::alloc::AllocError).finish()
-                    }
-                }
-            }
-        }
-
         impl<A> core::error::Error for $id<A>
         where
             A: $crate::Allocator
@@ -1466,7 +1362,9 @@ macro_rules! implement_error {
             where
                 T: core::fmt::Display,
             {
-                Self::message(alloc, error)
+                Self {
+                    err: $crate::context::ErrorImpl::message(alloc, &error),
+                }
             }
 
             #[inline]
@@ -1474,17 +1372,9 @@ macro_rules! implement_error {
             where
                 T: core::fmt::Display,
             {
-                use core::fmt::Write;
-
-                let mut s = $crate::alloc::String::new_in(alloc);
-
-                let err = if core::write!(s, "{message}").is_ok() {
-                    Impl::Message(s)
-                } else {
-                    Impl::Traced(None)
-                };
-
-                Self { err }
+                Self {
+                    err: $crate::context::ErrorImpl::message(alloc, &message),
+                }
             }
 
             #[inline]
@@ -1496,34 +1386,9 @@ macro_rules! implement_error {
             where
                 T: core::fmt::Display,
             {
-                use core::fmt::Write;
-
-                let mut text = $crate::alloc::String::new_in(alloc);
-
-                if core::write!(text, "{}", location.path()).is_err() {
-                    return Self::message(alloc, location.with_message(message));
+                Self {
+                    err: $crate::context::ErrorImpl::traced_message(alloc, &message, location),
                 }
-
-                let split = text.len();
-
-                if core::write!(text, "{message}").is_err() {
-                    return Self {
-                        err: Impl::Traced(None),
-                    };
-                }
-
-                let traced = Traced {
-                    text,
-                    split,
-                    range: location.range(),
-                };
-
-                let err = match $crate::alloc::Box::new_in(traced, alloc) {
-                    Ok(traced) => Impl::Traced(Some(traced)),
-                    Err(..) => return Self::message(alloc, location.with_message(message)),
-                };
-
-                Self { err }
             }
 
             #[inline]
@@ -1535,7 +1400,9 @@ macro_rules! implement_error {
             where
                 T: 'static + Send + Sync + core::error::Error,
             {
-                Self::traced_message(alloc, error, location)
+                Self {
+                    err: $crate::context::ErrorImpl::traced_message(alloc, &error, location),
+                }
             }
         }
 

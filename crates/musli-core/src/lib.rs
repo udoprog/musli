@@ -393,9 +393,15 @@ pub mod __priv {
         where
             C: Context,
         {
-            cx.message(format_args!(
-                "Type {type_name} received invalid variant tag {tag:?}"
-            ))
+            #[cold]
+            #[inline(never)]
+            fn inner<C: Context>(cx: C, type_name: &'static str, tag: &dyn fmt::Debug) -> C::Error {
+                cx.message(format_args!(
+                    "Type {type_name} received invalid variant tag {tag:?}"
+                ))
+            }
+
+            inner(cx, type_name, &tag)
         }
 
         /// The value for the given tag could not be collected.
@@ -404,11 +410,18 @@ pub mod __priv {
         where
             C: Context,
         {
-            cx.message(format_args!("Type {type_name} expected tag {tag:?}"))
+            #[cold]
+            #[inline(never)]
+            fn inner<C: Context>(cx: C, type_name: &'static str, tag: &dyn fmt::Debug) -> C::Error {
+                cx.message(format_args!("Type {type_name} expected tag {tag:?}"))
+            }
+
+            inner(cx, type_name, &tag)
         }
 
         /// Trying to decode an uninhabitable type.
-        #[inline]
+        #[cold]
+        #[inline(never)]
         pub fn uninhabitable<C>(cx: C, type_name: &'static str) -> C::Error
         where
             C: Context,
@@ -428,9 +441,15 @@ pub mod __priv {
         where
             C: Context,
         {
-            cx.message(format_args!(
-                "Type {type_name} received invalid field tag {tag:?}"
-            ))
+            #[cold]
+            #[inline(never)]
+            fn inner<C: Context>(cx: C, type_name: &'static str, tag: &dyn fmt::Debug) -> C::Error {
+                cx.message(format_args!(
+                    "Type {type_name} received invalid field tag {tag:?}"
+                ))
+            }
+
+            inner(cx, type_name, &tag)
         }
 
         /// Expected another field to decode.
@@ -444,9 +463,20 @@ pub mod __priv {
         where
             C: Context,
         {
-            cx.message(format_args!(
-                "Type {type_name} expected adjacent field {tag:?} or {content:?}"
-            ))
+            #[cold]
+            #[inline(never)]
+            fn inner<C: Context>(
+                cx: C,
+                type_name: &'static str,
+                tag: &dyn fmt::Debug,
+                content: &dyn fmt::Debug,
+            ) -> C::Error {
+                cx.message(format_args!(
+                    "Type {type_name} expected adjacent field {tag:?} or {content:?}"
+                ))
+            }
+
+            inner(cx, type_name, &tag, &content)
         }
 
         /// Missing adjacent tag when decoding.
@@ -459,9 +489,15 @@ pub mod __priv {
         where
             C: Context,
         {
-            cx.message(format_args!(
-                "Type {type_name} is missing adjacent tag {tag:?}"
-            ))
+            #[cold]
+            #[inline(never)]
+            fn inner<C: Context>(cx: C, type_name: &'static str, tag: &dyn fmt::Debug) -> C::Error {
+                cx.message(format_args!(
+                    "Type {type_name} is missing adjacent tag {tag:?}"
+                ))
+            }
+
+            inner(cx, type_name, &tag)
         }
 
         /// Encountered an unsupported field tag.
@@ -474,13 +510,24 @@ pub mod __priv {
         where
             C: Context,
         {
-            cx.message(format_args!(
-                "Type {type_name} received invalid field tag {field:?}"
-            ))
+            #[cold]
+            #[inline(never)]
+            fn inner<C: Context>(
+                cx: C,
+                type_name: &'static str,
+                field: &dyn fmt::Debug,
+            ) -> C::Error {
+                cx.message(format_args!(
+                    "Type {type_name} received invalid field tag {field:?}"
+                ))
+            }
+
+            inner(cx, type_name, &field)
         }
 
         /// Missing variant field required to decode.
-        #[inline]
+        #[cold]
+        #[inline(never)]
         pub fn tagged_enum_unsupported<C>(cx: C, type_name: &'static str) -> C::Error
         where
             C: Context,
@@ -500,9 +547,15 @@ pub mod __priv {
         where
             C: Context,
         {
-            cx.message(format_args!(
-                "Type {type_name} is missing variant field {tag:?}"
-            ))
+            #[cold]
+            #[inline(never)]
+            fn inner<C: Context>(cx: C, type_name: &'static str, tag: &dyn fmt::Debug) -> C::Error {
+                cx.message(format_args!(
+                    "Type {type_name} is missing variant field {tag:?}"
+                ))
+            }
+
+            inner(cx, type_name, &tag)
         }
 
         /// Encountered an unsupported variant field.
@@ -516,13 +569,25 @@ pub mod __priv {
         where
             C: Context,
         {
-            cx.message(format_args!(
-                "Type {type_name} received invalid variant field tag {tag:?} for variant {variant:?}",
-            ))
+            #[cold]
+            #[inline(never)]
+            fn inner<C: Context>(
+                cx: C,
+                type_name: &'static str,
+                variant: &dyn fmt::Debug,
+                tag: &dyn fmt::Debug,
+            ) -> C::Error {
+                cx.message(format_args!(
+                    "Type {type_name} received invalid variant field tag {tag:?} for variant {variant:?}",
+                ))
+            }
+
+            inner(cx, type_name, &variant, &tag)
         }
 
         /// Untagged enum could not be decoded.
-        #[inline]
+        #[cold]
+        #[inline(never)]
         pub fn untagged_mismatch<C>(cx: C, type_name: &'static str) -> C::Error
         where
             C: Context,
@@ -531,7 +596,8 @@ pub mod __priv {
         }
 
         /// Flattened field decoding is not supported by the format.
-        #[inline]
+        #[cold]
+        #[inline(never)]
         pub fn flatten_unsupported<C>(cx: C, type_name: &'static str) -> C::Error
         where
             C: Context,
