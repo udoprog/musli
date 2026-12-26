@@ -455,3 +455,127 @@ fn bytes_tag_with_indexed_fields() {
     let actual: Enum = musli::descriptive::from_slice(&bytes).unwrap();
     assert_eq!(actual, Enum::Variant { a: 1, b: 2 });
 }
+
+/// Internally tagged enums can borrow from the input (see issue #329).
+#[allow(clippy::needless_borrows_for_generic_args)]
+#[test]
+fn borrowed_variants() {
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    #[musli(Text, tag = "type")]
+    pub enum TextTagged<'de> {
+        Variant {
+            field: &'de str,
+        },
+        Bytes {
+            #[musli(bytes)]
+            bytes: &'de [u8],
+            field: &'de str,
+        },
+        Empty,
+    }
+
+    musli::macros::assert_roundtrip_borrowed_eq! {
+        descriptive,
+        TextTagged::Variant { field: "Hello" },
+    };
+
+    // Tag appearing after borrowed fields in JSON.
+    let decoded: TextTagged<'_> =
+        musli::json::from_str(r#"{"field":"Hello","type":"Variant"}"#).unwrap();
+    assert_eq!(decoded, TextTagged::Variant { field: "Hello" });
+
+    // Mutable string cursor advances past the value while returning borrowed data.
+    let mut string = r#"{"field":"Hello","type":"Variant"} rest"#;
+    let decoded: TextTagged<'_> = musli::json::decode(&mut string).unwrap();
+    assert_eq!(decoded, TextTagged::Variant { field: "Hello" });
+    assert_eq!(string, " rest");
+
+    // Mutable byte cursor advances past the value while returning borrowed data.
+    let mut bytes = &br#"{"field":"Hello","type":"Variant"} rest"#[..];
+    let decoded: TextTagged<'_> = musli::json::decode(&mut bytes).unwrap();
+    assert_eq!(decoded, TextTagged::Variant { field: "Hello" });
+    assert_eq!(bytes, b" rest");
+
+    // Decoding from a buffered Value borrows from the Value.
+    let value: musli::value::Value =
+        musli::json::from_str(r#"{"field":"Hello","type":"Variant"}"#).unwrap();
+    let decoded: TextTagged<'_> = musli::value::decode_text(&value).unwrap();
+    assert_eq!(decoded, TextTagged::Variant { field: "Hello" });
+
+    // In Binary mode `TextTagged` is externally tagged and supports borrowing bytes too.
+    musli::macros::assert_roundtrip_borrowed_eq! {
+        no_json,
+        TextTagged::Bytes {
+            bytes: b"hello",
+            field: "world",
+        },
+    };
+
+    // Internally tagged in all modes.
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    #[musli(tag = "type")]
+    pub enum AllModes<'de> {
+        Variant {
+            field: &'de str,
+        },
+        #[musli(default)]
+        Unknown,
+    }
+
+    musli::macros::assert_roundtrip_borrowed_eq! {
+        descriptive,
+        AllModes::Variant { field: "Hello" },
+    };
+
+    let decoded: AllModes<'_> =
+        musli::json::from_str(r#"{"field":"ignored","type":"Other"}"#).unwrap();
+    assert_eq!(decoded, AllModes::Unknown);
+
+    // Transparent variant with borrowed fields.
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    #[musli(name_all = "name")]
+    pub struct Inner<'de> {
+        field: &'de str,
+    }
+
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    #[musli(tag = "type")]
+    pub enum Transparent<'de> {
+        #[musli(transparent)]
+        Tuple(Inner<'de>),
+    }
+
+    let decoded: Transparent<'_> =
+        musli::json::from_str(r#"{"field":"Hello","type":"Tuple"}"#).unwrap();
+    assert_eq!(decoded, Transparent::Tuple(Inner { field: "Hello" }));
+
+    // Flattened borrowed struct inside an internally tagged variant.
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    #[musli(tag = "type")]
+    pub enum Flattened<'de> {
+        #[musli(name_all = "name")]
+        Variant {
+            a: &'de str,
+            #[musli(flatten)]
+            inner: Inner<'de>,
+        },
+    }
+
+    musli::macros::assert_roundtrip_borrowed_eq! {
+        descriptive,
+        Flattened::Variant {
+            a: "first",
+            inner: Inner { field: "second" },
+        },
+    };
+
+    let decoded: Flattened<'_> =
+        musli::json::from_str(r#"{"field":"second","a":"first","type":"Variant"}"#).unwrap();
+    assert_eq!(
+        decoded,
+        Flattened::Variant {
+            a: "first",
+            inner: Inner { field: "second" },
+        }
+    );
+}

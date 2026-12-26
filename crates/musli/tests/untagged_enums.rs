@@ -164,3 +164,40 @@ fn untagged_advances_the_reader() {
 
     assert!(reader.is_empty(), "the whole input should be consumed");
 }
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[musli(untagged)]
+pub enum BorrowedUntagged<'de> {
+    Person { name: &'de str, age: u32 },
+    Tag { label: &'de str },
+}
+
+#[allow(clippy::needless_borrows_for_generic_args)]
+#[test]
+fn borrowed_untagged_enum() {
+    musli::macros::assert_roundtrip_borrowed_eq! {
+        full,
+        BorrowedUntagged::Person {
+            name: "John",
+            age: 37,
+        },
+    };
+
+    musli::macros::assert_roundtrip_borrowed_eq! {
+        full,
+        BorrowedUntagged::Tag { label: "hello" },
+    };
+
+    let mut string = r#"{"name":"John","age":37}{"label":"hello"} rest"#;
+    let first: BorrowedUntagged<'_> = musli::json::decode(&mut string).unwrap();
+    let second: BorrowedUntagged<'_> = musli::json::decode(&mut string).unwrap();
+    assert_eq!(
+        first,
+        BorrowedUntagged::Person {
+            name: "John",
+            age: 37,
+        }
+    );
+    assert_eq!(second, BorrowedUntagged::Tag { label: "hello" });
+    assert_eq!(string, " rest");
+}

@@ -1084,23 +1084,10 @@ if it is untagged, since there is nothing else which tells its variants apart.
 A [`#[musli(default)]`](#muslidefault) variant is decoded like any other variant
 of an untagged enum, and is not used when no other variant matches.
 
-Note that a decoder must implement [`Decoder::try_clone`] for untagged enums to
-be decoded. If this is not implemented, the decoder must support
-[`Decoder::decode_buffer`] instead.
-
-Note that standard decoders do not support [`Decoder::try_clone`] when decoding
-`&mut &[u8]`. The root cause of this is that exclusive references cannot be
-cloned. This limitation might be lifted in the future:
-
-```rust,compile_fail
-fn require_clone(_: impl Clone) {}
-
-fn main() {
-    let mut value: [u8; 4] = [1, 2, 3, 4];
-    require_clone(&value[..]);
-    require_clone(&mut &value[..]); // the trait `Clone` is not implemented for `&mut &[u8]`
-}
-```
+Decoding an untagged enum requires the decoder to support [`Decoder::try_clone`],
+since each variant is probed in declaration order before decoding the matching
+variant from the original decoder. Because the original decoder is used for the
+final decode, variants can borrow from the input (such as `&'de str`).
 
 <br>
 
@@ -2476,12 +2463,11 @@ In JSON, the `Message::Request` would be represented as:
 {"type": "Request", "id": "...", "method": "...", "params": {...}}
 ```
 
-This is only supported by formats which are *self descriptive*, which is a
-requirement for the format to be buffered through [`Decoder::decode_buffer`].
-
-It is necessary to buffer the value, since we need to inspect the fields of a
-map for the field corresponding to the `tag`, and then use this to determine
-which decoder implementation to call.
+Decoding an internally tagged enum requires a format which can skip unknown
+fields and whose decoder supports [`Decoder::try_clone`]. A cloned decoder is
+used to scan the map for the `tag` field so the matching variant can be decoded
+from the original decoder, which also allows variants to borrow from the input
+(such as `&'de str`).
 
 <br>
 
@@ -2505,12 +2491,11 @@ In JSON, the `Message::Request` would be represented as:
 {"type": "Request", "data": {"id": "...", "method": "...", "params": {...}}}
 ```
 
-This is only supported by formats which are *self descriptive*, which is a
-requirement for the format to be buffered through [`Decoder::decode_buffer`].
-
-It is necessary to buffer the value, since we need to inspect the fields of a
-map for the field corresponding to the `tag`, and then use this to determine
-which decoder implementation to call.
+An adjacently tagged enum is encoded as a two-entry map with the `tag` entry
+followed by the `content` entry. Since the tag is decoded before the content,
+no buffering or cloning is needed, and variants can borrow from the input (such
+as `&'de str`). Note that the `tag` entry must appear before the `content`
+entry when decoding.
 
 [`Binary`]: <https://docs.rs/musli/latest/musli/mode/enum.Binary.html>
 [`Decode`]: <https://docs.rs/musli/latest/musli/trait.Decode.html>
@@ -2518,7 +2503,6 @@ which decoder implementation to call.
 [`DecodeBytes`]: <https://docs.rs/musli/latest/musli/de/trait.DecodeBytes.html>
 [`DecodeFields`]: <https://docs.rs/musli/latest/musli/de/trait.DecodeFields.html>
 [`DecodePacked`]: <https://docs.rs/musli/latest/musli/de/trait.DecodePacked.html>
-[`Decoder::decode_buffer`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html#method.decode_buffer>
 [`Decoder::decode_variant`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html#method.decode_variant>
 [`Decoder::try_clone`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html#method.try_clone>
 [`Decoder`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html>
