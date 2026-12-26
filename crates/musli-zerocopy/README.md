@@ -236,8 +236,7 @@ the safe APIs or abide by the safety documentation of the unsafe APIs.
 > as long as you include the alignment of the buffer and the endianness of
 > the data structure. Both of these can be retrieved:
 >
-> ```
-> # use musli_zerocopy::OwnedBuf;
+> ```rust
 > let buf = OwnedBuf::new();
 >
 > /* write something */
