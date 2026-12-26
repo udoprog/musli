@@ -1546,6 +1546,7 @@ where
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "alloc")))]
+#[allow(clippy::try_from_instead_of_from_str)]
 impl<A> TryFrom<&str> for Value<A>
 where
     A: GlobalAllocator,
