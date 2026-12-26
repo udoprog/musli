@@ -33,3 +33,7 @@ musli-core = { path = "../musli-core", version = "1.0.0-rc1", default-features =
 # Macro expansions use private implementation details of this exact core release.
 [target.'cfg(any())'.dependencies]
 musli-net-macros = { path = "../musli-net-macros", version = "=1.0.0-rc1" }
+
+[dev-dependencies]
+trybuild = "1.0.128"
+musli = { path = "../musli" }

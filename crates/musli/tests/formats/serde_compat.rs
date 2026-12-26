@@ -12,7 +12,7 @@ use musli::mode::{Binary, Text};
 use musli::{Decode, Encode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tests::{Generate, Rng};
+use tests_generate::{Generate, Rng};
 
 #[derive(Encode)]
 #[musli(transparent)]
@@ -82,7 +82,7 @@ mod value {
             };
         }
 
-        let mut rng = tests::rng_with_seed(RNG_SEED);
+        let mut rng = tests_generate::rng_with_seed(RNG_SEED);
         let value1 = value(&mut rng);
 
         let encoded1 = do_try!(::musli::value::encode(&value1), "Encode musli");
@@ -152,7 +152,7 @@ macro_rules! tester {
                     };
                 }
 
-                let mut rng = tests::rng_with_seed(RNG_SEED);
+                let mut rng = tests_generate::rng_with_seed(RNG_SEED);
                 let value1 = value(&mut rng);
 
                 let bytes1 = do_try!(::musli::$module::to_vec(&value1), "Encode musli");

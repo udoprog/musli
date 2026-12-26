@@ -3,6 +3,10 @@ name = "tools"
 edition = "2024"
 publish = false
 
+[[bin]]
+name = "tools"
+test = false
+
 [features]
 default = ["alloc"]
 alloc = []

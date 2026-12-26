@@ -22,8 +22,3 @@ path = "src/lib.rs"
 proc-macro2 = "1.0.107"
 quote = { version = "1.0.47", default-features = false }
 syn = { version = "3.0.10", features = ["full", "extra-traits"] }
-
-[dev-dependencies]
-trybuild = "1.0.128"
-musli = { path = "../musli" }
-musli-net-core = { path = "../musli-net-core" }

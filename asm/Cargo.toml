@@ -6,6 +6,9 @@ Helper project to disassemble serialization.
 """
 publish = false
 
+[lib]
+test = false
+
 [features]
 default = ["alloc"]
 alloc = []

@@ -45,9 +45,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "std")]
 use std::collections::{HashMap, HashSet};
 
-options! {
-    pub(crate) unsafe fn init_ranges();
-    pub(crate) fn enumerate_ranges();
+crate::options! {
+    pub unsafe fn init_ranges();
+    pub fn enumerate_ranges();
     static PATH_SEGMENT_RANGE: Range<usize> = 4..32, 2..4;
     static PATH_SEGMENTS_RANGE: Range<usize> = 4..32, 2..4;
     static STRING_RANGE: Range<usize> = 4..32, 2..16;

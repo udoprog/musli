@@ -9,26 +9,37 @@ license = "MIT OR Apache-2.0"
 publish = false
 autobenches = false
 
+[lib]
+test = false
+
+[[bin]]
+name = "tests"
+test = false
+
 [[bench]]
 name = "comparison"
 harness = false
+test = false
 
 [[bench]]
 name = "zerocopy"
 harness = false
+test = false
 
 [[bench]]
 name = "json"
 harness = false
+test = false
 
 [[bench]]
 name = "number"
 harness = false
+test = false
 
 [features]
 default = ["std", "alloc"]
-std = ["musli?/std", "serde?/std", "musli-zerocopy?/std", "rand/std", "serde_json?/std", "rkyv?/std", "miniserde?/std", "epserde?/std", "bincode?/std", "wincode?/std", "epserde?/std"]
-alloc = ["serde?/alloc", "musli?/alloc", "musli-zerocopy?/alloc", "bincode?/alloc", "wincode?/alloc", "rkyv?/alloc"]
+std = ["tests-generate/std", "musli?/std", "serde?/std", "musli-zerocopy?/std", "rand/std", "serde_json?/std", "rkyv?/std", "miniserde?/std", "epserde?/std", "bincode?/std", "wincode?/std"]
+alloc = ["tests-generate/alloc", "serde?/alloc", "musli?/alloc", "musli-zerocopy?/alloc", "bincode?/alloc", "wincode?/alloc", "rkyv?/alloc"]
 verbose = ["musli?/verbose"]
 simdutf8 = ["musli?/simdutf8"]
 parse-full = ["musli?/parse-full"]
@@ -121,6 +132,7 @@ no-u128 = [
     "no-nonzero-u128",
 ]
 no-u64 = [
+    "tests-generate/no-u64",
     "no-saturating-u64",
     "no-wrapping-u64",
     "no-nonzero-u64",
@@ -363,6 +375,7 @@ facet-msgpack = [
 [dependencies]
 musli = { path = "../crates/musli", version = "0.2.1", default-features = false, optional = true, features = [] }
 musli-zerocopy = { path = "../crates/musli-zerocopy", version = "0.1.5", default-features = false, features = [], optional = true }
+tests-generate = { path = "../tests-generate", default-features = false }
 tests-macros = { path = "../tests-macros" }
 
 anyhow = "1.0.105"

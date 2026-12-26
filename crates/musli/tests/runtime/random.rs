@@ -2,7 +2,7 @@ use anyhow::Result;
 use musli::storage;
 use musli::{Decode, Encode};
 
-use tests::Generate;
+use tests_generate::Generate;
 
 #[derive(Generate, Debug, Clone, PartialEq, Encode, Decode)]
 #[musli(Text, name_all = "snake_case", tag = "type")]
@@ -47,7 +47,7 @@ enum ConditionalEnum {
 
 #[test]
 fn conditional_variants() {
-    let mut rng = tests::rng();
+    let mut rng = tests_generate::rng();
 
     let values = (0..256)
         .map(|_| rng.next::<ConditionalEnum>())

@@ -1,0 +1,17 @@
+[package]
+name = "tests-generate"
+edition = "2024"
+publish = false
+
+[lib]
+test = false
+
+[features]
+default = ["std", "alloc"]
+std = ["alloc", "rand/std"]
+alloc = []
+no-u64 = []
+
+[dependencies]
+tests-macros = { path = "../tests-macros" }
+rand = { version = "0.10.5", default-features = false, features = ["alloc", "std_rng"] }

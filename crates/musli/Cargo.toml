@@ -22,7 +22,7 @@ rustdoc-args = ["--cfg", "doc_cfg", "--generate-link-to-definition"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(doc_cfg, loom)'] }
 
 [features]
-default = ["std", "alloc"]
+default = ["std", "alloc", "musli-core/default"]
 std = ["alloc", "musli-core/std", "serde?/std", "simdutf8?/std"]
 alloc = ["musli-core/alloc", "serde?/alloc"]
 verbose = ["musli-core/verbose"]
@@ -37,7 +37,7 @@ value = []
 serde = ["dep:serde"]
 allocator-api = []
 
-test = ["storage", "wire", "descriptive", "json", "sqlite-jsonb", "csv", "parse-full", "value", "serde"]
+test = ["simdutf8", "storage", "wire", "descriptive", "json", "sqlite-jsonb", "csv", "parse-full", "value", "serde"]
 
 [dependencies]
 musli-core = { version = "1.0.0-rc1", path = "../musli-core", default-features = false }
@@ -52,7 +52,7 @@ loom = "0.7.3"
 
 [dev-dependencies]
 musli = { path = ".", features = ["test"] }
-tests = { path = "../../tests" }
+tests-generate = { path = "../../tests-generate" }
 
 anyhow = "1.0.105"
 rand = "0.10.5"

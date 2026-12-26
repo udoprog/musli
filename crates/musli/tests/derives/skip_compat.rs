@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use musli::mode::{Binary, Text};
 use musli::{Decode, Encode};
-use tests::Generate;
+use tests_generate::Generate;
 
 const OTHER: OtherStruct = OtherStruct {
     field1: 10,
@@ -70,7 +70,7 @@ macro_rules! types {
 
 #[test]
 fn skip_to_empty() {
-    let mut rnd = tests::rng();
+    let mut rnd = tests_generate::rng();
 
     macro_rules! test_case {
         ($ty:ty) => {
@@ -94,7 +94,7 @@ fn skip_to_empty() {
 
 #[test]
 fn skip_to_single() {
-    let mut rnd = tests::rng();
+    let mut rnd = tests_generate::rng();
 
     macro_rules! test_case {
         ($ty:ty) => {
@@ -120,7 +120,7 @@ fn skip_to_single() {
 
 #[test]
 fn skip_to_enum() {
-    let mut rnd = tests::rng();
+    let mut rnd = tests_generate::rng();
 
     macro_rules! test_case {
         ($ty:ty) => {
