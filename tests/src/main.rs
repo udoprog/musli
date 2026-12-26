@@ -58,6 +58,14 @@ struct Ctxt<'a> {
     failures: usize,
 }
 
+struct StepInfo<'a> {
+    name: &'a str,
+    framework: &'a str,
+    suite: &'a str,
+    n: usize,
+    index: usize,
+}
+
 impl Ctxt<'_> {
     fn condition(&self, name: &str) -> bool {
         if self.filter.is_empty() {
@@ -67,7 +75,8 @@ impl Ctxt<'_> {
         self.filter.iter().all(|f| name.contains(f))
     }
 
-    fn save_file(&mut self, bytes: &[u8], name: impl fmt::Display) -> Result<PathBuf> {
+    #[inline(never)]
+    fn save_file(&mut self, bytes: &[u8], name: fmt::Arguments<'_>) -> Result<PathBuf> {
         let path = self.target.join(format!("{name}.bin"));
 
         if self.verbose {
@@ -83,6 +92,152 @@ impl Ctxt<'_> {
         fs::write(&path, bytes).with_context(|| path.display().to_string())?;
         Ok(path)
     }
+
+    #[inline(never)]
+    fn write_bytes(
+        &mut self,
+        info: &StepInfo<'_>,
+        bytes: Option<&[u8]>,
+        suffix: &str,
+    ) -> Result<()> {
+        if let Some(bytes) = bytes {
+            let path = self.save_file(
+                bytes,
+                format_args!(
+                    "{}_{}_{}_{}_{suffix}",
+                    info.framework, info.suite, info.n, info.index
+                ),
+            )?;
+            writeln!(
+                self,
+                "{}: failing structure written to {}",
+                info.index,
+                path.display()
+            )?;
+        }
+
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn begin_run(&mut self, name: &str) -> Result<Option<(Instant, usize)>> {
+        if !self.condition(name) {
+            return Ok(None);
+        }
+
+        write!(self, "{name}: ")?;
+        self.flush()?;
+        Ok(Some((Instant::now(), self.iter / 10)))
+    }
+
+    #[inline(never)]
+    fn tick_run(&mut self, n: usize, step: usize) -> Result<()> {
+        if step == 0 || n.is_multiple_of(step) {
+            write!(self, ".")?;
+            self.flush()?;
+        }
+
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn end_run(&mut self, start: Instant) -> Result<()> {
+        let duration = Instant::now().duration_since(start);
+        writeln!(self, " {duration:?}")?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn fail_setup(&mut self, error: &dyn fmt::Display) -> Result<()> {
+        self.failures += 1;
+        writeln!(self, "E")?;
+        writeln!(self)?;
+        writeln!(self, "error during setup: {error}")?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn fail_step(
+        &mut self,
+        info: &StepInfo<'_>,
+        stage: &str,
+        error: &dyn fmt::Display,
+        bytes: Option<&[u8]>,
+    ) -> Result<()> {
+        self.failures += 1;
+        write!(self, "E")?;
+        writeln!(self)?;
+        writeln!(self, "{}: error during {stage}: {error}", info.index)?;
+
+        if let Some(bytes) = bytes {
+            self.write_bytes(info, Some(bytes), "error")?;
+        }
+
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn report_mismatch(
+        &mut self,
+        info: &StepInfo<'_>,
+        actual: &dyn fmt::Debug,
+        expected: &dyn fmt::Debug,
+        bytes: Option<&[u8]>,
+        is_inexact: bool,
+        mismatch: &mut bool,
+    ) -> Result<bool> {
+        if is_inexact {
+            // Only show the first one, and keep looking for errors.
+            if replace(mismatch, true) {
+                return Ok(true);
+            }
+        } else {
+            self.failures += 1;
+        }
+
+        write!(self, "C")?;
+        writeln!(self)?;
+        writeln!(
+            self,
+            "{}: model mismatch: {} struct {}",
+            info.name, info.suite, info.index
+        )?;
+        writeln!(self, "  Actual: {actual:?}")?;
+        writeln!(self, "Expected: {expected:?}")?;
+        self.write_bytes(info, bytes, "error")?;
+
+        if is_inexact {
+            writeln!(
+                self,
+                "{}: this is not a failure, since the framework is known to be inexact",
+                info.name
+            )?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    #[inline(never)]
+    fn report_size_error(
+        &mut self,
+        name: &str,
+        stage: &str,
+        error: &dyn fmt::Display,
+    ) -> Result<()> {
+        writeln!(self, "{name}: error during {stage}: {error}")?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn report_decode(&mut self, result: Result<&dyn fmt::Debug, &dyn fmt::Display>) -> Result<()> {
+        match result {
+            Ok(value) => writeln!(self, "{value:?}")?,
+            Err(error) => writeln!(self, "error during decode: {error}")?,
+        }
+
+        Ok(())
+    }
 }
 
 impl Write for Ctxt<'_> {
@@ -95,6 +250,109 @@ impl Write for Ctxt<'_> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.o.flush()
     }
+}
+
+#[inline(never)]
+fn run_random(
+    cx: &mut Ctxt<'_>,
+    name: &str,
+    framework: &str,
+    suite: &str,
+    random_bytes: &[AlignedBuf],
+    decode: fn(&[u8]) -> Result<(), String>,
+) -> Result<()> {
+    if !cx.condition(name) {
+        return Ok(());
+    }
+
+    write!(cx, "{name}: ")?;
+    cx.flush()?;
+    let start = Instant::now();
+
+    let step = random_bytes.len() / 10;
+    let mut errors = Vec::new();
+
+    for (n, bytes) in random_bytes.iter().enumerate() {
+        if step == 0 || n.is_multiple_of(step) {
+            if !errors.is_empty() {
+                write!(cx, "E")?;
+            } else {
+                write!(cx, ".")?;
+            }
+
+            if cx.verbose {
+                for error in errors.drain(..) {
+                    writeln!(cx)?;
+                    writeln!(cx, "{error}")?;
+                    // errors are expected, so don't log them as failures.
+                    black_box(error);
+                }
+            } else {
+                // errors are expected, so don't log them as failures.
+                black_box(take(&mut errors));
+            }
+
+            cx.flush()?;
+        }
+
+        if cx.save {
+            cx.save_file(
+                bytes.as_slice(),
+                format_args!("{framework}_{suite}_{n}_decode"),
+            )?;
+        }
+
+        if let Err(error) = decode(bytes.as_slice()) {
+            errors.push(error);
+        }
+    }
+
+    let duration = Instant::now().duration_since(start);
+    writeln!(cx, " {duration:?}")?;
+    Ok(())
+}
+
+#[inline(never)]
+fn run_size(
+    cx: &mut Ctxt<'_>,
+    name: &str,
+    framework: &'static str,
+    suite: &'static str,
+    out: &mut Vec<SizeSet>,
+    next_sample: &mut dyn FnMut() -> Option<Result<usize, (&'static str, String)>>,
+) -> Result<()> {
+    let mut set = SizeSet {
+        framework,
+        suite,
+        samples: Vec::new(),
+    };
+
+    while let Some(res) = next_sample() {
+        match res {
+            Ok(len) => set.samples.push(len as i64),
+            Err((stage, error)) => cx.report_size_error(name, stage, &error)?,
+        }
+    }
+
+    out.push(set);
+    Ok(())
+}
+
+#[inline(never)]
+fn generate_random_bytes(cx: &Ctxt<'_>) -> Vec<AlignedBuf> {
+    let mut random_bytes = Vec::new();
+    random_bytes.push(AlignedBuf::new(cx.alignment));
+
+    let mut rng = tests::rng_with_seed(cx.seed);
+
+    for _ in 0..cx.iter {
+        let mut alignable = AlignedBuf::new(cx.alignment);
+        let bytes: Vec<u8> = Generate::generate_range(&mut rng, 0..256);
+        alignable.extend_from_slice(&bytes);
+        random_bytes.push(alignable);
+    }
+
+    random_bytes
 }
 
 fn main() -> Result<()> {
@@ -228,68 +486,29 @@ fn main() -> Result<()> {
 
     macro_rules! random {
         // musli value is not a bytes-oriented encoding.
-        (musli_value $($tt:tt)*) => {
-        };
+        (musli_value $($tt:tt)*) => {};
 
         ($framework:ident, $name:ident, $cx:ident, $random_bytes:ident, $ty:ty, $size_hint:expr) => {{
             tests::if_supported! {
                 $framework, $name, {
-
-                let name = concat!(stringify!($framework), "/", stringify!($name), "/random");
-
-                if utils::$framework::is_enabled() && $cx.condition(name) {
-                    write!($cx, "{name}: ")?;
-                    $cx.flush()?;
-                    let start = Instant::now();
-
-                    let step = $random_bytes.len() / 10;
-                    let mut errors = Vec::new();
-
-                    for (n, bytes) in $random_bytes.iter().enumerate() {
-                        if (step == 0 || n % step == 0) {
-                            if !errors.is_empty() {
-                                write!($cx, "E")?;
-                            } else {
-                                write!($cx, ".")?;
-                            }
-
-                            if $cx.verbose {
-                                for error in errors.drain(..) {
-                                    writeln!($cx)?;
-                                    writeln!($cx, "{}", error)?;
-                                    // errors are expected, so don't log them as failures.
-                                    black_box(error);
+                    if utils::$framework::is_enabled() {
+                        run_random(
+                            $cx,
+                            concat!(stringify!($framework), "/", stringify!($name), "/random"),
+                            stringify!($framework),
+                            stringify!($name),
+                            $random_bytes,
+                            |bytes| match utils::$framework::decode::<$ty>(bytes) {
+                                Ok(value) => {
+                                    black_box(value);
+                                    Ok(())
                                 }
-                            } else {
-                                // errors are expected, so don't log them as failures.
-                                black_box(errors.drain(..).collect::<Vec<_>>());
-                            }
-
-                            $cx.flush()?;
-                        }
-
-                        if $cx.save {
-                            $cx.save_file(
-                                bytes.as_slice(),
-                                format_args!("{}_{}_{n}_decode", stringify!($framework), stringify!($name))
-                            )?;
-                        }
-
-                        match utils::$framework::decode::<$ty>(bytes.as_slice()) {
-                            Ok(value) => {
-                                // values *can* randomly occur.
-                                black_box(value);
-                            }
-                            Err(error) => {
-                                errors.push(error);
-                            }
-                        }
+                                Err(error) => Err(format!("{error}")),
+                            },
+                        )?;
                     }
-
-                    let duration = Instant::now().duration_since(start);
-                    writeln!($cx, " {duration:?}")?;
                 }
-            }}
+            }
         }};
     }
 
@@ -300,46 +519,40 @@ fn main() -> Result<()> {
         ($framework:ident, $values:ident, $name:ident, $cx:ident, $ty:ty, $size_hint:expr, $out:ident) => {{
             tests::if_supported! {
                 $framework, $name, {
-                let name = concat!(stringify!($framework), "/", stringify!($name), "/size");
+                    let name = concat!(stringify!($framework), "/", stringify!($name), "/size");
 
-                'bail: {
                     if utils::$framework::is_enabled() && $cx.condition(name) {
-                        let mut buf = match utils::$framework::setup() {
-                            Ok(buf) => buf,
-                            Err(error) => {
-                                writeln!($cx, "{name}: error during setup: {error}")?;
-                                break 'bail;
+                        match utils::$framework::setup() {
+                            Ok(mut buf) => {
+                                let mut it = $values.iter();
+                                run_size(
+                                    $cx,
+                                    name,
+                                    stringify!($framework),
+                                    stringify!($name),
+                                    $out,
+                                    &mut || {
+                                        let var = it.next()?;
+                                        let mut state = buf.state();
+
+                                        if let Err(error) = state.reset($size_hint, var) {
+                                            return Some(Err(("reset", format!("{error}"))));
+                                        }
+
+                                        Some(match state.encode(var) {
+                                            Ok(value) => Ok(value.len()),
+                                            Err(error) => Err(("encode", format!("{error}"))),
+                                        })
+                                    },
+                                )?;
                             }
-                        };
-
-                        let mut set = SizeSet {
-                            framework: stringify!($framework),
-                            suite: stringify!($name),
-                            samples: Vec::new(),
-                        };
-
-                        for var in $values.iter() {
-                            let mut state = buf.state();
-
-                            if let Err(error) = state.reset($size_hint, var) {
-                                writeln!($cx, "{name}: error during reset: {error}")?;
-                                continue;
-                            };
-
-                            match state.encode(var) {
-                                Ok(value) => {
-                                    set.samples.push(value.len() as i64);
-                                }
-                                Err(error) => {
-                                    writeln!($cx, "{name}: error during encode: {error}")?;
-                                }
+                            Err(error) => {
+                                $cx.report_size_error(name, "setup", &error)?;
                             }
                         }
-
-                        $out.push(set);
                     }
                 }
-            }}
+            }
         }};
     }
 
@@ -347,119 +560,79 @@ fn main() -> Result<()> {
         ($framework:ident, $values:ident, $name:ident, $cx:ident, $ty:ty, $size_hint:expr, $compare:path) => {{
             tests::if_supported! {
                 $framework, $name, {
-                let name = concat!(stringify!($framework), "/", stringify!($name));
+                    let name = concat!(stringify!($framework), "/", stringify!($name));
 
-                if utils::$framework::is_enabled() && $cx.condition(name) {
-                    write!($cx, "{name}: ")?;
-                    $cx.flush()?;
-                    let start = Instant::now();
-                    let step = $cx.iter / 10;
-
-                    let mut buf = match utils::$framework::setup() {
-                        Ok(buf) => buf,
-                        Err(error) => {
-                            $cx.failures += 1;
-                            writeln!($cx, "E")?;
-                            writeln!($cx)?;
-                            writeln!($cx, "error during setup: {error}")?;
-                            return Ok(());
-                        }
-                    };
-
-                    let is_inexact = tests::is_inexact(stringify!($framework));
-                    let mut mismatch = false;
-
-                    'outer:
-                    for n in 0..$cx.iter {
-                        if step == 0 || n % step == 0 {
-                            write!($cx, ".")?;
-                            $cx.flush()?;
-                        }
-
-                        for (index, var) in $values.iter().enumerate() {
-                            let mut state = buf.state();
-
-                            if let Err(error) = state.reset($size_hint, var) {
-                                $cx.failures += 1;
-                                write!($cx, "E")?;
-                                writeln!($cx)?;
-                                writeln!($cx, "{index}: error during reset: {error}")?;
-                                break 'outer;
-                            };
-
-                            let result = state.encode(var);
-
-                            let mut out = match result {
-                                Ok(value) => value,
-                                Err(error) => {
-                                    $cx.failures += 1;
-                                    write!($cx, "E")?;
-                                    writeln!($cx)?;
-                                    writeln!($cx, "{index}: error during encode: {error}")?;
-                                    break 'outer;
-                                }
-                            };
-
-                            let write_bytes = |cx: &mut Ctxt<'_>, bytes: Option<&[u8]>, suffix: &str| {
-                                if let Some(bytes) = bytes {
-                                    let path = cx.save_file(
-                                        bytes,
-                                        format_args!("{}_{}_{n}_{index}_{suffix}", stringify!($framework), stringify!($name))
-                                    )?;
-                                    writeln!(cx, "{index}: failing structure written to {}", path.display())?;
-                                }
-
-                                Ok::<_, anyhow::Error>(())
-                            };
-
-                            if $cx.save {
-                                write_bytes($cx, out.as_bytes(), "decode")?;
+                    if utils::$framework::is_enabled()
+                        && let Some((start, step)) = $cx.begin_run(name)?
+                    {
+                        let mut buf = match utils::$framework::setup() {
+                            Ok(buf) => buf,
+                            Err(error) => {
+                                $cx.fail_setup(&error)?;
+                                return Ok(());
                             }
+                        };
 
-                            let result = out.decode::<$ty>();
+                        let is_inexact = tests::is_inexact(stringify!($framework));
+                        let mut mismatch = false;
 
-                            let actual = match result {
-                                Ok(value) => value,
-                                Err(error) => {
-                                    $cx.failures += 1;
-                                    write!($cx, "E")?;
-                                    writeln!($cx)?;
-                                    writeln!($cx, "{index}: error during decode: {error}")?;
-                                    write_bytes($cx, out.as_bytes(), "error")?;
+                        'outer: for n in 0..$cx.iter {
+                            $cx.tick_run(n, step)?;
+
+                            for (index, var) in $values.iter().enumerate() {
+                                let info = StepInfo {
+                                    name,
+                                    framework: stringify!($framework),
+                                    suite: stringify!($name),
+                                    n,
+                                    index,
+                                };
+                                let mut state = buf.state();
+
+                                if let Err(error) = state.reset($size_hint, var) {
+                                    $cx.fail_step(&info, "reset", &error, None)?;
                                     break 'outer;
                                 }
-                            };
 
-                            if !$compare(&actual, var) {
-                                if is_inexact {
-                                    // Only show the first one, and keep looking for errors.
-                                    if replace(&mut mismatch, true) {
-                                        continue;
+                                let mut out = match state.encode(var) {
+                                    Ok(value) => value,
+                                    Err(error) => {
+                                        $cx.fail_step(&info, "encode", &error, None)?;
+                                        break 'outer;
                                     }
-                                } else {
-                                    $cx.failures += 1;
+                                };
+
+                                if $cx.save {
+                                    $cx.write_bytes(&info, out.as_bytes(), "decode")?;
                                 }
 
-                                write!($cx, "C")?;
-                                writeln!($cx)?;
-                                writeln!($cx, "{name}: model mismatch: {} struct {index}", stringify!($name))?;
-                                writeln!($cx, "  Actual: {actual:?}")?;
-                                writeln!($cx, "Expected: {var:?}")?;
-                                write_bytes($cx, out.as_bytes(), "error")?;
+                                let actual = match out.decode::<$ty>() {
+                                    Ok(value) => value,
+                                    Err(error) => {
+                                        $cx.fail_step(&info, "decode", &error, out.as_bytes())?;
+                                        break 'outer;
+                                    }
+                                };
 
-                                if is_inexact {
-                                    writeln!($cx, "{name}: this is not a failure, since the framework is known to be inexact")?;
-                                } else {
+                                if !$compare(&actual, var)
+                                    && !$cx.report_mismatch(
+                                        &info,
+                                        &actual,
+                                        var,
+                                        out.as_bytes(),
+                                        is_inexact,
+                                        &mut mismatch,
+                                    )?
+                                {
                                     break 'outer;
                                 }
                             }
                         }
-                    }
 
-                    let duration = Instant::now().duration_since(start);
-                    writeln!($cx, " {duration:?}")?;
+                        $cx.end_run(start)?;
+                    }
                 }
-            }}
+            }
         }};
     }
 
@@ -471,20 +644,7 @@ fn main() -> Result<()> {
     macro_rules! build {
         ($name:ident, $ty:ty, $num:expr, $size_hint:expr) => {{
             if cx.random {
-                let mut random_bytes: Vec<AlignedBuf> = Vec::new();
-
-                random_bytes.push(AlignedBuf::new(cx.alignment));
-
-                if cx.random {
-                    let mut rng = tests::rng_with_seed(cx.seed);
-
-                    for _ in 0..cx.iter {
-                        let mut alignable = AlignedBuf::new(cx.alignment);
-                        let bytes: Vec<u8> = Generate::generate_range(&mut rng, 0..256);
-                        alignable.extend_from_slice(&bytes);
-                        random_bytes.push(alignable);
-                    }
-                }
+                let random_bytes = generate_random_bytes(&cx);
 
                 fn $name(cx: &mut Ctxt<'_>, random_bytes: &[AlignedBuf]) -> Result<()> {
                     tests::feature_matrix!(random, $name, cx, random_bytes, $ty, $size_hint);
@@ -554,20 +714,13 @@ fn main() -> Result<()> {
         let contents = fs::read(&path).with_context(|| format!("{}", path.display()))?;
 
         macro_rules! decode_inner {
-            ($ident:ident, $ty:ty, $compare:path, $framework:ident) => {
+            ($ident:ident, $ty:ty, $compare:path, $framework:ident, $cx:ident, $what:ident, $contents:ident) => {
                 tests::if_supported! {
                     $framework, $ident, {
-                        if stringify!($ident) == what
-                            && utils::$framework::is_enabled()
-                            && cx.condition(stringify!($framework))
-                        {
-                            match utils::$framework::decode::<$ty>(contents.as_slice()) {
-                                Ok(value) => {
-                                    writeln!(cx, "{value:?}")?;
-                                }
-                                Err(error) => {
-                                    writeln!(cx, "error during decode: {error}")?;
-                                }
+                        if stringify!($ident) == $what {
+                            match utils::$framework::decode::<$ty>($contents) {
+                                Ok(value) => $cx.report_decode(Ok(&value))?,
+                                Err(error) => $cx.report_decode(Err(&error))?,
                             }
                         }
                     }
@@ -579,7 +732,15 @@ fn main() -> Result<()> {
             ($framework:ident) => {
                 tests::if_supported! {
                     $framework, decode_bytes, {
-                        tests::basic_types!(decode_inner, $framework);
+                        fn $framework(cx: &mut Ctxt<'_>, what: &str, contents: &[u8]) -> Result<()> {
+                            if utils::$framework::is_enabled() && cx.condition(stringify!($framework)) {
+                                tests::basic_types!(decode_inner, $framework, cx, what, contents);
+                            }
+
+                            Ok(())
+                        }
+
+                        $framework(&mut cx, what.as_str(), contents.as_slice())?;
                     }
                 }
             };
