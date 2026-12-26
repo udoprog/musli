@@ -21,6 +21,7 @@ error: the `repr(packed)` attribute cannot be used on enums
   |
 4 | #[repr(C, packed)]
   |   ^^^^^^^^^^^^^^^
+5 | enum ReprPackedC {
   |
   = help: the `repr(packed)` attribute can be applied to structs and unions
 
@@ -29,5 +30,6 @@ error: the `repr(packed)` attribute cannot be used on enums
    |
 10 | #[repr(u8, packed)]
    |   ^^^^^^^^^^^^^^^^
+11 | enum ReprPackedU8 {
    |
    = help: the `repr(packed)` attribute can be applied to structs and unions
