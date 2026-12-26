@@ -96,25 +96,3 @@ note: required by a bound in `musli::Decoder::decode`
   |         T: Decode<'de, Self::Mode, Self::Allocator>,
   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Decoder::decode`
   = note: this error originates in the derive macro `Decode` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: `Packed` is not one of the default modes `Binary` and `Text`
- --> tests/ui/as_mode_missing_error.rs:8:16
-  |
-8 | #[musli(mode = Packed, packed)]
-  |                ^^^^^^ unsatisfied trait bound
-  |
-help: the trait `DefaultMode` is not implemented for `Packed`
- --> tests/ui/as_mode_missing_error.rs:5:1
-  |
-5 | enum Packed {}
-  | ^^^^^^^^^^^
-  = note: use `#[musli(mode = <path>, as = Binary)]` on a field or its container to change which mode it uses
-help: the following other types implement trait `DefaultMode`
- --> $WORKSPACE/crates/musli-core/src/mode.rs
-  |
-  | impl DefaultMode for Binary {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `musli::mode::Binary`
-...
-  | impl DefaultMode for Text {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `Text`
-  = note: required for `Ipv4Addr` to implement `Decode<'_, Packed, __A>`
