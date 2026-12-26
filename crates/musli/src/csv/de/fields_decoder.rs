@@ -248,6 +248,11 @@ where
     ) -> Result<Self::DecodeRemainingEntries<'_>, Self::Error> {
         Ok(self)
     }
+
+    #[inline]
+    fn finish_map(self) -> Result<(), Self::Error> {
+        FieldsDecoder::finish_map(self)
+    }
 }
 
 /// Decoder for a single entry of a struct or map.
@@ -271,11 +276,20 @@ where
     where
         Self: 'this;
     type DecodeValue = FieldDecoder<P::Mut<'a>, C, M>;
+    type Checkpoint = ();
 
     #[inline]
     fn cx(&self) -> Self::Cx {
         self.fields.cx
     }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(())
+    }
+
+    #[inline]
+    fn restore(&mut self, (): Self::Checkpoint) {}
 
     #[inline]
     fn decode_key(&mut self) -> Result<Self::DecodeKey<'_>, Self::Error> {

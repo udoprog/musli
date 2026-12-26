@@ -50,14 +50,16 @@ pub use musli_macros::MusliCoreDecode as Decode;
 
 #[doc(inline)]
 pub use self::__traits::{
-    AsDecoder, Decode, DecodeBytes, DecodeOwned, DecodePacked, DecodeSliceBuilder, DecodeTrace,
-    DecodeUnsized, DecodeUnsizedBytes, Decoder, EntriesDecoder, EntryDecoder, MapDecoder,
-    SequenceDecoder, SizeHint, Skip, TryFastDecode, UnsizedVisitor, VariantDecoder, Visitor,
+    AsDecoder, Decode, DecodeBytes, DecodeFields, DecodeOwned, DecodePacked, DecodeSliceBuilder,
+    DecodeTrace, DecodeUnsized, DecodeUnsizedBytes, Decoder, EntriesDecoder, EntryDecoder,
+    FieldsBuilder, MapDecoder, SequenceDecoder, SizeHint, Skip, TryFastDecode, UnsizedVisitor,
+    VariantDecoder, Visitor,
 };
 
 mod as_decoder;
 mod decode;
 mod decode_bytes;
+mod decode_fields;
 mod decode_owned;
 mod decode_packed;
 mod decode_slice_builder;
@@ -67,6 +69,7 @@ mod decode_unsized_bytes;
 mod decoder;
 mod entries_decoder;
 mod entry_decoder;
+pub(crate) mod flatten;
 mod map_decoder;
 mod sequence_decoder;
 mod size_hint;
@@ -80,6 +83,7 @@ pub mod __traits {
     pub use super::as_decoder::AsDecoder;
     pub use super::decode::Decode;
     pub use super::decode_bytes::DecodeBytes;
+    pub use super::decode_fields::{DecodeFields, FieldsBuilder, ReplayFieldsBuilder};
     pub use super::decode_owned::DecodeOwned;
     pub use super::decode_packed::DecodePacked;
     pub use super::decode_slice_builder::DecodeSliceBuilder;

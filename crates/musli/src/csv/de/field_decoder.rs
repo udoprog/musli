@@ -529,11 +529,21 @@ where
     }
 
     #[inline]
+    fn decode_map_begin(self) -> Result<Self::DecodeMap, Self::Error> {
+        Ok(self)
+    }
+
+    #[inline]
     fn decode_map_entries<F, O>(mut self, f: F) -> Result<O, Self::Error>
     where
         F: FnOnce(&mut Self::DecodeMapEntries) -> Result<O, Self::Error>,
     {
         f(&mut self)
+    }
+
+    #[inline]
+    fn decode_map_entries_begin(self) -> Result<Self::DecodeMapEntries, Self::Error> {
+        Ok(self)
     }
 }
 

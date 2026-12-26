@@ -55,8 +55,14 @@ pub trait Parser<'de>: self::sealed::Sealed {
     where
         Self: 'this;
 
+    /// A cloned parser independent of the original cursor.
+    type TryClone: Parser<'de>;
+
     /// Borrow the current parser mutably.
     fn borrow_mut(&mut self) -> Self::Mut<'_>;
+
+    /// Try to clone the parser.
+    fn try_clone(&self) -> Option<Self::TryClone>;
 
     /// The remaining input.
     #[doc(hidden)]
@@ -92,10 +98,16 @@ where
         = P::Mut<'this>
     where
         Self: 'this;
+    type TryClone = P::TryClone;
 
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         (**self).borrow_mut()
+    }
+
+    #[inline]
+    fn try_clone(&self) -> Option<Self::TryClone> {
+        (**self).try_clone()
     }
 
     #[inline]
@@ -147,10 +159,19 @@ impl<'de> Parser<'de> for SliceParser<'de> {
         = &'this mut Self
     where
         Self: 'this;
+    type TryClone = Self;
 
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
+    }
+
+    #[inline]
+    fn try_clone(&self) -> Option<Self::TryClone> {
+        Some(SliceParser {
+            slice: self.slice,
+            state: self.state,
+        })
     }
 
     #[inline]
@@ -185,10 +206,19 @@ impl<'de> Parser<'de> for MutSliceParser<'_, 'de> {
         = &'this mut Self
     where
         Self: 'this;
+    type TryClone = SliceParser<'de>;
 
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
+    }
+
+    #[inline]
+    fn try_clone(&self) -> Option<Self::TryClone> {
+        Some(SliceParser {
+            slice: self.slice,
+            state: self.state,
+        })
     }
 
     #[inline]

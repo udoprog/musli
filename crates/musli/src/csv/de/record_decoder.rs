@@ -152,6 +152,7 @@ where
         = RecordDecoder<P, C, N, S>
     where
         N: 'static;
+    type TryClone = RecordDecoder<P::TryClone, C, M, DocState<C::Allocator>>;
     type DecodePack = FieldsDecoder<P, C, M, S>;
     type DecodeSequence = FieldsDecoder<P, C, M, S>;
     type DecodeMap = FieldsDecoder<P, C, M, S>;
@@ -182,6 +183,17 @@ where
     #[inline]
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "value that can be decoded from a CSV record")
+    }
+
+    #[inline]
+    fn try_clone(&self) -> Option<Self::TryClone> {
+        Some(RecordDecoder::new(
+            self.cx,
+            self.parser.try_clone()?,
+            self.cfg,
+            self.doc.borrow().try_clone()?,
+            self.started,
+        ))
     }
 
     #[inline]
@@ -363,11 +375,21 @@ where
     }
 
     #[inline]
+    fn decode_map_begin(self) -> Result<Self::DecodeMap, Self::Error> {
+        self.fields()
+    }
+
+    #[inline]
     fn decode_map_entries<F, O>(self, f: F) -> Result<O, Self::Error>
     where
         F: FnOnce(&mut Self::DecodeMapEntries) -> Result<O, Self::Error>,
     {
         self.decode_map(f)
+    }
+
+    #[inline]
+    fn decode_map_entries_begin(self) -> Result<Self::DecodeMapEntries, Self::Error> {
+        self.fields()
     }
 
     #[inline]

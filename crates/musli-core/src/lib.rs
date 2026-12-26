@@ -256,16 +256,17 @@ pub use musli_macros::musli_core_trait_defaults as trait_defaults;
 /// Using these directly is not supported.
 #[doc(hidden)]
 pub mod __priv {
-    use core::marker::PhantomData;
-
     pub use crate::alloc::Allocator;
     #[cfg(feature = "alloc")]
     pub use crate::alloc::Global;
     use crate::alloc::String;
     pub use crate::context::Context;
+    pub use crate::de::__traits::ReplayFieldsBuilder;
+    pub use crate::de::flatten::{Claimed, FlatDecoder};
     pub use crate::de::{
-        AsDecoder, Decode, DecodeBytes, DecodePacked, DecodeTrace, Decoder, EntryDecoder,
-        MapDecoder, SequenceDecoder, TryFastDecode, VariantDecoder,
+        AsDecoder, Decode, DecodeBytes, DecodeFields, DecodePacked, DecodeTrace, Decoder,
+        EntryDecoder, FieldsBuilder, MapDecoder, SequenceDecoder, SizeHint, TryFastDecode,
+        VariantDecoder,
     };
     pub use crate::en::{
         Encode, EncodeBytes, EncodePacked, EncodeTrace, Encoder, EntryEncoder, MapEncoder,
@@ -277,6 +278,7 @@ pub mod __priv {
     pub use crate::display::{decode as display_decode, encode as display_encode};
 
     pub use ::core::fmt;
+    pub use ::core::marker::PhantomData;
     pub use ::core::mem::{needs_drop, offset_of, size_of};
     pub use ::core::option::Option;
     pub use ::core::result::Result;
@@ -526,6 +528,17 @@ pub mod __priv {
             C: Context,
         {
             cx.message(format_args!("No variant of {type_name} could be decoded"))
+        }
+
+        /// Flattened field decoding is not supported by the format.
+        #[inline]
+        pub fn flatten_unsupported<C>(cx: C, type_name: &'static str) -> C::Error
+        where
+            C: Context,
+        {
+            cx.message(format_args!(
+                "Encoding format does not support decoding flattened fields in type {type_name}"
+            ))
         }
     }
 }

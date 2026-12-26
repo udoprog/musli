@@ -29,6 +29,18 @@ pub trait ErrorMode<A>: self::sealed::Sealed {
     fn clear(&self);
 
     #[doc(hidden)]
+    #[inline]
+    fn has_error(&self) -> bool {
+        false
+    }
+
+    #[doc(hidden)]
+    #[inline]
+    fn restore(&self, had_error: bool) {
+        _ = had_error;
+    }
+
+    #[doc(hidden)]
     fn message<T>(&self, alloc: A, message: T) -> Self::Error
     where
         T: fmt::Display;
@@ -238,6 +250,24 @@ where
         // safe.
         unsafe {
             (*self.error.get()) = None;
+        }
+    }
+
+    #[inline]
+    fn has_error(&self) -> bool {
+        // SAFETY: We're restricting access to the context, so that this is
+        // safe.
+        unsafe { (*self.error.get()).is_some() }
+    }
+
+    #[inline]
+    fn restore(&self, had_error: bool) {
+        if !had_error {
+            // SAFETY: We're restricting access to the context, so that this is
+            // safe.
+            unsafe {
+                (*self.error.get()) = None;
+            }
         }
     }
 

@@ -1,0 +1,59 @@
+error: #[musli(flatten)] takes no value
+  --> tests/ui/flatten_error.rs:10:13
+   |
+10 |     #[musli(flatten = true)]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be used in a #[musli(packed)] struct
+  --> tests/ui/flatten_error.rs:17:13
+   |
+17 |     #[musli(flatten)]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be used in a #[musli(transparent)] struct
+  --> tests/ui/flatten_error.rs:24:13
+   |
+24 |     #[musli(flatten)]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be combined with #[musli(skip)]
+  --> tests/ui/flatten_error.rs:30:13
+   |
+30 |     #[musli(flatten, skip)]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be combined with #[musli(name = ..)]
+  --> tests/ui/flatten_error.rs:36:13
+   |
+36 |     #[musli(flatten, name = "inner")]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be combined with #[musli(pattern = ..)]
+  --> tests/ui/flatten_error.rs:42:13
+   |
+42 |     #[musli(flatten, pattern = "inner")]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be combined with #[musli(default)]
+  --> tests/ui/flatten_error.rs:48:13
+   |
+48 |     #[musli(flatten, default)]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be combined with #[musli(skip_default)]
+  --> tests/ui/flatten_error.rs:54:13
+   |
+54 |     #[musli(flatten, skip_default)]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be combined with #[musli(bytes)]
+  --> tests/ui/flatten_error.rs:60:13
+   |
+60 |     #[musli(flatten, bytes)]
+   |             ^^^^^^^
+
+error: In #[musli(Binary | Text, ..)] #[musli(flatten)] cannot be combined with #[musli(packed)]
+  --> tests/ui/flatten_error.rs:66:13
+   |
+66 |     #[musli(flatten, packed)]
+   |             ^^^^^^^

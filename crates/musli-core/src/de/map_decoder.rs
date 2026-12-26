@@ -65,4 +65,14 @@ pub trait MapDecoder<'de> {
         let value = entry.decode_value()?.decode()?;
         Ok(Some((key, value)))
     }
+
+    /// Finish decoding the map, skipping any remaining entries.
+    #[doc(hidden)]
+    #[inline]
+    fn finish_map(self) -> Result<(), Self::Error>
+    where
+        Self: Sized,
+    {
+        Ok(())
+    }
 }

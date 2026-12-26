@@ -34,6 +34,12 @@ impl<'de> SliceParser<'de, true> {
     }
 }
 
+/// Checkpoint for [`SliceParser`].
+pub struct SliceParserCheckpoint<'de, const UTF8: bool> {
+    slice: &'de [u8],
+    index: usize,
+}
+
 impl<'de, const UTF8: bool> Parser<'de> for SliceParser<'de, UTF8> {
     type Mut<'this>
         = &'this mut SliceParser<'de, UTF8>
@@ -41,6 +47,8 @@ impl<'de, const UTF8: bool> Parser<'de> for SliceParser<'de, UTF8> {
         Self: 'this;
 
     type TryClone = SliceParser<'de, UTF8>;
+
+    type Checkpoint = SliceParserCheckpoint<'de, UTF8>;
 
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
@@ -53,6 +61,20 @@ impl<'de, const UTF8: bool> Parser<'de> for SliceParser<'de, UTF8> {
             slice: self.slice,
             index: self.index,
         })
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(SliceParserCheckpoint {
+            slice: self.slice,
+            index: self.index,
+        })
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        self.slice = checkpoint.slice;
+        self.index = checkpoint.index;
     }
 
     #[inline]

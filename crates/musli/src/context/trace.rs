@@ -329,11 +329,18 @@ where
     }
 }
 
+/// A mark recorded by [`WithTraceImpl`].
+#[derive(Clone, Copy)]
+pub struct TraceMark {
+    mark: usize,
+    errors: usize,
+}
+
 impl<A> TraceImpl<A> for WithTraceImpl<A>
 where
     A: Allocator,
 {
-    type Mark = usize;
+    type Mark = TraceMark;
 
     #[inline]
     fn clear(&self) {
@@ -351,12 +358,35 @@ where
 
     #[inline]
     fn mark(&self) -> Self::Mark {
-        self.mark.get()
+        let errors = if self.stale.get() {
+            0
+        } else {
+            let _access = self.access.shared();
+            // SAFETY: We hold shared access while reading the error count.
+            unsafe { (*self.errors.get()).len() }
+        };
+
+        TraceMark {
+            mark: self.mark.get(),
+            errors,
+        }
     }
 
     #[inline]
     fn restore(&self, mark: &Self::Mark) {
-        self.mark.set(*mark);
+        self.mark.set(mark.mark);
+
+        if let Some(_access) = self.exclusive() {
+            // SAFETY: We hold exclusive access while discarding errors
+            // recorded after `mark`.
+            unsafe {
+                let errors = &mut *self.errors.get();
+
+                while errors.len() > mark.errors {
+                    errors.pop();
+                }
+            }
+        }
     }
 
     #[inline]
@@ -385,7 +415,7 @@ where
         T: fmt::Display,
     {
         if let Some(string) = self.format_string(alloc, message) {
-            self.push_error(*mark..self.mark.get(), string);
+            self.push_error(mark.mark..self.mark.get(), string);
         }
     }
 
@@ -395,7 +425,7 @@ where
         T: 'static + Send + Sync + fmt::Display + fmt::Debug,
     {
         if let Some(string) = self.format_string(alloc, message) {
-            self.push_error(*mark..self.mark.get(), string);
+            self.push_error(mark.mark..self.mark.get(), string);
         }
     }
 
@@ -490,7 +520,7 @@ where
     fn location(&self, start: Option<&Self::Mark>) -> Option<Location<'_, A>> {
         let access = self.access.shared();
         let end = self.mark.get();
-        let start = start.copied().unwrap_or(end);
+        let start = start.map(|m| m.mark).unwrap_or(end);
 
         Some(Location {
             // SAFETY: We hold shared access to the path while the location is

@@ -473,6 +473,13 @@ where
     }
 }
 
+/// A mark recorded by [`DefaultContext`].
+#[derive(Clone, Copy)]
+pub struct DefaultMark<M> {
+    trace: M,
+    had_error: bool,
+}
+
 impl<A, T, C> Context for &DefaultContext<A, T, C>
 where
     A: Allocator,
@@ -480,7 +487,7 @@ where
     C: ErrorMode<A>,
 {
     type Error = C::Error;
-    type Mark = <<T as TraceMode>::Impl<A> as TraceImpl<A>>::Mark;
+    type Mark = DefaultMark<<T::Impl<A> as TraceImpl<A>>::Mark>;
     type Allocator = A;
 
     #[inline]
@@ -526,9 +533,9 @@ where
     where
         M: fmt::Display,
     {
-        self.trace.message_at(self.alloc, mark, &message);
+        self.trace.message_at(self.alloc, &mark.trace, &message);
 
-        match self.trace.location(Some(mark)) {
+        match self.trace.location(Some(&mark.trace)) {
             Some(location) => self.capture.traced_message(self.alloc, message, &location),
             None => self.capture.message(self.alloc, message),
         }
@@ -539,9 +546,9 @@ where
     where
         E: 'static + Send + Sync + Error,
     {
-        self.trace.custom_at(self.alloc, mark, &message);
+        self.trace.custom_at(self.alloc, &mark.trace, &message);
 
-        match self.trace.location(Some(mark)) {
+        match self.trace.location(Some(&mark.trace)) {
             Some(location) => self.capture.traced_custom(self.alloc, message, &location),
             None => self.capture.custom(self.alloc, message),
         }
@@ -549,12 +556,16 @@ where
 
     #[inline]
     fn mark(self) -> Self::Mark {
-        self.trace.mark()
+        DefaultMark {
+            trace: self.trace.mark(),
+            had_error: self.capture.has_error(),
+        }
     }
 
     #[inline]
     fn restore(self, mark: &Self::Mark) {
-        self.trace.restore(mark);
+        self.trace.restore(&mark.trace);
+        self.capture.restore(mark.had_error);
     }
 
     #[inline]

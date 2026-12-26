@@ -193,7 +193,10 @@ fn encode_default(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
     let encoder_var = cx.encoder_var;
 
     let Tokens {
-        encoder_t, result, ..
+        encoder_t,
+        option,
+        result,
+        ..
     } = b.tokens;
 
     let encode;
@@ -227,22 +230,37 @@ fn encode_default(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
             let decls = st.field_tests(b.tokens);
             let encoders = make_encoders(cx, b, st)?;
 
-            let len = length_test(st.unskipped_fields());
+            if st.has_flattened_fields() {
+                let hint_expr = flattened_size_hint_body(b, st, 0);
+                let hint_var = b.cx.ident("hint");
 
-            // The length hint is computed from the field tests of this body
-            // rather than through `self`, since `self` might be an enum where
-            // this is the body of one of its variants.
-            let (build_hint, hint) = len.build_inline_hint(b);
+                encode = quote! {{
+                    #(#decls)*
+                    let #hint_var: #option<usize> = (|| #hint_expr)();
 
-            encode = quote! {{
-                #(#decls)*
-                #build_hint
+                    #encoder_t::encode_map_fn(#encoder_var, #hint_var, move |#encoder_var| {
+                        #(#encoders)*
+                        #result::Ok(())
+                    })?
+                }};
+            } else {
+                let len = length_test(st.unskipped_fields());
 
-                #encoder_t::encode_map_fn(#encoder_var, #hint, move |#encoder_var| {
-                    #(#encoders)*
-                    #result::Ok(())
-                })?
-            }};
+                // The length hint is computed from the field tests of this body
+                // rather than through `self`, since `self` might be an enum where
+                // this is the body of one of its variants.
+                let (build_hint, hint) = len.build_inline_hint(b);
+
+                encode = quote! {{
+                    #(#decls)*
+                    #build_hint
+
+                    #encoder_t::encode_map_fn(#encoder_var, #hint, move |#encoder_var| {
+                        #(#encoders)*
+                        #result::Ok(())
+                    })?
+                }};
+            }
         }
         (_, Packing::Untagged) => {
             return Err(());
@@ -274,13 +292,23 @@ fn default_size_hint(b: &Build<'_>, st: &Body<'_>) -> Result<TokenStream> {
             size_hint = quote!(#option::None);
         }
         (_, Packing::Tagged) => {
-            let len = length_test(st.unskipped_fields());
             let decls = st.field_tests(b.tokens);
 
-            size_hint = quote! {{
-                #(#decls)*
-                #option::Some(#len)
-            }};
+            if st.has_flattened_fields() {
+                let hint_expr = flattened_size_hint_body(b, st, 0);
+
+                size_hint = quote! {{
+                    #(#decls)*
+                    #hint_expr
+                }};
+            } else {
+                let len = length_test(st.unskipped_fields());
+
+                size_hint = quote! {{
+                    #(#decls)*
+                    #option::Some(#len)
+                }};
+            }
         }
         (_, Packing::Untagged) => {
             return Err(());
@@ -374,21 +402,31 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
                 }};
             }
             (_, Packing::Tagged) => {
-                let encoder = f.encoder(b.tokens, &value_encoder_var);
+                if f.flatten.is_some() {
+                    let flat_encoder_var = b.cx.ident("flat_encoder");
+                    let encoder = f.encoder(b.tokens, &flat_encoder_var);
 
-                encode = quote! {{
-                    #enter
-
-                    #map_encoder_t::encode_entry_fn(#encoder_var, move |#pair_encoder_var| {
-                        let #field_encoder_var = #entry_encoder_t::encode_key(#pair_encoder_var)?;
-                        #encode_name(#field_name_expr, #field_encoder_var)?;
-                        let #value_encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
+                    encode = quote! {{
+                        let #flat_encoder_var = #map_encoder_t::as_encoder(#encoder_var);
                         #encode_path(#access, #encoder)?;
-                        #result::Ok(())
-                    })?;
+                    }};
+                } else {
+                    let encoder = f.encoder(b.tokens, &value_encoder_var);
 
-                    #leave
-                }};
+                    encode = quote! {{
+                        #enter
+
+                        #map_encoder_t::encode_entry_fn(#encoder_var, move |#pair_encoder_var| {
+                            let #field_encoder_var = #entry_encoder_t::encode_key(#pair_encoder_var)?;
+                            #encode_name(#field_name_expr, #field_encoder_var)?;
+                            let #value_encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
+                            #encode_path(#access, #encoder)?;
+                            #result::Ok(())
+                        })?;
+
+                        #leave
+                    }};
+                }
             }
             (_, Packing::Untagged) => {
                 return Err(());
@@ -721,6 +759,43 @@ fn encode_internal_variant(
                 return Err(());
             }
             (_, Packing::Tagged) => {
+                if v.st.has_flattened_fields() {
+                    let decls = v.st.field_tests(b.tokens);
+                    let encoders = make_encoders(cx, b, &v.st)?;
+                    let hint_expr = flattened_size_hint_body(b, &v.st, 1);
+                    let hint_var = b.cx.ident("hint");
+
+                    let tag_value = tag.value;
+                    let tag_type = tag.ty();
+                    let name = &v.name;
+                    let name_type = en.name.ty();
+                    let insert_tag =
+                        insert_tag(b, encoder_var, tag, &tag_static, &en.name, &name_static);
+
+                    encode = quote! {{
+                        #(#decls)*
+                        let #hint_var: #option<usize> = (|| #hint_expr)();
+
+                        #encoder_t::encode_map_fn(#encoder_var, #hint_var, move |#encoder_var| {
+                            static #tag_static: #tag_type = #tag_value;
+                            static #name_static: #name_type = #name;
+                            #insert_tag
+                            #(#encoders)*
+                            #result::Ok(())
+                        })?
+                    }};
+
+                    let decls = v.st.field_tests(b.tokens);
+                    let hint_expr = flattened_size_hint_body(b, &v.st, 1);
+
+                    size_hint = quote! {{
+                        #(#decls)*
+                        #hint_expr
+                    }};
+
+                    break 'done;
+                }
+
                 len = length_test(v.st.unskipped_fields());
                 len.expressions.push(quote!(1));
 
@@ -932,4 +1007,80 @@ fn length_test<'a>(fields: impl IntoIterator<Item = &'a Field<'a>>) -> LengthTes
 
     expressions.push(quote!(#count));
     LengthTest { kind, expressions }
+}
+
+fn flattened_size_hint_body(b: &Build<'_>, st: &Body<'_>, initial: usize) -> TokenStream {
+    let Tokens { option, .. } = b.tokens;
+
+    if st
+        .flattened_fields()
+        .any(|f| f.skip_encoding_if.is_none() && f.size_hint_path.is_none())
+    {
+        return quote!({ #option::None });
+    }
+
+    let len_var = b.cx.ident("len");
+    let mut base = initial;
+    let mut mutates = false;
+    let mut steps = Vec::new();
+
+    for f in st.regular_fields() {
+        if f.skip_encoding_if.is_some() {
+            let var = &f.var;
+            mutates = true;
+            steps.push(quote! {
+                if #var {
+                    #len_var = #len_var.checked_add(1usize)?;
+                }
+            });
+        } else {
+            base += 1;
+        }
+    }
+
+    for f in st.flattened_fields() {
+        let access = &f.access;
+
+        match (&f.size_hint_path, f.skip_encoding_if.is_some()) {
+            (Some((_, path)), false) => {
+                mutates = true;
+                steps.push(quote! {
+                    #len_var = #len_var.checked_add(#path(#access)?)?;
+                });
+            }
+            (Some((_, path)), true) => {
+                let var = &f.var;
+                mutates = true;
+                steps.push(quote! {
+                    if #var {
+                        #len_var = #len_var.checked_add(#path(#access)?)?;
+                    }
+                });
+            }
+            (None, true) => {
+                let var = &f.var;
+                steps.push(quote! {
+                    if #var {
+                        return #option::None;
+                    }
+                });
+            }
+            (None, false) => {}
+        }
+    }
+
+    if steps.is_empty() {
+        quote!({ #option::Some(#base) })
+    } else if mutates {
+        quote!({
+            let mut #len_var: usize = #base;
+            #(#steps)*
+            #option::Some(#len_var)
+        })
+    } else {
+        quote!({
+            #(#steps)*
+            #option::Some(#base)
+        })
+    }
 }

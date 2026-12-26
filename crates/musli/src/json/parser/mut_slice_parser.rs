@@ -87,6 +87,11 @@ fn is_continuation(b: u8) -> bool {
     (b as i8) < -0x40
 }
 
+/// Checkpoint for [`MutSliceParser`].
+pub struct MutSliceParserCheckpoint<'de, const UTF8: bool> {
+    slice: &'de [u8],
+}
+
 impl<'a, 'de, const UTF8: bool> Parser<'de> for MutSliceParser<'a, 'de, UTF8> {
     type Mut<'this>
         = MutSliceParser<'this, 'de, UTF8>
@@ -94,6 +99,8 @@ impl<'a, 'de, const UTF8: bool> Parser<'de> for MutSliceParser<'a, 'de, UTF8> {
         Self: 'this;
 
     type TryClone = SliceParser<'de, UTF8>;
+
+    type Checkpoint = MutSliceParserCheckpoint<'de, UTF8>;
 
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
@@ -106,6 +113,16 @@ impl<'a, 'de, const UTF8: bool> Parser<'de> for MutSliceParser<'a, 'de, UTF8> {
             slice: self.slice,
             index: 0,
         })
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(MutSliceParserCheckpoint { slice: self.slice })
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        *self.slice = checkpoint.slice;
     }
 
     #[inline]

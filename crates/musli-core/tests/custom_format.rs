@@ -714,9 +714,18 @@ where
     where
         Self: 'this;
     type DecodeValue = Self;
+    type Checkpoint = &'de [u8];
 
     fn cx(&self) -> Self::Cx {
         self.cx
+    }
+
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(*self.input)
+    }
+
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        *self.input = checkpoint;
     }
 
     fn decode_key(&mut self) -> Result<Self::DecodeKey<'_>, Self::Error> {

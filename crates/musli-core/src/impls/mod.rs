@@ -711,6 +711,14 @@ where
     }
 
     #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        match self {
+            Some(value) => value.size_hint(),
+            None => Some(0),
+        }
+    }
+
+    #[inline]
     fn as_encode(&self) -> &Self::Encode {
         self
     }

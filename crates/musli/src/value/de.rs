@@ -438,11 +438,21 @@ where
     }
 
     #[inline]
+    fn decode_map_begin(self) -> Result<Self::DecodeMap, Self::Error> {
+        self.map_decoder()
+    }
+
+    #[inline]
     fn decode_map_entries<F, O>(self, f: F) -> Result<O, Self::Error>
     where
         F: FnOnce(&mut Self::DecodeMapEntries) -> Result<O, Self::Error>,
     {
         self.decode_map(f)
+    }
+
+    #[inline]
+    fn decode_map_entries_begin(self) -> Result<Self::DecodeMapEntries, Self::Error> {
+        self.map_decoder()
     }
 
     #[inline]
@@ -737,11 +747,20 @@ where
     where
         Self: 'this;
     type DecodeValue = ValueDecoder<'de, OPT, C, A, M>;
+    type Checkpoint = ();
 
     #[inline]
     fn cx(&self) -> Self::Cx {
         self.cx
     }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(())
+    }
+
+    #[inline]
+    fn restore(&mut self, (): Self::Checkpoint) {}
 
     #[inline]
     fn decode_key(&mut self) -> Result<Self::DecodeKey<'_>, Self::Error> {

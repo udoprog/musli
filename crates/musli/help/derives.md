@@ -1620,6 +1620,84 @@ assert_eq!(musli::json::from_str::<Layout>(&json)?, layout);
 
 <br>
 
+#### `#[musli(flatten)]`
+
+Inline the fields of a nested struct, map, `Option<T>`, or tagged/untagged enum
+directly into the enclosing struct or enum variant.
+
+When encoding, the flattened field's entries are written directly into the
+enclosing map, and its `Encode::size_hint` is included in the enclosing map's
+length hint. Formats which require a known map length (such as [`wire`],
+[`descriptive`], and [`storage`]) work as long as every flattened field reports
+a size hint; formats which do not require a length (such as JSON and SQLite
+JSONB) also work with custom encoders that have no size hint.
+
+When decoding, structs, `Option<T>`, smart pointers (`Box`, `Rc`, `Arc`),
+maps (`BTreeMap`, `HashMap`), and `Value` implement [`DecodeFields`] so they
+are decoded in a single pass without cloning the decoder or replaying entries.
+This works across all map-capable formats, including [`storage`] when all
+encoded fields belong to the struct or a flattened field.
+
+Flattened enums and fields using custom decoders (`#[musli(with = ..)]`,
+`#[musli(trace)]`) automatically fall back to replay decoding, skipping entries
+already claimed by the enclosing struct or earlier flattened fields. Replay
+decoding requires a format whose decoder supports [`Decoder::try_clone`] and
+skipping unknown fields (such as JSON, SQLite JSONB, [`wire`], [`descriptive`],
+`Value`, and CSV).
+
+In [`Binary`] mode, fields default to integer indices starting at `0`, so a
+flattened struct will collide with the enclosing struct's field indices unless
+distinct names or `#[musli(name_all = "name")]` are used.
+
+`#[musli(flatten)]` cannot be used in [`#[musli(packed)]`](#muslipacked) or
+[`#[musli(transparent)]`](#muslitransparent) containers, and cannot be combined
+with [`#[musli(skip)]`](#musliskip), [`#[musli(name = ..)]`](#musliname--value),
+[`#[musli(pattern = ..)]`](#muslipattern--pat),
+[`#[musli(default)]`](#muslidefault--path),
+[`#[musli(skip_default)]`](#musliskip_default),
+[`#[musli(bytes)]`](#muslibytes), or [`#[musli(packed)]`](#muslipacked-1).
+
+<br>
+
+##### Examples
+
+```rust
+use std::collections::BTreeMap;
+use musli::{Decode, Encode};
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+struct Base {
+    val: String,
+}
+
+#[derive(Debug, PartialEq, Encode, Decode)]
+struct WithLanguage {
+    language: String,
+    #[musli(flatten)]
+    base: Base,
+    #[musli(flatten)]
+    extra: BTreeMap<String, u32>,
+}
+
+let input = r#"{"extra_a":1,"val":"hello","language":"en","extra_b":2}"#;
+let decoded: WithLanguage = musli::json::from_str(input)?;
+
+assert_eq!(decoded.language, "en");
+assert_eq!(decoded.base.val, "hello");
+assert_eq!(decoded.extra.get("extra_a"), Some(&1));
+assert_eq!(decoded.extra.get("extra_b"), Some(&2));
+assert_eq!(decoded.extra.len(), 2);
+
+let json = musli::json::to_string(&decoded)?;
+assert_eq!(
+    json,
+    r#"{"language":"en","val":"hello","extra_a":1,"extra_b":2}"#
+);
+# Ok::<_, musli::json::Error>(())
+```
+
+<br>
+
 #### `#[musli(name = ..)]`
 
 This allows for renaming a field from its default value. It can take any value
@@ -2438,6 +2516,7 @@ which decoder implementation to call.
 [`Decode`]: <https://docs.rs/musli/latest/musli/trait.Decode.html>
 [`Default`]: <https://doc.rust-lang.org/core/default/trait.Default.html>
 [`DecodeBytes`]: <https://docs.rs/musli/latest/musli/de/trait.DecodeBytes.html>
+[`DecodeFields`]: <https://docs.rs/musli/latest/musli/de/trait.DecodeFields.html>
 [`DecodePacked`]: <https://docs.rs/musli/latest/musli/de/trait.DecodePacked.html>
 [`Decoder::decode_buffer`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html#method.decode_buffer>
 [`Decoder::decode_variant`]: <https://docs.rs/musli/latest/musli/trait.Decoder.html#method.decode_variant>

@@ -1669,6 +1669,16 @@ pub trait Decoder<'de>: Sized {
         self.decode_map(f)
     }
 
+    /// Begin decoding a map, returning the map decoder directly.
+    #[doc(hidden)]
+    #[inline]
+    fn decode_map_begin(self) -> Result<Self::DecodeMap, Self::Error> {
+        Err(self.cx().message(expecting::unsupported_type(
+            &expecting::UnsizedMap,
+            ExpectingWrapper::new(&self),
+        )))
+    }
+
     /// Simplified decoding a map of unknown length.
     ///
     /// The length of the map must somehow be determined from the underlying
@@ -1678,6 +1688,16 @@ pub trait Decoder<'de>: Sized {
     where
         F: FnOnce(&mut Self::DecodeMapEntries) -> Result<O, Self::Error>,
     {
+        Err(self.cx().message(expecting::unsupported_type(
+            &expecting::MapEntries,
+            ExpectingWrapper::new(&self),
+        )))
+    }
+
+    /// Begin decoding a map as entries, returning the entries decoder directly.
+    #[doc(hidden)]
+    #[inline]
+    fn decode_map_entries_begin(self) -> Result<Self::DecodeMapEntries, Self::Error> {
         Err(self.cx().message(expecting::unsupported_type(
             &expecting::MapEntries,
             ExpectingWrapper::new(&self),

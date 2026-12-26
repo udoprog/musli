@@ -29,11 +29,24 @@ pub trait Parser<'de>: private::Sealed {
     /// The type of parser that can be cloned into.
     type TryClone: Parser<'de>;
 
+    /// Checkpoint capturing the parser's position.
+    type Checkpoint;
+
     /// Reborrow the current parser.
     fn borrow_mut(&mut self) -> Self::Mut<'_>;
 
     /// Try to clone the parser.
     fn try_clone(&self) -> Option<Self::TryClone>;
+
+    /// Capture a checkpoint of the parser's current position.
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        None
+    }
+
+    /// Restore the parser to a previously captured checkpoint.
+    #[inline]
+    fn restore(&mut self, _: Self::Checkpoint) {}
 
     #[doc(hidden)]
     #[inline]
@@ -227,6 +240,8 @@ where
 
     type TryClone = P::TryClone;
 
+    type Checkpoint = P::Checkpoint;
+
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         (**self).borrow_mut()
@@ -235,6 +250,16 @@ where
     #[inline]
     fn try_clone(&self) -> Option<Self::TryClone> {
         (**self).try_clone()
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        (**self).checkpoint()
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        (**self).restore(checkpoint);
     }
 
     #[inline]

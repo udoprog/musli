@@ -121,6 +121,7 @@ impl<'a> Mode<'a> {
     pub(crate) fn encode_t_size_hint(&self, encoding: FieldEncoding) -> Option<ImportedMethod<'a>> {
         let (encode_t, name) = match encoding {
             FieldEncoding::Default => (self.encode_t, "size_hint"),
+            FieldEncoding::Trace => (self.trace_encode_t, "size_hint"),
             _ => return None,
         };
 
