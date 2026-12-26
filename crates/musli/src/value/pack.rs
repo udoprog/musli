@@ -384,11 +384,24 @@ where
     }
 
     #[inline]
+    fn decode_map_begin(self) -> Result<Self::DecodeMap, Self::Error> {
+        Ok(match self {
+            Self::Storage(de) => PackMapDecoder::Storage(de.into_limited()?),
+            Self::Value(de) => PackMapDecoder::Value(de.map_decoder()?),
+        })
+    }
+
+    #[inline]
     fn decode_map_entries<F, O>(self, f: F) -> Result<O, Self::Error>
     where
         F: FnOnce(&mut Self::DecodeMapEntries) -> Result<O, Self::Error>,
     {
         self.decode_map(f)
+    }
+
+    #[inline]
+    fn decode_map_entries_begin(self) -> Result<Self::DecodeMapEntries, Self::Error> {
+        self.decode_map_begin()
     }
 
     #[inline]
@@ -548,6 +561,15 @@ where
     ) -> Result<Self::DecodeRemainingEntries<'_>, Self::Error> {
         Ok(either_as!(self, PackMapDecoder, de => de.decode_remaining_entries()?))
     }
+
+    #[inline]
+    fn finish_map(self) -> Result<(), Self::Error> {
+        if let Self::Storage(de) = self {
+            de.finish()?;
+        }
+
+        Ok(())
+    }
 }
 
 impl<'de, const OPT: Options, R, C, A, M> EntriesDecoder<'de>
@@ -617,6 +639,7 @@ where
     where
         Self: 'this;
     type DecodeValue = PackValueDecoder<'de, OPT, R, C, A, M>;
+    type Checkpoint = Option<R::Checkpoint>;
 
     #[inline]
     fn cx(&self) -> Self::Cx {
@@ -626,6 +649,21 @@ where
     #[inline]
     fn size_hint(&self) -> SizeHint {
         either!(self, de => EntryDecoder::size_hint(de))
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        match self {
+            Self::Storage(de) => Some(Some(EntryDecoder::checkpoint(de)?)),
+            Self::Value(_) => Some(None),
+        }
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        if let (Self::Storage(de), Some(checkpoint)) = (self, checkpoint) {
+            EntryDecoder::restore(de, checkpoint);
+        }
     }
 
     #[inline]

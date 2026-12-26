@@ -153,6 +153,15 @@ where
         self.ends.push(self.bytes.len())?;
         Ok(())
     }
+
+    #[inline]
+    fn try_clone(&self, alloc: A) -> Option<Self> {
+        let mut bytes = Vec::new_in(alloc);
+        bytes.extend_from_slice(self.bytes.as_slice()).ok()?;
+        let mut ends = Vec::new_in(alloc);
+        ends.extend_from_slice(self.ends.as_slice()).ok()?;
+        Some(Self { bytes, ends })
+    }
 }
 
 impl<A> fmt::Debug for Headers<A>
@@ -274,6 +283,22 @@ where
     pub(crate) fn record_number(&self) -> usize {
         self.records + 1
     }
+
+    #[inline]
+    pub(crate) fn try_clone(&self) -> Option<Self> {
+        let headers = match &self.headers {
+            Some(headers) => Some(headers.try_clone(self.alloc)?),
+            None => None,
+        };
+
+        Some(Self {
+            header_read: self.header_read,
+            headers,
+            expected: self.expected,
+            records: self.records,
+            alloc: self.alloc,
+        })
+    }
 }
 
 /// A decoder for a document which consists of a single record.
@@ -346,6 +371,7 @@ where
         = CsvDecoder<P, C, N>
     where
         N: 'static;
+    type TryClone = CsvDecoder<P::TryClone, C, M>;
     type DecodePack = DocumentDecoder<P, C, M>;
     type DecodeSequence = DocumentDecoder<P, C, M>;
     type DecodeMap = FieldsDecoder<P, C, M, DocState<C::Allocator>>;
@@ -374,6 +400,16 @@ where
     #[inline]
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "value that can be decoded from CSV")
+    }
+
+    #[inline]
+    fn try_clone(&self) -> Option<Self::TryClone> {
+        Some(CsvDecoder {
+            cx: self.cx,
+            parser: self.parser.try_clone()?,
+            cfg: self.cfg,
+            _marker: PhantomData,
+        })
     }
 
     #[inline]
@@ -532,11 +568,21 @@ where
     }
 
     #[inline]
+    fn decode_map_begin(self) -> Result<Self::DecodeMap, Self::Error> {
+        self.record()?.decode_map_begin()
+    }
+
+    #[inline]
     fn decode_map_entries<F, O>(self, f: F) -> Result<O, Self::Error>
     where
         F: FnOnce(&mut Self::DecodeMapEntries) -> Result<O, Self::Error>,
     {
         self.record()?.decode_map_entries(f)
+    }
+
+    #[inline]
+    fn decode_map_entries_begin(self) -> Result<Self::DecodeMapEntries, Self::Error> {
+        self.record()?.decode_map_entries_begin()
     }
 
     #[inline]

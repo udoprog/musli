@@ -86,6 +86,11 @@ where
     ) -> Result<Self::DecodeRemainingEntries<'_>, Self::Error> {
         Ok(JsonbObjectDecoder::new(self.cx, self.cursor.borrow_mut()))
     }
+
+    #[inline]
+    fn finish_map(self) -> Result<(), Self::Error> {
+        self.end()
+    }
 }
 
 impl<'de, P, C, M> EntriesDecoder<'de> for JsonbObjectDecoder<P, C, M>

@@ -171,6 +171,11 @@ where
             self.parser.borrow_mut(),
         ))
     }
+
+    #[inline]
+    fn finish_map(self) -> Result<(), Self::Error> {
+        self.skip_object_remaining()
+    }
 }
 
 impl<'de, P, C, M> EntriesDecoder<'de> for JsonObjectDecoder<P, C, M>

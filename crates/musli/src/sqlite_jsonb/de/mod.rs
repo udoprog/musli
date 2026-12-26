@@ -516,11 +516,21 @@ where
     }
 
     #[inline]
+    fn decode_map_begin(mut self) -> Result<Self::DecodeMap, Self::Error> {
+        Ok(JsonbObjectDecoder::new(self.cx, self.container(OBJECT)?))
+    }
+
+    #[inline]
     fn decode_map_entries<F, O>(self, f: F) -> Result<O, Self::Error>
     where
         F: FnOnce(&mut Self::DecodeMapEntries) -> Result<O, Self::Error>,
     {
         self.decode_map(f)
+    }
+
+    #[inline]
+    fn decode_map_entries_begin(self) -> Result<Self::DecodeMapEntries, Self::Error> {
+        self.decode_map_begin()
     }
 
     #[inline]

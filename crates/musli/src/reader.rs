@@ -52,11 +52,24 @@ pub trait Reader<'de>: self::sealed::Sealed {
     /// Type that can be cloned from the reader.
     type TryClone: Reader<'de>;
 
+    /// Checkpoint capturing the reader's position.
+    type Checkpoint;
+
     /// Borrow the current reader.
     fn borrow_mut(&mut self) -> Self::Mut<'_>;
 
     /// Try to clone the reader.
     fn try_clone(&self) -> Option<Self::TryClone>;
+
+    /// Capture a checkpoint of the reader's current position.
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        None
+    }
+
+    /// Restore the reader to a previously captured checkpoint.
+    #[inline]
+    fn restore(&mut self, _: Self::Checkpoint) {}
 
     /// Test if the reader is at end of input.
     fn is_eof(&mut self) -> bool;
@@ -216,6 +229,8 @@ impl<'de> Reader<'de> for &'de [u8] {
 
     type TryClone = &'de [u8];
 
+    type Checkpoint = &'de [u8];
+
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
@@ -224,6 +239,16 @@ impl<'de> Reader<'de> for &'de [u8] {
     #[inline]
     fn try_clone(&self) -> Option<Self::TryClone> {
         Some(self)
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(*self)
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        *self = checkpoint;
     }
 
     #[inline]
@@ -442,6 +467,8 @@ impl<'de> Reader<'de> for SliceReader<'de> {
 
     type TryClone = Self;
 
+    type Checkpoint = &'de [u8];
+
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
@@ -453,6 +480,16 @@ impl<'de> Reader<'de> for SliceReader<'de> {
             range: self.range.clone(),
             _marker: marker::PhantomData,
         })
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(self.as_slice())
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        self.range = checkpoint.as_ptr_range();
     }
 
     #[inline]
@@ -659,6 +696,12 @@ where
     }
 }
 
+/// Checkpoint for [`Limit`].
+pub struct LimitCheckpoint<C> {
+    remaining: usize,
+    reader: C,
+}
+
 impl<'de, R> Reader<'de> for Limit<R>
 where
     R: Reader<'de>,
@@ -669,6 +712,8 @@ where
         Self: 'this;
 
     type TryClone = Limit<R::TryClone>;
+
+    type Checkpoint = LimitCheckpoint<R::Checkpoint>;
 
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
@@ -681,6 +726,20 @@ where
             remaining: self.remaining,
             reader: self.reader.try_clone()?,
         })
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(LimitCheckpoint {
+            remaining: self.remaining,
+            reader: self.reader.checkpoint()?,
+        })
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        self.remaining = checkpoint.remaining;
+        self.reader.restore(checkpoint.reader);
     }
 
     #[inline]
@@ -777,6 +836,8 @@ where
 
     type TryClone = R::TryClone;
 
+    type Checkpoint = R::Checkpoint;
+
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
@@ -785,6 +846,16 @@ where
     #[inline]
     fn try_clone(&self) -> Option<Self::TryClone> {
         (**self).try_clone()
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        (**self).checkpoint()
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        (**self).restore(checkpoint);
     }
 
     #[inline]

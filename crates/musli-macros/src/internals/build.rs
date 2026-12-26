@@ -110,6 +110,55 @@ impl<'a> Build<'a> {
         modes
     }
 
+    /// Collect `(field_ty, mode)` pairs for flattened fields using default
+    /// decoding whose type mentions at least one unbounded generic type
+    /// parameter of the container.
+    pub(crate) fn flattened_field_bounds(
+        &self,
+        existing_bounds: &HashSet<&syn::Ident>,
+    ) -> Vec<(&'a syn::Type, ModePath<'a>)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+
+        let bodies = match &self.data {
+            BuildData::Struct(st) => vec![&**st],
+            BuildData::Enum(en) => en.variants.iter().map(|v| &v.st).collect(),
+        };
+
+        let type_params: Vec<_> = self
+            .input
+            .generics
+            .type_params()
+            .map(|t| &t.ident)
+            .filter(|ident| !existing_bounds.contains(ident))
+            .collect();
+
+        if type_params.is_empty() {
+            return out;
+        }
+
+        for f in bodies.into_iter().flat_map(|st| st.unskipped_fields()) {
+            if f.flatten.is_none() || f.decode_kind != FieldKind::Default {
+                continue;
+            }
+
+            let tokens = f.ty.to_token_stream();
+
+            if !type_params.iter().any(|p| mentions(tokens.clone(), p)) {
+                continue;
+            }
+
+            let mode = f.as_mode.unwrap_or(self.mode.mode_path);
+            let key = (tokens.to_string(), mode.to_token_stream().to_string());
+
+            if seen.insert(key) {
+                out.push((f.ty, mode));
+            }
+        }
+
+        out
+    }
+
     /// Validate attributes.
     pub(crate) fn validate(&self) {
         self.data.validate(
@@ -242,6 +291,24 @@ impl<'a> Body<'a> {
         self.all_fields.iter().filter(|f| f.skip.is_none())
     }
 
+    /// Iterate over unskipped non-flattened fields.
+    #[inline]
+    pub(crate) fn regular_fields(&self) -> impl Iterator<Item = &Field<'a>> {
+        self.unskipped_fields().filter(|f| f.flatten.is_none())
+    }
+
+    /// Iterate over unskipped flattened fields.
+    #[inline]
+    pub(crate) fn flattened_fields(&self) -> impl Iterator<Item = &Field<'a>> {
+        self.unskipped_fields().filter(|f| f.flatten.is_some())
+    }
+
+    /// Test if this body has any unskipped flattened fields.
+    #[inline]
+    pub(crate) fn has_flattened_fields(&self) -> bool {
+        self.flattened_fields().next().is_some()
+    }
+
     /// Construct field tests.
     #[inline]
     pub(crate) fn field_tests<'b>(
@@ -295,6 +362,11 @@ impl<'a> Body<'a> {
         let mut names = HashMap::new();
 
         for f in self.unskipped_fields() {
+            // Flattened fields have no name of their own.
+            if f.flatten.is_some() {
+                continue;
+            }
+
             // A pattern replaces the name when decoding.
             if matches!(only, Only::Decode) && f.pattern.is_some() {
                 continue;
@@ -448,6 +520,76 @@ impl<'a> Body<'a> {
                 }
             }
         }
+
+        for f in &self.all_fields {
+            let Some(span) = f.flatten else {
+                continue;
+            };
+
+            if let (_, packing @ (Packing::Packed | Packing::Transparent)) = self.packing {
+                cx.mode_error(
+                    mode,
+                    span,
+                    format_args!(
+                        "#[{ATTR}(flatten)] cannot be used in a #[{ATTR}({packing})] {singular}"
+                    ),
+                );
+            }
+
+            if f.skip.is_some() {
+                cx.mode_error(
+                    mode,
+                    span,
+                    format_args!("#[{ATTR}(flatten)] cannot be combined with #[{ATTR}(skip)]"),
+                );
+            }
+
+            if f.name_span.is_some() {
+                cx.mode_error(
+                    mode,
+                    span,
+                    format_args!("#[{ATTR}(flatten)] cannot be combined with #[{ATTR}(name = ..)]"),
+                );
+            }
+
+            if f.pattern.is_some() {
+                cx.mode_error(
+                    mode,
+                    span,
+                    format_args!(
+                        "#[{ATTR}(flatten)] cannot be combined with #[{ATTR}(pattern = ..)]"
+                    ),
+                );
+            }
+
+            if f.skip_default.is_some() {
+                cx.mode_error(
+                    mode,
+                    span,
+                    format_args!(
+                        "#[{ATTR}(flatten)] cannot be combined with #[{ATTR}(skip_default)]"
+                    ),
+                );
+            } else if f.default_attr.is_some() {
+                cx.mode_error(
+                    mode,
+                    span,
+                    format_args!("#[{ATTR}(flatten)] cannot be combined with #[{ATTR}(default)]"),
+                );
+            }
+
+            if let Some((_, encoding @ (FieldEncoding::Bytes | FieldEncoding::Packed))) =
+                f.field_encoding
+            {
+                cx.mode_error(
+                    mode,
+                    span,
+                    format_args!(
+                        "#[{ATTR}(flatten)] cannot be combined with #[{ATTR}({encoding})]"
+                    ),
+                );
+            }
+        }
     }
 }
 
@@ -572,6 +714,12 @@ pub(crate) struct Field<'a> {
     /// Skip field entirely and always initialize with the specified expresion,
     /// or default value through `default_attr`.
     pub(crate) skip: Option<Span>,
+    /// Flatten the fields of this field into the containing struct or variant.
+    pub(crate) flatten: Option<Span>,
+    /// Whether `#[musli(skip_default)]` was specified on this field.
+    pub(crate) skip_default: Option<Span>,
+    /// Explicit field encoding attribute (`bytes`, `packed`, `trace`).
+    pub(crate) field_encoding: Option<(Span, FieldEncoding)>,
     pub(crate) skip_encoding_if: Option<(Span, SkipEncodingIf<'a>)>,
     /// Fill with default value, if missing.
     pub(crate) default_attr: Option<(Span, Option<&'a syn::Path>)>,
@@ -970,7 +1118,9 @@ fn setup_field<'a>(
     let pattern = data.attr.pattern(mode);
 
     let skip = data.attr.skip(mode).map(|&(s, ())| s);
+    let flatten = data.attr.flatten(mode).map(|&(s, ())| s);
     let skip_default = data.attr.skip_default(mode).map(|&(s, ())| s);
+    let field_encoding = data.attr.encoding(mode).copied();
 
     let mut default_attr = data
         .attr
@@ -1100,6 +1250,9 @@ fn setup_field<'a>(
         name_span,
         pattern: pattern.map(|(_, p)| p),
         skip,
+        flatten,
+        skip_default,
+        field_encoding,
         skip_encoding_if,
         default_attr,
         access,

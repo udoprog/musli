@@ -38,11 +38,24 @@ pub trait Cursor<'de>: self::sealed::Sealed {
     /// The type this cursor can be cloned into.
     type TryClone: Cursor<'de>;
 
+    /// Checkpoint capturing the cursor's position.
+    type Checkpoint;
+
     /// Reborrow the current cursor.
     fn borrow_mut(&mut self) -> Self::Mut<'_>;
 
     /// Try to clone the cursor so that the same input can be decoded twice.
     fn try_clone(&self) -> Option<Self::TryClone>;
+
+    /// Capture a checkpoint of the cursor's current position.
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        None
+    }
+
+    /// Restore the cursor to a previously captured checkpoint.
+    #[inline]
+    fn restore(&mut self, _: Self::Checkpoint) {}
 
     /// The number of bytes remaining in the input.
     #[doc(hidden)]
@@ -108,6 +121,8 @@ impl<'de> Cursor<'de> for SliceCursor<'de> {
 
     type TryClone = SliceCursor<'de>;
 
+    type Checkpoint = &'de [u8];
+
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
@@ -116,6 +131,16 @@ impl<'de> Cursor<'de> for SliceCursor<'de> {
     #[inline]
     fn try_clone(&self) -> Option<Self::TryClone> {
         Some(SliceCursor { data: self.data })
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(self.data)
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        self.data = checkpoint;
     }
 
     #[inline]
@@ -182,6 +207,8 @@ impl<'de> Cursor<'de> for MutSliceCursor<'_, 'de> {
 
     type TryClone = SliceCursor<'de>;
 
+    type Checkpoint = &'de [u8];
+
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         self
@@ -190,6 +217,16 @@ impl<'de> Cursor<'de> for MutSliceCursor<'_, 'de> {
     #[inline]
     fn try_clone(&self) -> Option<Self::TryClone> {
         Some(SliceCursor { data: self.data })
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        Some(*self.data)
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        *self.data = checkpoint;
     }
 
     #[inline]
@@ -246,6 +283,8 @@ where
 
     type TryClone = P::TryClone;
 
+    type Checkpoint = P::Checkpoint;
+
     #[inline]
     fn borrow_mut(&mut self) -> Self::Mut<'_> {
         (**self).borrow_mut()
@@ -254,6 +293,16 @@ where
     #[inline]
     fn try_clone(&self) -> Option<Self::TryClone> {
         (**self).try_clone()
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        (**self).checkpoint()
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        (**self).restore(checkpoint);
     }
 
     #[inline]

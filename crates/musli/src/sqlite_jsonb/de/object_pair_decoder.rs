@@ -40,10 +40,21 @@ where
     where
         Self: 'this;
     type DecodeValue = JsonbDecoder<P, C, M>;
+    type Checkpoint = P::Checkpoint;
 
     #[inline]
     fn cx(&self) -> Self::Cx {
         self.cx
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        self.cursor.checkpoint()
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        self.cursor.restore(checkpoint);
     }
 
     #[inline]

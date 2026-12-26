@@ -449,11 +449,21 @@ where
     }
 
     #[inline]
+    fn decode_map_begin(self) -> Result<Self::DecodeMap, Self::Error> {
+        self.into_limited()
+    }
+
+    #[inline]
     fn decode_map_entries<F, O>(self, f: F) -> Result<O, Self::Error>
     where
         F: FnOnce(&mut Self::DecodeMapEntries) -> Result<O, Self::Error>,
     {
         self.decode_map(f)
+    }
+
+    #[inline]
+    fn decode_map_entries_begin(self) -> Result<Self::DecodeMapEntries, Self::Error> {
+        self.into_limited()
     }
 
     #[inline]
@@ -640,6 +650,11 @@ where
             mem::take(&mut self.remaining),
         ))
     }
+
+    #[inline]
+    fn finish_map(self) -> Result<(), Self::Error> {
+        self.finish()
+    }
 }
 
 impl<'de, const OPT: Options, const PACK: bool, R, C, M> EntryDecoder<'de>
@@ -658,10 +673,21 @@ where
     where
         Self: 'this;
     type DecodeValue = Self;
+    type Checkpoint = R::Checkpoint;
 
     #[inline]
     fn cx(&self) -> Self::Cx {
         self.cx
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        self.reader.checkpoint()
+    }
+
+    #[inline]
+    fn restore(&mut self, checkpoint: Self::Checkpoint) {
+        self.reader.restore(checkpoint);
     }
 
     #[inline]

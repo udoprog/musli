@@ -30,6 +30,9 @@ pub trait EntryDecoder<'de> {
             Allocator = Self::Allocator,
             Mode = Self::Mode,
         >;
+    /// Checkpoint capturing the entry decoder's position before a key is
+    /// decoded.
+    type Checkpoint;
 
     /// Access the context associated with the decoder.
     fn cx(&self) -> Self::Cx;
@@ -39,6 +42,19 @@ pub trait EntryDecoder<'de> {
     fn size_hint(&self) -> SizeHint {
         SizeHint::any()
     }
+
+    /// Capture a checkpoint of the entry decoder's current position before
+    /// decoding the key.
+    ///
+    /// Returns `None` if this decoder does not support rewinding keys.
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        None
+    }
+
+    /// Restore the entry decoder to a previously captured checkpoint.
+    #[inline]
+    fn restore(&mut self, _: Self::Checkpoint) {}
 
     /// Return the decoder for the first value in the pair.
     ///

@@ -83,6 +83,7 @@ where
         = AsEncoderWithMode<'a, E, N>
     where
         N: 'static;
+    type EncodeSome = Self;
     type EncodeMap = AsEncoderEncodeMap<'a, E>;
 
     #[inline]
@@ -104,6 +105,16 @@ where
     #[inline]
     fn cx(&self) -> Self::Cx {
         self.encoder.cx()
+    }
+
+    #[inline]
+    fn encode_some(self) -> Result<Self::EncodeSome, Self::Error> {
+        Ok(self)
+    }
+
+    #[inline]
+    fn encode_none(self) -> Result<(), Self::Error> {
+        Ok(())
     }
 
     #[inline]
@@ -171,6 +182,7 @@ where
         = AsEncoderWithMode<'a, E, N>
     where
         N: 'static;
+    type EncodeSome = Self;
     type EncodeMap = Self;
 
     #[inline]
@@ -192,6 +204,16 @@ where
     #[inline]
     fn cx(&self) -> Self::Cx {
         self.encoder.cx()
+    }
+
+    #[inline]
+    fn encode_some(self) -> Result<Self::EncodeSome, Self::Error> {
+        Ok(self)
+    }
+
+    #[inline]
+    fn encode_none(self) -> Result<(), Self::Error> {
+        Ok(())
     }
 
     #[inline]

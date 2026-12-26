@@ -6,6 +6,7 @@ use crate::Context;
 use crate::de::{Decoder, SizeHint, Skip, UnsizedVisitor, Visitor};
 
 /// The key of a field in a record.
+#[derive(Clone, Copy)]
 pub(crate) enum Key<'a> {
     /// The name of the field from the header row.
     Name(&'a str),
@@ -70,6 +71,7 @@ where
         = KeyDecoder<'a, C, N>
     where
         N: 'static;
+    type TryClone = Self;
 
     #[inline]
     fn with_mode<N>(self) -> Self::WithMode<N>
@@ -91,6 +93,11 @@ where
     #[inline]
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "value that can be decoded from a CSV header")
+    }
+
+    #[inline]
+    fn try_clone(&self) -> Option<Self::TryClone> {
+        Some(KeyDecoder::new(self.cx, self.key))
     }
 
     #[inline]

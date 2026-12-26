@@ -1318,6 +1318,86 @@ where
     }
 }
 
+/// [`FieldsBuilder`] for [`Value`].
+///
+/// [`FieldsBuilder`]: crate::de::FieldsBuilder
+pub struct ValueFieldsBuilder<A>
+where
+    A: Allocator,
+{
+    entries: Vec<(Value<A>, Value<A>), A>,
+    alloc: A,
+}
+
+impl<'de, M, A, B> crate::de::FieldsBuilder<'de, M, A> for ValueFieldsBuilder<B>
+where
+    M: 'static,
+    A: Allocator,
+    B: Allocator,
+{
+    type Output = Value<B>;
+    type Field = Value<B>;
+
+    #[inline]
+    fn match_key<E>(&mut self, entry: &mut E) -> Result<Option<Self::Field>, E::Error>
+    where
+        E: EntryDecoder<'de, Allocator = A>,
+    {
+        let key = entry
+            .decode_key()?
+            .with_mode::<M>()
+            .decode_any(AnyVisitor { alloc: self.alloc })?;
+        Ok(Some(key))
+    }
+
+    #[inline]
+    fn decode_field<E>(&mut self, key: Self::Field, entry: E) -> Result<(), E::Error>
+    where
+        E: EntryDecoder<'de, Allocator = A>,
+    {
+        let cx = entry.cx();
+        let value = entry
+            .decode_value()?
+            .with_mode::<M>()
+            .decode_any(AnyVisitor { alloc: self.alloc })?;
+        self.entries.push((key, value)).map_err(cx.map())?;
+        Ok(())
+    }
+
+    #[inline]
+    fn finish<C>(self, _: C) -> Result<Self::Output, C::Error>
+    where
+        C: Context<Allocator = A>,
+    {
+        Ok(Value::new(ValueKind::Map(self.entries)))
+    }
+}
+
+impl<'de, M, A, B> crate::de::DecodeFields<'de, M, A> for Value<B>
+where
+    M: 'static,
+    A: Allocator,
+    B: Allocator + FromAllocator<A>,
+{
+    const IS_INCREMENTAL: bool = true;
+    const IS_CATCH_ALL: bool = true;
+    const MATCHES_STR: bool = false;
+    const MATCHES_USIZE: bool = false;
+
+    type Builder = ValueFieldsBuilder<B>;
+
+    #[inline]
+    fn build_fields<C>(cx: C, hint: SizeHint) -> Result<Self::Builder, C::Error>
+    where
+        C: Context<Allocator = A>,
+    {
+        let alloc = B::from_allocator(cx.alloc());
+        let size = cautious::<(Value<B>, Value<B>)>(hint);
+        let entries = Vec::with_capacity_in(size, alloc).map_err(cx.map())?;
+        Ok(ValueFieldsBuilder { entries, alloc })
+    }
+}
+
 struct BytesVisitor<B> {
     alloc: B,
 }
@@ -1414,6 +1494,16 @@ where
                 Some(value) => encoder.encode_some()?.encode(&**value),
                 None => encoder.encode_none(),
             },
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        match &self.kind {
+            ValueKind::Map(values) => Some(values.len()),
+            ValueKind::Option(Some(value)) => <Self as Encode<M>>::size_hint(value),
+            ValueKind::Option(None) => Some(0),
+            _ => None,
         }
     }
 

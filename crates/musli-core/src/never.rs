@@ -313,9 +313,20 @@ where
     where
         Self: 'this;
     type DecodeValue = Self;
+    type Checkpoint = ();
 
     #[inline]
     fn cx(&self) -> Self::Cx {
+        match self._never {}
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Self::Checkpoint> {
+        match self._never {}
+    }
+
+    #[inline]
+    fn restore(&mut self, (): Self::Checkpoint) {
         match self._never {}
     }
 

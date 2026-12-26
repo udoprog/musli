@@ -966,6 +966,8 @@ layer! {
         is_default: Option<syn::Path>,
         /// Use a default value for the field if it's not available.
         skip: (),
+        /// Flatten the fields of this field into the containing struct or variant.
+        flatten: (),
         /// Field encoding to use.
         encoding: FieldEncoding,
     }
@@ -1198,6 +1200,18 @@ pub(crate) fn field_attrs(cx: &Ctxt, attrs: &[syn::Attribute]) -> Field {
 
             if meta.path.is_ident("skip") {
                 new.skip.push((meta.path.span(), ()));
+                return Ok(());
+            }
+
+            if meta.path.is_ident("flatten") {
+                if meta.input.peek(Token![=]) {
+                    return Err(syn::Error::new_spanned(
+                        meta.path,
+                        format_args!("#[{ATTR}(flatten)] takes no value"),
+                    ));
+                }
+
+                new.flatten.push((meta.path.span(), ()));
                 return Ok(());
             }
 
