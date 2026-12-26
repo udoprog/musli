@@ -40,7 +40,7 @@ allocator-api = []
 test = ["storage", "wire", "descriptive", "json", "sqlite-jsonb", "csv", "parse-full", "value", "serde"]
 
 [dependencies]
-musli-core = { version = "0.2.1", path = "../musli-core", default-features = false }
+musli-core = { version = "1.0.0-rc1", path = "../musli-core", default-features = false }
 
 simdutf8 = { version = "0.1.5", optional = true, default-features = false }
 itoa = { version = "1.0.19", optional = true }

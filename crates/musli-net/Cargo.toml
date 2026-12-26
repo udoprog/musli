@@ -49,7 +49,7 @@ wasm_bindgen02 = ["dep:wasm-bindgen02"]
 test = ["api", "json", "ws", "yew022", "yew023", "axum08", "tungstenite029", "tungstenite030", "formats"]
 
 [dependencies]
-musli-net-core = { version = "0.7.1", path = "../musli-net-core", default-features = false, optional = true }
+musli-net-core = { version = "1.0.0-rc1", path = "../musli-net-core", default-features = false, optional = true }
 because = { version = "0.2.3", default-features = false, optional = true }
 
 musli = { path = "../musli", version = "0.2.1", default-features = false, optional = true }

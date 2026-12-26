@@ -5,4 +5,4 @@ publish = false
 
 [dependencies]
 musli-core = { path = "../../../../crates/musli-core" }
-musli-net-core = { version = "0.7.1", path = "../../../musli-net-core" }
+musli-net-core = { version = "1.0.0-rc1", path = "../../../musli-net-core" }
