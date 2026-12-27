@@ -129,16 +129,22 @@ pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
 
     let packed;
     let decode_fields_impl;
+    let is_packed;
+    let needs_ctx;
 
     let body = match &b.data {
         BuildData::Struct(st) => {
             packed = crate::internals::packed(b, st);
-            let (body, extra) = decode_top_struct(&cx, b, st, &generics)?;
+            is_packed = matches!(st.packing, (_, Packing::Packed));
+            let (body, extra, ctx_used) = decode_top_struct(&cx, b, st, &generics)?;
             decode_fields_impl = extra;
+            needs_ctx = is_packed || ctx_used;
             body
         }
         BuildData::Enum(en) => {
             packed = crate::internals::never(Only::Decode);
+            is_packed = false;
+            needs_ctx = true;
             decode_fields_impl = expand_decode_fields_replay(b, &generics);
             decode_enum(&cx, b, en)?
         }
@@ -157,6 +163,17 @@ pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
         attributes.push(syn::parse_quote!(#[allow(clippy::just_underscores_and_digits)]));
     }
 
+    let bind_ctx = needs_ctx.then(|| quote!(let #ctx_var = #decoder_t::cx(&#decoder_var);));
+    let fast_decode = is_packed.then(|| {
+        quote! {
+            let #decoder_var = match #decoder_t::try_fast_decode(#decoder_var)? {
+                #try_fast_decode::Ok(value) => return #result::Ok(value),
+                #try_fast_decode::Unsupported(#decoder_var) => #decoder_var,
+                _ => return #result::Err(#context_t::message(#ctx_var, "Fast decoding failed")),
+            };
+        }
+    });
+
     Ok(quote! {
         const _: () = {
             #decode_fields_impl
@@ -173,14 +190,8 @@ pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
                 where
                     #d_param: #decoder_t<#lt, Mode = #mode_ident, Allocator = #allocator>,
                 {
-                    let #ctx_var = #decoder_t::cx(&#decoder_var);
-
-                    let #decoder_var = match #decoder_t::try_fast_decode(#decoder_var)? {
-                        #try_fast_decode::Ok(value) => return #result::Ok(value),
-                        #try_fast_decode::Unsupported(#decoder_var) => #decoder_var,
-                        _ => return #result::Err(#context_t::message(#ctx_var, "Fast decoding failed")),
-                    };
-
+                    #bind_ctx
+                    #fast_decode
                     #body
                 }
             }
@@ -193,37 +204,37 @@ fn decode_top_struct(
     b: &Build<'_>,
     st: &Body<'_>,
     generics: &syn::Generics,
-) -> Result<(TokenStream, TokenStream)> {
+) -> Result<(TokenStream, TokenStream, bool)> {
     let Tokens { result, .. } = b.tokens;
 
     match (st.kind, st.packing) {
         (_, (_, Packing::Transparent)) => {
             let body = decode_transparent(cx, b, st)?;
             let extra = expand_decode_fields_transparent(b, st, generics);
-            Ok((quote!(#result::Ok({ #body })), extra))
+            Ok((quote!(#result::Ok({ #body })), extra, true))
         }
         (_, (_, Packing::Packed)) => {
             let body = decode_packed(cx, b, st)?;
-            Ok((quote!(#result::Ok({ #body })), TokenStream::new()))
+            Ok((quote!(#result::Ok({ #body })), TokenStream::new(), true))
         }
         (StructKind::Empty, _) => {
             let body = decode_empty(cx, b, st)?;
             let extra = expand_decode_fields_empty(b, generics);
-            Ok((quote!(#result::Ok({ #body })), extra))
+            Ok((quote!(#result::Ok({ #body })), extra, true))
         }
         (_, (_, Packing::Tagged)) => {
             if !st.has_flattened_fields() {
                 let extra = expand_decode_fields_tagged(cx, b, st, generics)?;
-                let body = decode_tagged_via_builder(cx, b, st)?;
-                Ok((quote!(#result::Ok({ #body })), extra))
+                let (body, needs_ctx) = decode_tagged_via_builder(cx, b, st)?;
+                Ok((body, extra, needs_ctx))
             } else if all_flattened_default(st) {
                 let extra = expand_decode_fields_tagged(cx, b, st, generics)?;
                 let body = decode_tagged_flattened_struct(cx, b, st)?;
-                Ok((quote!(#result::Ok({ #body })), extra))
+                Ok((body, extra, true))
             } else {
                 let extra = expand_decode_fields_replay(b, generics);
                 let body = decode_tagged_flattened_replay(cx, b, st, None, None)?;
-                Ok((quote!(#result::Ok({ #body })), extra))
+                Ok((quote!(#result::Ok({ #body })), extra, true))
             }
         }
         (_, (_, Packing::Untagged)) => Err(()),
@@ -2490,9 +2501,6 @@ fn expand_decode_fields_replay(b: &Build<'_>, generics: &syn::Generics) -> Token
         #where_clause
         {
             const IS_INCREMENTAL: bool = false;
-            const IS_CATCH_ALL: bool = false;
-            const MATCHES_STR: bool = false;
-            const MATCHES_USIZE: bool = false;
             type Builder = #replay_fields_builder_t<Self>;
 
             #[inline]
@@ -2576,8 +2584,6 @@ fn expand_decode_fields_empty(b: &Build<'_>, generics: &syn::Generics) -> TokenS
         impl #impl_generics #decode_fields_t<#lt, #mode_ident, #allocator> for #type_ident #type_generics
         #where_clause
         {
-            const IS_INCREMENTAL: bool = true;
-            const IS_CATCH_ALL: bool = false;
             const MATCHES_STR: bool = true;
             const MATCHES_USIZE: bool = true;
             type Builder = __FieldsBuilder #builder_ty_generics;
@@ -2738,6 +2744,8 @@ fn expand_decode_fields_tagged(
     generics: &syn::Generics,
 ) -> Result<TokenStream> {
     let Tokens {
+        begin_decode_named_field,
+        begin_decode_unnamed_field,
         context_t,
         decode_fields_t,
         decoder_t,
@@ -2747,6 +2755,7 @@ fn expand_decode_fields_tagged(
         messages,
         option,
         phantom_data,
+        require_field,
         result,
         size_hint_t,
         ..
@@ -2764,6 +2773,9 @@ fn expand_decode_fields_tagged(
     let key_kind = own_key_kind(st);
     let static_name_var = b.cx.ident("FIELD_NAME");
     let static_name_type = st.name.ty();
+    let name_ty = &st.name.ty;
+    let can_use_decode_helper = cx.trace && !st.name.is_bytes() && st.name.format_with.is_none();
+    let can_use_require_helper = st.name.format_with.is_none();
     let ctx_var = cx.ctx_var;
     let decoder_ident = Ident::new("__decoder", Span::call_site());
     let entry_ident = Ident::new("__entry", Span::call_site());
@@ -2801,19 +2813,42 @@ fn expand_decode_fields_tagged(
         let arm = sized_arm(b, f.pattern, name);
         own_match_arms.push(quote!(#arm => #option::Some(__Field::#variant)));
 
-        let (enter, leave) = field_trace_hooks(cx, b, st, f, &static_name_var);
         let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
 
-        decode_field_arms.push(quote! {
-            __Field::#variant => {
-                static #static_name_var: #static_name_type = #name;
-                #enter
-                let #decoder_ident = #decoder_t::with_mode::<#field_mode>(#entry_decoder_t::decode_value(#entry_ident)?);
-                self.#var = #option::Some(#decode_path(#decoder_ident)?);
-                #leave
-                #result::Ok(())
-            }
-        });
+        if can_use_decode_helper {
+            let key_arg = match st.name.method {
+                NameMethod::Unsized(..) => quote!(#name),
+                NameMethod::Sized => quote!(&#name),
+            };
+
+            let begin = match &f.member {
+                syn::Member::Named(ident) => {
+                    let ident = syn::LitStr::new(&ident.to_string(), ident.span());
+                    quote!(#begin_decode_named_field::<#field_mode, _, #name_ty>(#entry_ident, #ident, #key_arg)?)
+                }
+                syn::Member::Unnamed(index) => {
+                    let index = index.index;
+                    quote!(#begin_decode_unnamed_field::<#field_mode, _, #name_ty>(#entry_ident, #index, #key_arg)?)
+                }
+            };
+
+            decode_field_arms.push(quote! {
+                __Field::#variant => {
+                    self.#var = #option::Some(#decode_path(#begin)?);
+                }
+            });
+        } else {
+            let (enter, _) = field_trace_hooks(cx, b, st, f, &static_name_var);
+
+            decode_field_arms.push(quote! {
+                __Field::#variant => {
+                    static #static_name_var: #static_name_type = #name;
+                    #enter
+                    let #decoder_ident = #decoder_t::with_mode::<#field_mode>(#entry_decoder_t::decode_value(#entry_ident)?);
+                    self.#var = #option::Some(#decode_path(#decoder_ident)?);
+                }
+            });
+        }
     }
 
     for (idx, f) in flat_fields.iter().enumerate() {
@@ -2833,7 +2868,7 @@ fn expand_decode_fields_tagged(
 
         decode_field_arms.push(quote! {
             __Field::#variant(__inner) => {
-                <_ as #fields_builder_t<#lt, #field_mode, #allocator>>::decode_field(&mut self.#var, __inner, #entry_ident)
+                return <_ as #fields_builder_t<#lt, #field_mode, #allocator>>::decode_field(&mut self.#var, __inner, #entry_ident);
             }
         });
 
@@ -2868,23 +2903,47 @@ fn expand_decode_fields_tagged(
         }
 
         let name = &f.name;
-        let formatted_tag = st.name.name_format(&static_name_var);
 
-        let fallback = match f.default_attr {
-            Some((span, None)) => quote_spanned!(span => #default_function()),
-            Some((_, Some(path))) => quote!(#path()),
-            None => quote! {{
-                static #static_name_var: #static_name_type = #name;
-                return #result::Err(#messages::expected_tag(#ctx_var, #type_name, #formatted_tag))
-            }},
-        };
-
-        assigns.push(quote! {
-            #member: match self.#var {
-                #option::Some(#var) => #var,
-                #option::None => #fallback,
+        match f.default_attr {
+            Some((span, None)) => {
+                let fallback = quote_spanned!(span => #default_function());
+                assigns.push(quote! {
+                    #member: match self.#var {
+                        #option::Some(#var) => #var,
+                        #option::None => #fallback,
+                    }
+                });
             }
-        });
+            Some((_, Some(path))) => {
+                assigns.push(quote! {
+                    #member: match self.#var {
+                        #option::Some(#var) => #var,
+                        #option::None => #path(),
+                    }
+                });
+            }
+            None if can_use_require_helper => {
+                let key_arg = match st.name.method {
+                    NameMethod::Unsized(..) => quote!(#name),
+                    NameMethod::Sized => quote!(&#name),
+                };
+                assigns.push(quote! {
+                    #member: #require_field::<_, _, #name_ty>(self.#var, #ctx_var, #type_name, #key_arg)?
+                });
+            }
+            None => {
+                let formatted_tag = st.name.name_format(&static_name_var);
+                assigns.push(quote! {
+                    #member: match self.#var {
+                        #option::Some(#var) => #var,
+                        #option::None => {
+                            static #static_name_var: #static_name_type = #name;
+                            return #result::Err(#messages::expected_tag(#ctx_var, #type_name, #formatted_tag))
+                        }
+                    }
+                });
+            }
+        }
     }
 
     let field_enum_def = if field_enum_params.is_empty() {
@@ -2911,56 +2970,56 @@ fn expand_decode_fields_tagged(
         quote!(__Field<#(#field_enum_args),*>)
     };
 
-    let is_incremental_expr = if flat_fields.is_empty() {
-        quote!(true)
-    } else {
+    let is_incremental_const = (!flat_fields.is_empty()).then(|| {
         let exprs = flat_fields.iter().map(|f| {
             let ty = f.ty;
             let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
             quote!(<#ty as #decode_fields_t<#lt, #field_mode, #allocator>>::IS_INCREMENTAL)
         });
-        quote!(#(#exprs)&&*)
-    };
+        quote!(const IS_INCREMENTAL: bool = #(#exprs)&&*;)
+    });
 
-    let is_catch_all_expr = if flat_fields.is_empty() {
-        quote!(false)
-    } else {
+    let is_catch_all_const = (!flat_fields.is_empty()).then(|| {
         let exprs = flat_fields.iter().map(|f| {
             let ty = f.ty;
             let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
             quote!(<#ty as #decode_fields_t<#lt, #field_mode, #allocator>>::IS_CATCH_ALL)
         });
-        quote!(#(#exprs)||*)
-    };
+        quote!(const IS_CATCH_ALL: bool = #(#exprs)||*;)
+    });
 
     let own_matches_str = reg_fields.is_empty() || matches!(key_kind, OwnKeyKind::Str);
     let own_matches_usize = reg_fields.is_empty() || matches!(key_kind, OwnKeyKind::Usize);
 
-    let matches_str_expr = if !own_matches_str {
-        quote!(false)
-    } else if flat_fields.is_empty() {
-        quote!(true)
-    } else {
-        let exprs = flat_fields.iter().map(|f| {
-            let ty = f.ty;
-            let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
-            quote!(<#ty as #decode_fields_t<#lt, #field_mode, #allocator>>::MATCHES_STR)
-        });
-        quote!(#(#exprs)&&*)
-    };
+    let matches_str_const = own_matches_str.then(|| {
+        if flat_fields.is_empty() {
+            quote!(
+                const MATCHES_STR: bool = true;
+            )
+        } else {
+            let exprs = flat_fields.iter().map(|f| {
+                let ty = f.ty;
+                let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
+                quote!(<#ty as #decode_fields_t<#lt, #field_mode, #allocator>>::MATCHES_STR)
+            });
+            quote!(const MATCHES_STR: bool = #(#exprs)&&*;)
+        }
+    });
 
-    let matches_usize_expr = if !own_matches_usize {
-        quote!(false)
-    } else if flat_fields.is_empty() {
-        quote!(true)
-    } else {
-        let exprs = flat_fields.iter().map(|f| {
-            let ty = f.ty;
-            let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
-            quote!(<#ty as #decode_fields_t<#lt, #field_mode, #allocator>>::MATCHES_USIZE)
-        });
-        quote!(#(#exprs)&&*)
-    };
+    let matches_usize_const = own_matches_usize.then(|| {
+        if flat_fields.is_empty() {
+            quote!(
+                const MATCHES_USIZE: bool = true;
+            )
+        } else {
+            let exprs = flat_fields.iter().map(|f| {
+                let ty = f.ty;
+                let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
+                quote!(<#ty as #decode_fields_t<#lt, #field_mode, #allocator>>::MATCHES_USIZE)
+            });
+            quote!(const MATCHES_USIZE: bool = #(#exprs)&&*;)
+        }
+    });
 
     let has_match_str =
         (matches!(key_kind, OwnKeyKind::Str) && !reg_fields.is_empty()) || !flat_fields.is_empty();
@@ -2968,65 +3027,83 @@ fn expand_decode_fields_tagged(
         || !flat_fields.is_empty();
 
     let match_str_fn = has_match_str.then(|| {
-        let own_check =
-            (matches!(key_kind, OwnKeyKind::Str) && !reg_fields.is_empty()).then(|| {
-                quote! {
-                    if let #option::Some(__matched) = match #key_ident {
+        if flat_fields.is_empty() {
+            quote! {
+                #[inline]
+                fn match_str<__C>(&mut self, _: __C, #key_ident: &str) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
+                where
+                    __C: #context_t<Allocator = #allocator>,
+                {
+                    #result::Ok(match #key_ident {
                         #(#own_match_arms,)*
                         _ => #option::None,
-                    } {
-                        return #result::Ok(#option::Some(__matched));
-                    }
+                    })
                 }
-            });
-
-        let match_str_cx = if flat_fields.is_empty() {
-            quote!(_)
+            }
         } else {
-            quote!(#ctx_var)
-        };
+            let own_check =
+                (matches!(key_kind, OwnKeyKind::Str) && !reg_fields.is_empty()).then(|| {
+                    quote! {
+                        if let #option::Some(__matched) = match #key_ident {
+                            #(#own_match_arms,)*
+                            _ => #option::None,
+                        } {
+                            return #result::Ok(#option::Some(__matched));
+                        }
+                    }
+                });
 
-        quote! {
-            #[inline]
-            fn match_str<__C>(&mut self, #match_str_cx: __C, #key_ident: &str) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
-            where
-                __C: #context_t<Allocator = #allocator>,
-            {
-                #own_check
-                #(#flat_match_str)*
-                #result::Ok(#option::None)
+            quote! {
+                #[inline]
+                fn match_str<__C>(&mut self, #ctx_var: __C, #key_ident: &str) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
+                where
+                    __C: #context_t<Allocator = #allocator>,
+                {
+                    #own_check
+                    #(#flat_match_str)*
+                    #result::Ok(#option::None)
+                }
             }
         }
     });
 
     let match_usize_fn = has_match_usize.then(|| {
-        let own_check =
-            (matches!(key_kind, OwnKeyKind::Usize) && !reg_fields.is_empty()).then(|| {
-                quote! {
-                    if let #option::Some(__matched) = match #key_ident {
+        if flat_fields.is_empty() {
+            quote! {
+                #[inline]
+                fn match_usize<__C>(&mut self, _: __C, #key_ident: usize) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
+                where
+                    __C: #context_t<Allocator = #allocator>,
+                {
+                    #result::Ok(match #key_ident {
                         #(#own_match_arms,)*
                         _ => #option::None,
-                    } {
-                        return #result::Ok(#option::Some(__matched));
-                    }
+                    })
                 }
-            });
-
-        let match_usize_cx = if flat_fields.is_empty() {
-            quote!(_)
+            }
         } else {
-            quote!(#ctx_var)
-        };
+            let own_check =
+                (matches!(key_kind, OwnKeyKind::Usize) && !reg_fields.is_empty()).then(|| {
+                    quote! {
+                        if let #option::Some(__matched) = match #key_ident {
+                            #(#own_match_arms,)*
+                            _ => #option::None,
+                        } {
+                            return #result::Ok(#option::Some(__matched));
+                        }
+                    }
+                });
 
-        quote! {
-            #[inline]
-            fn match_usize<__C>(&mut self, #match_usize_cx: __C, #key_ident: usize) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
-            where
-                __C: #context_t<Allocator = #allocator>,
-            {
-                #own_check
-                #(#flat_match_usize)*
-                #result::Ok(#option::None)
+            quote! {
+                #[inline]
+                fn match_usize<__C>(&mut self, #ctx_var: __C, #key_ident: usize) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
+                where
+                    __C: #context_t<Allocator = #allocator>,
+                {
+                    #own_check
+                    #(#flat_match_usize)*
+                    #result::Ok(#option::None)
+                }
             }
         }
     });
@@ -3043,15 +3120,24 @@ fn expand_decode_fields_tagged(
 
     let decode_field_body = if decode_field_arms.is_empty() {
         quote!(match #field_ident {})
+    } else if reg_fields.is_empty() {
+        quote! {
+            match #field_ident {
+                #(#decode_field_arms)*
+            }
+        }
     } else {
-        let needs_ctx = cx.trace && !reg_fields.is_empty();
-        let bind_ctx =
-            needs_ctx.then(|| quote!(let #ctx_var = #entry_decoder_t::cx(&#entry_ident);));
+        let bind_ctx = cx
+            .trace
+            .then(|| quote!(let #ctx_var = #entry_decoder_t::cx(&#entry_ident);));
+        let leave = cx.trace.then(|| quote!(#context_t::leave_field(#ctx_var);));
         quote! {
             #bind_ctx
             match #field_ident {
                 #(#decode_field_arms)*
             }
+            #leave
+            #result::Ok(())
         }
     };
 
@@ -3135,10 +3221,10 @@ fn expand_decode_fields_tagged(
         impl #impl_generics #decode_fields_t<#lt, #mode_ident, #allocator> for #type_ident #type_generics
         #where_clause
         {
-            const IS_INCREMENTAL: bool = #is_incremental_expr;
-            const IS_CATCH_ALL: bool = #is_catch_all_expr;
-            const MATCHES_STR: bool = #matches_str_expr;
-            const MATCHES_USIZE: bool = #matches_usize_expr;
+            #is_incremental_const
+            #is_catch_all_const
+            #matches_str_const
+            #matches_usize_const
             type Builder = __FieldsBuilder #builder_ty_generics;
 
             #[inline]
@@ -3170,6 +3256,8 @@ fn build_match_key_body(
         decoder_t,
         entry_decoder_t,
         fields_builder_t,
+        match_key_str,
+        match_key_usize,
         messages,
         option,
         result,
@@ -3190,15 +3278,10 @@ fn build_match_key_body(
 
         return match key_kind {
             OwnKeyKind::Str => quote! {
-                let __cx = #entry_decoder_t::cx(#entry_ident);
-                let __key = #decoder_t::with_mode::<#mode_ident>(#entry_decoder_t::decode_key(#entry_ident)?);
-                #decoder_t::decode_unsized(__key, |__k: &str| #fields_builder_t::match_str(self, __cx, __k))
+                #match_key_str::<#mode_ident, #allocator, _, _>(self, #entry_ident)
             },
             OwnKeyKind::Usize => quote! {
-                let __cx = #entry_decoder_t::cx(#entry_ident);
-                let __key = #decoder_t::with_mode::<#mode_ident>(#entry_decoder_t::decode_key(#entry_ident)?);
-                let __k: usize = #decode_t_decode(__key)?;
-                #fields_builder_t::match_usize(self, __cx, __k)
+                #match_key_usize::<#mode_ident, #allocator, _, _>(self, #entry_ident)
             },
             OwnKeyKind::Other => match st.name.method {
                 NameMethod::Sized => quote! {
@@ -3491,7 +3574,11 @@ fn build_match_key_body(
 
 /// Decode a non-flattened top-level tagged struct by delegating to its generated
 /// `DecodeFields` builder, keeping each field's `Decode` call at a single site.
-fn decode_tagged_via_builder(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStream> {
+fn decode_tagged_via_builder(
+    cx: &Ctxt<'_>,
+    b: &Build<'_>,
+    st: &Body<'_>,
+) -> Result<(TokenStream, bool)> {
     let Ctxt {
         ctx_var,
         decoder_var,
@@ -3501,6 +3588,10 @@ fn decode_tagged_via_builder(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Res
     let Tokens {
         context_t,
         decode_fields_t,
+        decode_map_fields_empty,
+        decode_map_fields_key,
+        decode_map_fields_str,
+        decode_map_fields_usize,
         decoder_t,
         entry_decoder_t,
         fields_builder_t,
@@ -3508,7 +3599,6 @@ fn decode_tagged_via_builder(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Res
         messages,
         option,
         result,
-        skip,
         skip_field: skip_field_fn,
         ..
     } = b.tokens;
@@ -3519,6 +3609,37 @@ fn decode_tagged_via_builder(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Res
     let type_name = st.name.value;
     let key_kind = own_key_kind(st);
     let fields_len = st.unskipped_fields().count();
+
+    if cx.trace && cx.trace_body {
+        if fields_len == 0 {
+            return Ok((
+                quote!(#decode_map_fields_empty::<Self, _>(#decoder_var, #type_name)),
+                false,
+            ));
+        }
+
+        match key_kind {
+            OwnKeyKind::Str => {
+                return Ok((
+                    quote!(#decode_map_fields_str::<Self, _>(#decoder_var, #type_name, #fields_len)),
+                    false,
+                ));
+            }
+            OwnKeyKind::Usize => {
+                return Ok((
+                    quote!(#decode_map_fields_usize::<Self, _>(#decoder_var, #type_name, #fields_len)),
+                    false,
+                ));
+            }
+            OwnKeyKind::Other if matches!(st.name.method, NameMethod::Unsized(_)) => {
+                return Ok((
+                    quote!(#decode_map_fields_key::<Self, _>(#decoder_var, #type_name, #fields_len)),
+                    false,
+                ));
+            }
+            OwnKeyKind::Other => {}
+        }
+    }
 
     let struct_hint_static = b.cx.ident("STRUCT_HINT");
     let type_decoder_var = b.cx.ident("type_decoder");
@@ -3539,44 +3660,37 @@ fn decode_tagged_via_builder(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Res
         }
     });
 
-    let entry_body = if fields_len == 0 {
-        quote! {
-            let #key_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
+    let decode_t_decode = &b.decode_t_decode;
+    let name_ty = &st.name.ty;
+    let arms: Vec<_> = st
+        .regular_fields()
+        .enumerate()
+        .map(|(idx, f)| {
+            let variant = Ident::new(&format!("Reg{idx}"), f.span);
+            let arm = sized_arm(b, f.pattern, &f.name);
+            quote!(#arm => #option::Some(__Field::#variant))
+        })
+        .collect();
 
-            if #skip(#key_var)? || #skip_field_fn(#struct_decoder_var)? {
-                return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#option::<()>::None));
-            }
-        }
-    } else {
-        match key_kind {
-            OwnKeyKind::Str => quote! {
-                let #field_var = {
-                    let #key_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
-                    #decoder_t::decode_unsized(#key_var, |__k: &str| {
-                        #fields_builder_t::match_str(&mut #builder_var, #ctx_var, __k)
-                    })?
-                };
+    Ok((
+        quote! {{
+            #enter
 
-                match #field_var {
-                    #option::Some(#field_var) => {
-                        #fields_builder_t::decode_field(&mut #builder_var, #field_var, #struct_decoder_var)?;
-                    }
-                    #option::None => {
-                        if #skip_field_fn(#struct_decoder_var)? {
-                            return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#option::<()>::None));
-                        }
-                    }
-                }
-            },
-            OwnKeyKind::Usize => {
-                let decode_t_decode = &b.decode_t_decode;
-                quote! {
-                    let #key_var: usize = {
+            static #struct_hint_static: usize = #fields_len;
+
+            #decoder_t::decode_map_hint(#decoder_var, #struct_hint_static, move |#type_decoder_var| {
+                let mut #builder_var = <Self as #decode_fields_t<#lt, #mode_ident, #allocator>>::build_fields(
+                    #ctx_var,
+                    #map_decoder_t::size_hint(#type_decoder_var),
+                )?;
+
+                while let #option::Some(mut #struct_decoder_var) = #map_decoder_t::decode_entry(#type_decoder_var)? {
+                    let #key_var: #name_ty = {
                         let #key_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
                         #decode_t_decode(#key_var)?
                     };
 
-                    match #fields_builder_t::match_usize(&mut #builder_var, #ctx_var, #key_var)? {
+                    match match #key_var { #(#arms,)* _ => #option::None } {
                         #option::Some(#field_var) => {
                             #fields_builder_t::decode_field(&mut #builder_var, #field_var, #struct_decoder_var)?;
                         }
@@ -3587,74 +3701,13 @@ fn decode_tagged_via_builder(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Res
                         }
                     }
                 }
-            }
-            OwnKeyKind::Other => match st.name.method {
-                NameMethod::Sized => {
-                    let decode_t_decode = &b.decode_t_decode;
-                    let name_ty = &st.name.ty;
-                    let arms: Vec<_> = st
-                        .regular_fields()
-                        .enumerate()
-                        .map(|(idx, f)| {
-                            let variant = Ident::new(&format!("Reg{idx}"), f.span);
-                            let arm = sized_arm(b, f.pattern, &f.name);
-                            quote!(#arm => #option::Some(__Field::#variant))
-                        })
-                        .collect();
 
-                    quote! {
-                        let #key_var: #name_ty = {
-                            let #key_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
-                            #decode_t_decode(#key_var)?
-                        };
-
-                        match match #key_var { #(#arms,)* _ => #option::None } {
-                            #option::Some(#field_var) => {
-                                #fields_builder_t::decode_field(&mut #builder_var, #field_var, #struct_decoder_var)?;
-                            }
-                            #option::None => {
-                                if #skip_field_fn(#struct_decoder_var)? {
-                                    return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#key_var));
-                                }
-                            }
-                        }
-                    }
-                }
-                NameMethod::Unsized(_) => quote! {
-                    match #fields_builder_t::match_key(&mut #builder_var, &mut #struct_decoder_var)? {
-                        #option::Some(#field_var) => {
-                            #fields_builder_t::decode_field(&mut #builder_var, #field_var, #struct_decoder_var)?;
-                        }
-                        #option::None => {
-                            if #skip_field_fn(#struct_decoder_var)? {
-                                return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#option::<()>::None));
-                            }
-                        }
-                    }
-                },
-            },
-        }
-    };
-
-    Ok(quote! {{
-        #enter
-
-        static #struct_hint_static: usize = #fields_len;
-
-        #decoder_t::decode_map_hint(#decoder_var, #struct_hint_static, move |#type_decoder_var| {
-            let mut #builder_var = <Self as #decode_fields_t<#lt, #mode_ident, #allocator>>::build_fields(
-                #ctx_var,
-                #map_decoder_t::size_hint(#type_decoder_var),
-            )?;
-
-            while let #option::Some(mut #struct_decoder_var) = #map_decoder_t::decode_entry(#type_decoder_var)? {
-                #entry_body
-            }
-
-            #leave
-            #fields_builder_t::finish(#builder_var, #ctx_var)
-        })?
-    }})
+                #leave
+                #fields_builder_t::finish(#builder_var, #ctx_var)
+            })
+        }},
+        true,
+    ))
 }
 
 /// Decode a top-level tagged struct containing `#[musli(flatten)]` fields with
@@ -3665,136 +3718,29 @@ fn decode_tagged_flattened_struct(
     b: &Build<'_>,
     st: &Body<'_>,
 ) -> Result<TokenStream> {
-    let Ctxt {
-        ctx_var,
-        decoder_var,
-        ..
-    } = *cx;
+    let Ctxt { decoder_var, .. } = *cx;
 
     let Tokens {
-        context_t,
         decode_fields_t,
-        decoder_t,
-        entry_decoder_t,
-        fields_builder_t,
-        map_decoder_t,
-        messages,
-        option,
+        decode_flattened_single_pass,
         result,
-        skip,
-        skip_field: skip_field_fn,
         ..
     } = b.tokens;
 
     let lt = &b.p.lt;
     let allocator = &b.p.allocator;
     let mode_ident = b.expansion.mode_path(b.tokens);
-    let decode_t_decode = &b.decode_t_decode;
     let type_name = st.name.value;
-
-    let type_decoder_var = b.cx.ident("type_decoder");
-    let struct_decoder_var = b.cx.ident("struct_decoder");
-    let builder_var = b.cx.ident("builder");
-    let key_var = b.cx.ident("key");
-    let field_var = b.cx.ident("field");
-    let key_mark_var = b.cx.ident("key_mark");
-    let cp_var = b.cx.ident("cp");
-
-    let enter = (cx.trace && cx.trace_body).then(|| {
-        quote! {
-            #context_t::enter_struct(#ctx_var, #type_name);
-        }
-    });
-
-    let leave = (cx.trace && cx.trace_body).then(|| {
-        quote! {
-            #context_t::leave_struct(#ctx_var);
-        }
-    });
-
-    let single_pass = quote! {{
-        #enter
-
-        #decoder_t::decode_map(#decoder_var, move |#type_decoder_var| {
-            let mut #builder_var = <Self as #decode_fields_t<#lt, #mode_ident, #allocator>>::build_fields(
-                #ctx_var,
-                #map_decoder_t::size_hint(#type_decoder_var),
-            )?;
-
-            while let #option::Some(mut #struct_decoder_var) = #map_decoder_t::decode_entry(#type_decoder_var)? {
-                if <Self as #decode_fields_t<#lt, #mode_ident, #allocator>>::MATCHES_STR {
-                    let #field_var = {
-                        let #key_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
-                        #decoder_t::decode_unsized(#key_var, |__k: &str| {
-                            #fields_builder_t::match_str(&mut #builder_var, #ctx_var, __k)
-                        })?
-                    };
-
-                    match #field_var {
-                        #option::Some(#field_var) => {
-                            #fields_builder_t::decode_field(&mut #builder_var, #field_var, #struct_decoder_var)?;
-                        }
-                        #option::None => {
-                            if #skip_field_fn(#struct_decoder_var)? {
-                                return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#option::<()>::None));
-                            }
-                        }
-                    }
-                } else if <Self as #decode_fields_t<#lt, #mode_ident, #allocator>>::MATCHES_USIZE {
-                    let #key_var: usize = {
-                        let #key_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
-                        #decode_t_decode(#key_var)?
-                    };
-
-                    match #fields_builder_t::match_usize(&mut #builder_var, #ctx_var, #key_var)? {
-                        #option::Some(#field_var) => {
-                            #fields_builder_t::decode_field(&mut #builder_var, #field_var, #struct_decoder_var)?;
-                        }
-                        #option::None => {
-                            if #skip_field_fn(#struct_decoder_var)? {
-                                return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#key_var));
-                            }
-                        }
-                    }
-                } else {
-                    let #key_mark_var = #context_t::mark(#ctx_var);
-                    let #cp_var = #entry_decoder_t::checkpoint(&#struct_decoder_var);
-
-                    match #fields_builder_t::match_key(&mut #builder_var, &mut #struct_decoder_var)? {
-                        #option::Some(#field_var) => {
-                            #fields_builder_t::decode_field(&mut #builder_var, #field_var, #struct_decoder_var)?;
-                        }
-                        #option::None => {
-                            if let #option::Some(#cp_var) = #cp_var {
-                                #context_t::restore(#ctx_var, &#key_mark_var);
-                                #entry_decoder_t::restore(&mut #struct_decoder_var, #cp_var);
-                                let #key_var = #entry_decoder_t::decode_key(&mut #struct_decoder_var)?;
-
-                                if #skip(#key_var)? || #skip_field_fn(#struct_decoder_var)? {
-                                    return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#option::<()>::None));
-                                }
-                            } else if #skip_field_fn(#struct_decoder_var)? {
-                                return #result::Err(#messages::invalid_field_tag(#ctx_var, #type_name, &#option::<()>::None));
-                            }
-                        }
-                    }
-                }
-            }
-
-            #leave
-            #fields_builder_t::finish(#builder_var, #ctx_var)
-        })?
-    }};
 
     let replay = decode_tagged_flattened_replay(cx, b, st, None, None)?;
 
-    Ok(quote! {{
+    Ok(quote! {
         if <Self as #decode_fields_t<#lt, #mode_ident, #allocator>>::IS_INCREMENTAL {
-            #single_pass
+            #decode_flattened_single_pass::<Self, _>(#decoder_var, #type_name)
         } else {
-            #replay
+            #result::Ok({ #replay })
         }
-    }})
+    })
 }
 
 /// Single-pass decoding for an enum variant containing `#[musli(flatten)]`
