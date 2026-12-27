@@ -63,54 +63,9 @@ where
     M: 'static,
 {
     /// Skip over any sequences of values.
-    pub(crate) fn skip_any(mut self) -> Result<(), C::Error> {
-        let mut remaining = 1usize;
-
-        while remaining > 0 {
-            remaining -= 1;
-
-            let tag = Tag::from_byte(self.reader.read_byte(self.cx)?);
-
-            match tag.kind() {
-                Kind::Prefix => {
-                    let len = if let Some(len) = tag.data() {
-                        len as usize
-                    } else {
-                        crate::int::decode_usize::<_, _, OPT>(self.cx, self.reader.borrow_mut())?
-                    };
-
-                    self.reader.skip(self.cx, len)?;
-                }
-                Kind::Sequence => {
-                    let len = if let Some(len) = tag.data() {
-                        len as usize
-                    } else {
-                        crate::int::decode_usize::<_, _, OPT>(self.cx, self.reader.borrow_mut())?
-                    };
-
-                    // The length is decoded from the input, so it cannot be
-                    // trusted to be anywhere near the amount of data which is
-                    // actually available.
-                    let Some(value) = remaining.checked_add(len) else {
-                        return Err(self.cx.message("Overflow while skipping over value"));
-                    };
-
-                    remaining = value;
-                }
-                Kind::Continuation => {
-                    if tag.data().is_none() {
-                        let _ = c::decode::<_, _, u128>(self.cx, self.reader.borrow_mut())?;
-                    }
-                }
-                kind => {
-                    return Err(self
-                        .cx
-                        .message(format_args!("Cannot skip over kind {kind:?}")));
-                }
-            }
-        }
-
-        Ok(())
+    #[inline]
+    pub(crate) fn skip_any(self) -> Result<(), C::Error> {
+        skip_any::<OPT, _, _>(self.cx, self.reader)
     }
 
     #[inline]
@@ -172,6 +127,56 @@ where
             )),
         }
     }
+}
+
+/// Skip over any wire value without depending on the decoding mode `M`.
+fn skip_any<'de, const OPT: Options, R, C>(cx: C, mut reader: R) -> Result<(), C::Error>
+where
+    R: Reader<'de>,
+    C: Context,
+{
+    let mut remaining = 1usize;
+
+    while remaining > 0 {
+        remaining -= 1;
+
+        let tag = Tag::from_byte(reader.read_byte(cx)?);
+
+        match tag.kind() {
+            Kind::Prefix => {
+                let len = if let Some(len) = tag.data() {
+                    len as usize
+                } else {
+                    crate::int::decode_usize::<_, _, OPT>(cx, reader.borrow_mut())?
+                };
+
+                reader.skip(cx, len)?;
+            }
+            Kind::Sequence => {
+                let len = if let Some(len) = tag.data() {
+                    len as usize
+                } else {
+                    crate::int::decode_usize::<_, _, OPT>(cx, reader.borrow_mut())?
+                };
+
+                let Some(value) = remaining.checked_add(len) else {
+                    return Err(cx.message("Overflow while skipping over value"));
+                };
+
+                remaining = value;
+            }
+            Kind::Continuation => {
+                if tag.data().is_none() {
+                    let _ = c::decode::<_, _, u128>(cx, reader.borrow_mut())?;
+                }
+            }
+            kind => {
+                return Err(cx.message(format_args!("Cannot skip over kind {kind:?}")));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// A length-prefixed decode wrapper.

@@ -20,10 +20,192 @@ use super::pretty_writer::{Pretty, PrettyWriter};
 #[allow(unused)]
 const DEFAULT: Encoding = Encoding::new();
 
+#[derive(Clone, Copy)]
 #[allow(unused)]
-const PRETTY: Encoding = Encoding::new().with_pretty(Pretty::new());
+struct Compact;
 
-crate::macros::bare_encoding!(Text, DEFAULT, json, IntoParser, IntoWriter);
+#[cfg(feature = "alloc")]
+#[allow(clippy::wrong_self_convention)]
+impl Compact {
+    #[inline]
+    fn encode_with<C, W, T>(cx: C, writer: W, value: &T) -> Result<W::Ok, C::Error>
+    where
+        C: Context,
+        W: IntoWriter,
+        T: ?Sized + Encode<Text>,
+    {
+        cx.clear();
+        let mut writer = IntoWriter::into_writer(writer);
+        T::encode(value, JsonEncoder::new(cx, Writer::borrow_mut(&mut writer)))?;
+        Writer::finish(&mut writer, cx)
+    }
+
+    #[inline]
+    fn encode<W, T>(self, writer: W, value: &T) -> Result<W::Ok, Error>
+    where
+        W: IntoWriter,
+        T: ?Sized + Encode<Text>,
+    {
+        let cx = crate::context::new().with_error();
+        Self::encode_with(&cx, writer, value)
+    }
+
+    #[inline]
+    fn to_slice<T>(self, out: &mut [u8], value: &T) -> Result<usize, Error>
+    where
+        T: ?Sized + Encode<Text>,
+    {
+        let cx = crate::context::new().with_error();
+        let len = out.len();
+        let remaining = Self::encode_with(&cx, out, value)?;
+        Ok(len - remaining)
+    }
+
+    #[inline]
+    fn to_vec<T>(self, value: &T) -> Result<Vec<u8>, Error>
+    where
+        T: ?Sized + Encode<Text>,
+    {
+        let mut vec = Vec::new();
+        self.encode(&mut vec, value)?;
+        Ok(vec)
+    }
+
+    #[inline]
+    fn to_fixed_bytes<const N: usize, T>(self, value: &T) -> Result<crate::FixedBytes<N>, Error>
+    where
+        T: ?Sized + Encode<Text>,
+    {
+        let cx = crate::context::new().with_error();
+        let mut bytes = crate::FixedBytes::new();
+        Self::encode_with(&cx, &mut bytes, value)?;
+        Ok(bytes)
+    }
+
+    #[cfg(feature = "std")]
+    #[inline]
+    fn to_writer<W, T>(self, write: W, value: &T) -> Result<(), Error>
+    where
+        W: std::io::Write,
+        T: ?Sized + Encode<Text>,
+    {
+        let writer = crate::wrap::wrap(write);
+        self.encode(writer, value)
+    }
+
+    #[inline]
+    fn to_string<T>(self, value: &T) -> Result<String, Error>
+    where
+        T: ?Sized + Encode<Text>,
+    {
+        let cx = crate::context::new().with_error();
+        cx.clear();
+        let mut data = Vec::with_capacity(128);
+        T::encode(value, JsonEncoder::new(&cx, &mut data))?;
+        // SAFETY: Encoder is guaranteed to produce valid UTF-8.
+        Ok(unsafe { String::from_utf8_unchecked(data) })
+    }
+
+    #[inline]
+    fn decode<'de, R, T>(self, reader: R) -> Result<T, Error>
+    where
+        R: IntoParser<'de>,
+        T: crate::Decode<'de, Text, Global>,
+    {
+        DEFAULT.decode(reader)
+    }
+
+    #[inline]
+    fn from_slice<'de, T>(self, bytes: &'de [u8]) -> Result<T, Error>
+    where
+        T: crate::Decode<'de, Text, Global>,
+    {
+        DEFAULT.from_slice(bytes)
+    }
+
+    #[inline]
+    fn from_slice_traced<'de, T>(self, bytes: &'de [u8]) -> Result<T, Error>
+    where
+        T: crate::Decode<'de, Text, Global>,
+    {
+        DEFAULT.from_slice_traced(bytes)
+    }
+}
+
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy)]
+struct PrettyOnly;
+
+#[cfg(feature = "alloc")]
+impl PrettyOnly {
+    #[inline]
+    fn encode_with<C, W, T>(cx: C, writer: W, value: &T) -> Result<W::Ok, C::Error>
+    where
+        C: Context,
+        W: IntoWriter,
+        T: ?Sized + Encode<Text>,
+    {
+        cx.clear();
+        let mut writer = IntoWriter::into_writer(writer);
+        {
+            let mut pretty = PrettyWriter::new(Writer::borrow_mut(&mut writer), Pretty::new());
+            T::encode(value, JsonEncoder::new(cx, &mut pretty))?;
+        }
+        Writer::finish(&mut writer, cx)
+    }
+
+    #[inline]
+    fn to_string<T>(self, value: &T) -> Result<String, Error>
+    where
+        T: ?Sized + Encode<Text>,
+    {
+        let cx = crate::context::new().with_error();
+        cx.clear();
+        let mut data = Vec::with_capacity(128);
+        {
+            let mut pretty = PrettyWriter::new(&mut data, Pretty::new());
+            T::encode(value, JsonEncoder::new(&cx, &mut pretty))?;
+        }
+        // SAFETY: Encoder is guaranteed to produce valid UTF-8.
+        Ok(unsafe { String::from_utf8_unchecked(data) })
+    }
+
+    #[inline]
+    fn to_vec<T>(self, value: &T) -> Result<Vec<u8>, Error>
+    where
+        T: ?Sized + Encode<Text>,
+    {
+        let cx = crate::context::new().with_error();
+        let mut vec = Vec::new();
+        Self::encode_with(&cx, &mut vec, value)?;
+        Ok(vec)
+    }
+
+    #[inline]
+    fn to_slice<T>(self, out: &mut [u8], value: &T) -> Result<usize, Error>
+    where
+        T: ?Sized + Encode<Text>,
+    {
+        let cx = crate::context::new().with_error();
+        let len = out.len();
+        let remaining = Self::encode_with(&cx, out, value)?;
+        Ok(len - remaining)
+    }
+
+    #[cfg(feature = "std")]
+    #[inline]
+    fn to_writer<W, T>(self, write: W, value: &T) -> Result<(), Error>
+    where
+        W: std::io::Write,
+        T: ?Sized + Encode<Text>,
+    {
+        let cx = crate::context::new().with_error();
+        let writer = crate::wrap::wrap(write);
+        Self::encode_with(&cx, writer, value)
+    }
+}
+
+crate::macros::bare_encoding!(Text, Compact, json, IntoParser, IntoWriter);
 
 /// Encode the given value to a [`String`] using the default [`Encoding`].
 ///
@@ -57,7 +239,7 @@ pub fn to_string<T>(value: &T) -> Result<String, Error>
 where
     T: ?Sized + Encode<Text>,
 {
-    DEFAULT.to_string(value)
+    Compact.to_string(value)
 }
 
 /// Encode the given value to a pretty printed [`String`] using the default
@@ -101,7 +283,7 @@ pub fn to_string_pretty<T>(value: &T) -> Result<String, Error>
 where
     T: ?Sized + Encode<Text>,
 {
-    PRETTY.to_string(value)
+    PrettyOnly.to_string(value)
 }
 
 /// Encode the given value to a pretty printed [`Vec`] using the default
@@ -143,7 +325,7 @@ pub fn to_vec_pretty<T>(value: &T) -> Result<Vec<u8>, Error>
 where
     T: ?Sized + Encode<Text>,
 {
-    PRETTY.to_vec(value)
+    PrettyOnly.to_vec(value)
 }
 
 /// Encode the given value to the given slice as pretty printed JSON using the
@@ -185,7 +367,7 @@ pub fn to_slice_pretty<T>(out: &mut [u8], value: &T) -> Result<usize, Error>
 where
     T: ?Sized + Encode<Text>,
 {
-    PRETTY.to_slice(out, value)
+    PrettyOnly.to_slice(out, value)
 }
 
 /// Encode the given value as pretty printed JSON to the given [`std::io::Write`]
@@ -228,7 +410,7 @@ where
     W: std::io::Write,
     T: ?Sized + Encode<Text>,
 {
-    PRETTY.to_writer(writer, value)
+    PrettyOnly.to_writer(writer, value)
 }
 
 /// Decode the given type `T` from the given string using the default
@@ -475,10 +657,10 @@ where
         T: ?Sized + Encode<M>,
     {
         match self.pretty {
-            Some(pretty) => T::encode(
-                value,
-                JsonEncoder::new(cx, PrettyWriter::new(writer, pretty)),
-            ),
+            Some(pretty) => {
+                let mut pretty = PrettyWriter::new(writer, pretty);
+                T::encode(value, JsonEncoder::new(cx, &mut pretty))
+            }
             None => T::encode(value, JsonEncoder::new(cx, writer)),
         }
     }

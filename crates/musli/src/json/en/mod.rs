@@ -40,13 +40,21 @@ impl<W, C, M> JsonEncoder<W, C, M> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn non_finite_float<C>(cx: C, value: &dyn fmt::Display) -> C::Error
+where
+    C: Context,
+{
+    cx.message(format_args!(
+        "Cannot encode the float `{value}` since JSON has no representation for it"
+    ))
+}
+
 macro_rules! encode_float {
     ($slf:ident, $value:ident) => {{
         if !$value.is_finite() {
-            return Err($slf.cx.message(format_args!(
-                "Cannot encode the float `{}` since JSON has no representation for it",
-                $value
-            )));
+            return Err(non_finite_float($slf.cx, &$value));
         }
 
         let mut buffer = ryu::Buffer::new();

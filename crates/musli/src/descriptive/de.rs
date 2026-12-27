@@ -65,70 +65,9 @@ where
     M: 'static,
 {
     /// Skip over any sequences of values.
-    pub(crate) fn skip_any(mut self) -> Result<(), C::Error> {
-        let cx = self.cx;
-        let mut remaining = 1usize;
-
-        // Lengths are decoded from the input, so they cannot be trusted to be
-        // anywhere near the amount of data which is actually available.
-        macro_rules! reserve {
-            ($expr:expr) => {
-                match Option::and_then($expr, |n| remaining.checked_add(n)) {
-                    Some(value) => remaining = value,
-                    None => {
-                        return Err(cx.message("Overflow while skipping over value"));
-                    }
-                }
-            };
-        }
-
-        while remaining > 0 {
-            let tag = Tag::from_byte(self.reader.read_byte(self.cx)?);
-
-            match tag.kind() {
-                Kind::Number => {
-                    _ = c::decode::<_, _, u128>(self.cx, self.reader.borrow_mut())?;
-                }
-                Kind::Mark => match tag.mark() {
-                    Mark::Variant => {
-                        reserve!(Some(2));
-                    }
-                    Mark::Some => {
-                        reserve!(Some(1));
-                    }
-                    Mark::Char => {
-                        _ = c::decode::<_, _, u32>(self.cx, self.reader.borrow_mut())?;
-                    }
-                    _ => {}
-                },
-                Kind::Bytes | Kind::String => {
-                    let len = if let Some(len) = tag.data() {
-                        len as usize
-                    } else {
-                        crate::int::decode_usize::<_, _, OPT>(self.cx, self.reader.borrow_mut())?
-                    };
-
-                    self.reader.skip(self.cx, len)?;
-                }
-                Kind::Sequence => {
-                    let len = self.decode_len(tag)?;
-                    reserve!(Some(len));
-                }
-                Kind::Map => {
-                    let len = self.decode_len(tag)?;
-                    reserve!(len.checked_mul(2));
-                }
-                kind => {
-                    return Err(self
-                        .cx
-                        .message(format_args!("Cannot skip over kind {kind:?}")));
-                }
-            }
-
-            remaining -= 1;
-        }
-
-        Ok(())
+    #[inline]
+    pub(crate) fn skip_any(self) -> Result<(), C::Error> {
+        skip_any::<OPT, _, _>(self.cx, self.reader)
     }
 
     // Standard function for decoding a pair sequence.
@@ -167,11 +106,7 @@ where
 
     #[inline]
     fn decode_len(&mut self, tag: Tag) -> Result<usize, C::Error> {
-        if let Some(len) = tag.data() {
-            Ok(len as usize)
-        } else {
-            crate::int::decode_usize::<_, _, OPT>(self.cx, self.reader.borrow_mut())
-        }
+        decode_len::<OPT, _, _>(self.cx, self.reader.borrow_mut(), tag)
     }
 
     /// Decode the length of a prefix.
@@ -187,6 +122,80 @@ where
             )),
         }
     }
+}
+
+#[inline]
+fn decode_len<'de, const OPT: Options, R, C>(cx: C, reader: R, tag: Tag) -> Result<usize, C::Error>
+where
+    R: Reader<'de>,
+    C: Context,
+{
+    if let Some(len) = tag.data() {
+        Ok(len as usize)
+    } else {
+        crate::int::decode_usize::<_, _, OPT>(cx, reader)
+    }
+}
+
+/// Skip over any self-descriptive value without depending on the decoding mode `M`.
+fn skip_any<'de, const OPT: Options, R, C>(cx: C, mut reader: R) -> Result<(), C::Error>
+where
+    R: Reader<'de>,
+    C: Context,
+{
+    let mut remaining = 1usize;
+
+    macro_rules! reserve {
+        ($expr:expr) => {
+            match Option::and_then($expr, |n| remaining.checked_add(n)) {
+                Some(value) => remaining = value,
+                None => {
+                    return Err(cx.message("Overflow while skipping over value"));
+                }
+            }
+        };
+    }
+
+    while remaining > 0 {
+        let tag = Tag::from_byte(reader.read_byte(cx)?);
+
+        match tag.kind() {
+            Kind::Number => {
+                _ = c::decode::<_, _, u128>(cx, reader.borrow_mut())?;
+            }
+            Kind::Mark => match tag.mark() {
+                Mark::Variant => {
+                    reserve!(Some(2));
+                }
+                Mark::Some => {
+                    reserve!(Some(1));
+                }
+                Mark::Char => {
+                    _ = c::decode::<_, _, u32>(cx, reader.borrow_mut())?;
+                }
+                _ => {}
+            },
+            Kind::Bytes | Kind::String => {
+                let len = decode_len::<OPT, _, _>(cx, reader.borrow_mut(), tag)?;
+                reader.skip(cx, len)?;
+            }
+            Kind::Sequence => {
+                let len = decode_len::<OPT, _, _>(cx, reader.borrow_mut(), tag)?;
+                reserve!(Some(len));
+            }
+            Kind::Map => {
+                let len = decode_len::<OPT, _, _>(cx, reader.borrow_mut(), tag)?;
+                reserve!(len.checked_mul(2));
+            }
+            kind => {
+                return Err(cx.message(format_args!("Cannot skip over kind {kind:?}")));
+            }
+        }
+
+        remaining -= 1;
+    }
+
+    Ok(())
 }
 
 /// A length-prefixed decode wrapper.

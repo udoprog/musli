@@ -66,111 +66,9 @@ where
     /// This is iterative so that deeply nested input cannot overflow the
     /// stack. It accepts the same grammar as decoding through
     /// [`JsonSequenceDecoder`] and [`JsonObjectDecoder`] does.
-    pub(crate) fn skip_any(mut self) -> Result<(), C::Error> {
-        let cx = self.cx;
-        let mut nesting = Nesting::new(cx.alloc());
-        // Whether we are at the first entry of the innermost container, which is
-        // the only one not preceded by a comma.
-        let mut first;
-
-        'value: loop {
-            self.parser.skip_whitespace(cx);
-            let start = cx.mark();
-
-            match self.parser.lex(cx) {
-                Token::OpenBrace => {
-                    self.parser.skip(cx, 1)?;
-                    nesting.push(true).map_err(cx.map())?;
-                    first = true;
-                }
-                Token::OpenBracket => {
-                    self.parser.skip(cx, 1)?;
-                    nesting.push(false).map_err(cx.map())?;
-                    first = true;
-                }
-                Token::Null => {
-                    self.parser.parse_exact(cx, "null")?;
-                    first = false;
-                }
-                Token::True => {
-                    self.parser.parse_exact(cx, "true")?;
-                    first = false;
-                }
-                Token::False => {
-                    self.parser.parse_exact(cx, "false")?;
-                    first = false;
-                }
-                Token::Number => {
-                    number::skip_number(cx, self.parser.borrow_mut())?;
-                    first = false;
-                }
-                Token::String => {
-                    // Skip over opening quote.
-                    self.parser.skip(cx, 1)?;
-                    self.parser.skip_string_inner(cx)?;
-                    first = false;
-                }
-                actual => {
-                    return Err(
-                        cx.message_at(&start, format_args!("Expected value, found {actual}"))
-                    );
-                }
-            }
-
-            // Find the next value in the enclosing containers, closing the ones
-            // that end along the way.
-            while let Some(is_object) = nesting.last() {
-                let token = self.parser.lex(cx);
-
-                if matches!(
-                    (is_object, token),
-                    (true, Token::CloseBrace) | (false, Token::CloseBracket)
-                ) {
-                    self.parser.skip(cx, 1)?;
-                    nesting.pop();
-                    first = false;
-                    continue;
-                }
-
-                if !first {
-                    if !matches!(token, Token::Comma) {
-                        let end = if is_object { '}' } else { ']' };
-
-                        return Err(cx.message(format_args!(
-                            "Expected `,` or closing `{end}`, but found {token}"
-                        )));
-                    }
-
-                    self.parser.skip(cx, 1)?;
-                }
-
-                if is_object {
-                    let token = self.parser.lex(cx);
-
-                    if !matches!(token, Token::String) {
-                        return Err(
-                            cx.message(format_args!("Expected object key, but found {token}"))
-                        );
-                    }
-
-                    // Skip over the key and its opening quote.
-                    self.parser.skip(cx, 1)?;
-                    self.parser.skip_string_inner(cx)?;
-
-                    let actual = self.parser.lex(cx);
-
-                    if !matches!(actual, Token::Colon) {
-                        return Err(cx.message(format_args!("Expected colon `:`, was {actual}")));
-                    }
-
-                    self.parser.skip(cx, 1)?;
-                }
-
-                continue 'value;
-            }
-
-            return Ok(());
-        }
+    #[inline]
+    pub(crate) fn skip_any(self) -> Result<(), C::Error> {
+        skip_any(self.cx, self.parser)
     }
 
     #[inline]
@@ -186,6 +84,113 @@ where
     #[inline]
     fn parse_null(mut self) -> Result<(), C::Error> {
         self.parser.parse_exact(self.cx, "null")
+    }
+}
+
+/// Skip over any JSON value without depending on the decoding mode `M`.
+fn skip_any<'de, P, C>(cx: C, mut parser: P) -> Result<(), C::Error>
+where
+    P: Parser<'de>,
+    C: Context,
+{
+    let mut nesting = Nesting::new(cx.alloc());
+    // Whether we are at the first entry of the innermost container, which is
+    // the only one not preceded by a comma.
+    let mut first;
+
+    'value: loop {
+        parser.skip_whitespace(cx);
+        let start = cx.mark();
+
+        match parser.lex(cx) {
+            Token::OpenBrace => {
+                parser.skip(cx, 1)?;
+                nesting.push(true).map_err(cx.map())?;
+                first = true;
+            }
+            Token::OpenBracket => {
+                parser.skip(cx, 1)?;
+                nesting.push(false).map_err(cx.map())?;
+                first = true;
+            }
+            Token::Null => {
+                parser.parse_exact(cx, "null")?;
+                first = false;
+            }
+            Token::True => {
+                parser.parse_exact(cx, "true")?;
+                first = false;
+            }
+            Token::False => {
+                parser.parse_exact(cx, "false")?;
+                first = false;
+            }
+            Token::Number => {
+                number::skip_number(cx, parser.borrow_mut())?;
+                first = false;
+            }
+            Token::String => {
+                // Skip over opening quote.
+                parser.skip(cx, 1)?;
+                parser.skip_string_inner(cx)?;
+                first = false;
+            }
+            actual => {
+                return Err(cx.message_at(&start, format_args!("Expected value, found {actual}")));
+            }
+        }
+
+        // Find the next value in the enclosing containers, closing the ones
+        // that end along the way.
+        while let Some(is_object) = nesting.last() {
+            let token = parser.lex(cx);
+
+            if matches!(
+                (is_object, token),
+                (true, Token::CloseBrace) | (false, Token::CloseBracket)
+            ) {
+                parser.skip(cx, 1)?;
+                nesting.pop();
+                first = false;
+                continue;
+            }
+
+            if !first {
+                if !matches!(token, Token::Comma) {
+                    let end = if is_object { '}' } else { ']' };
+
+                    return Err(cx.message(format_args!(
+                        "Expected `,` or closing `{end}`, but found {token}"
+                    )));
+                }
+
+                parser.skip(cx, 1)?;
+            }
+
+            if is_object {
+                let token = parser.lex(cx);
+
+                if !matches!(token, Token::String) {
+                    return Err(cx.message(format_args!("Expected object key, but found {token}")));
+                }
+
+                // Skip over the key and its opening quote.
+                parser.skip(cx, 1)?;
+                parser.skip_string_inner(cx)?;
+
+                let actual = parser.lex(cx);
+
+                if !matches!(actual, Token::Colon) {
+                    return Err(cx.message(format_args!("Expected colon `:`, was {actual}")));
+                }
+
+                parser.skip(cx, 1)?;
+            }
+
+            continue 'value;
+        }
+
+        return Ok(());
     }
 }
 

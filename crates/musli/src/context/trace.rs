@@ -803,6 +803,8 @@ where
 ///
 /// An empty path is left out, and so is a range of `0..0`, since decoders
 /// which do not read from a buffer of input never advance the position.
+#[cold]
+#[inline(never)]
 fn format_traced<A>(
     f: &mut fmt::Formatter<'_>,
     path: &[Step<A>],
@@ -814,16 +816,30 @@ where
     A: Allocator,
 {
     if !path.is_empty() || cap > 0 {
-        write!(f, "{}: ", FormatPath::new(path, cap))?;
+        fmt::Display::fmt(&FormatPath::new(path, cap), f)?;
+        f.write_str(": ")?;
     }
 
     message.fmt(f)?;
+    format_range(f, range, true)
+}
 
+#[cold]
+#[inline(never)]
+fn format_range(
+    f: &mut fmt::Formatter<'_>,
+    range: &Range<usize>,
+    leading_space: bool,
+) -> fmt::Result {
     if range.start != 0 || range.end != 0 {
+        if leading_space {
+            f.write_str(" ")?;
+        }
+
         if range.start == range.end {
-            write!(f, " (at byte {})", range.start)?;
+            write!(f, "(at byte {})", range.start)?;
         } else {
-            write!(f, " (at bytes {}-{})", range.start, range.end)?;
+            write!(f, "(at bytes {}-{})", range.start, range.end)?;
         }
     }
 
@@ -934,21 +950,8 @@ where
     /// Formats the path, followed by the position if there is one.
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", FormatPath::new(self.path, self.cap))?;
-
-        if self.range.start != 0 || self.range.end != 0 {
-            if !self.is_root() {
-                write!(f, " ")?;
-            }
-
-            if self.range.start == self.range.end {
-                write!(f, "(at byte {})", self.range.start)?;
-            } else {
-                write!(f, "(at bytes {}-{})", self.range.start, self.range.end)?;
-            }
-        }
-
-        Ok(())
+        fmt::Display::fmt(&FormatPath::new(self.path, self.cap), f)?;
+        format_range(f, &self.range, !self.is_root())
     }
 }
 
@@ -1000,6 +1003,130 @@ where
     Key(String<A>),
 }
 
+impl<A> Step<A>
+where
+    A: Allocator,
+{
+    #[inline]
+    fn as_ref(&self) -> StepRef<'_> {
+        match self {
+            Step::Struct(name) => StepRef::Struct(name),
+            Step::Enum(name) => StepRef::Enum(name),
+            Step::Variant(name) => StepRef::Variant(name),
+            Step::Named(name) => StepRef::Named(name),
+            Step::Unnamed(index) => StepRef::Unnamed(*index),
+            Step::Index(index) => StepRef::Index(*index),
+            Step::Key(key) => StepRef::Key(key.as_str()),
+        }
+    }
+}
+
+enum StepRef<'a> {
+    Struct(&'static str),
+    Enum(&'static str),
+    Variant(&'static str),
+    Named(&'static str),
+    Unnamed(u32),
+    Index(usize),
+    Key(&'a str),
+}
+
+struct FormatPathState {
+    has_type: bool,
+    has_field: bool,
+    level: usize,
+}
+
+#[cold]
+#[inline(never)]
+fn format_step(
+    state: &mut FormatPathState,
+    step: StepRef<'_>,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    match step {
+        StepRef::Struct(name) => {
+            if take(&mut state.has_field) {
+                f.write_str(" = ")?;
+            }
+
+            f.write_str(name)?;
+            state.has_type = true;
+        }
+        StepRef::Enum(name) => {
+            if take(&mut state.has_field) {
+                f.write_str(" = ")?;
+            }
+
+            f.write_str(name)?;
+            f.write_str("::")?;
+        }
+        StepRef::Variant(name) => {
+            if take(&mut state.has_field) {
+                f.write_str(" = ")?;
+            }
+
+            f.write_str(name)?;
+            state.has_type = true;
+        }
+        StepRef::Named(name) => {
+            if take(&mut state.has_type) {
+                f.write_str(" { ")?;
+                state.level += 1;
+            }
+
+            f.write_str(".")?;
+            f.write_str(name)?;
+            state.has_field = true;
+        }
+        StepRef::Unnamed(index) => {
+            if take(&mut state.has_type) {
+                f.write_str(" { ")?;
+                state.level += 1;
+            }
+
+            write!(f, ".{index}")?;
+            state.has_field = true;
+        }
+        StepRef::Index(index) => {
+            if take(&mut state.has_type) {
+                f.write_str(" { ")?;
+                state.level += 1;
+            }
+
+            write!(f, "[{index}]")?;
+            state.has_field = true;
+        }
+        StepRef::Key(key) => {
+            if take(&mut state.has_type) {
+                f.write_str(" { ")?;
+                state.level += 1;
+            }
+
+            write!(f, "[{key}]")?;
+            state.has_field = true;
+        }
+    }
+
+    Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn finish_path(level: usize, cap: usize, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    for _ in 0..level {
+        f.write_str(" }")?;
+    }
+
+    match cap {
+        0 => {}
+        1 => f.write_str(" .. *one capped step*")?,
+        n => write!(f, " .. *{n} capped steps*")?,
+    }
+
+    Ok(())
+}
+
 struct FormatPath<'a, A>
 where
     A: Allocator,
@@ -1022,86 +1149,19 @@ impl<A> fmt::Display for FormatPath<'_, A>
 where
     A: Allocator,
 {
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut has_type = false;
-        let mut has_field = false;
-        let mut level = 0;
+        let mut state = FormatPathState {
+            has_type: false,
+            has_field: false,
+            level: 0,
+        };
 
         for step in self.path {
-            match step {
-                Step::Struct(name) => {
-                    if take(&mut has_field) {
-                        write!(f, " = ")?;
-                    }
-
-                    write!(f, "{name}")?;
-                    has_type = true;
-                }
-                Step::Enum(name) => {
-                    if take(&mut has_field) {
-                        write!(f, " = ")?;
-                    }
-
-                    write!(f, "{name}::")?;
-                }
-                Step::Variant(name) => {
-                    if take(&mut has_field) {
-                        write!(f, " = ")?;
-                    }
-
-                    write!(f, "{name}")?;
-                    has_type = true;
-                }
-                Step::Named(name) => {
-                    if take(&mut has_type) {
-                        write!(f, " {{ ")?;
-                        level += 1;
-                    }
-
-                    write!(f, ".{name}")?;
-                    has_field = true;
-                }
-                Step::Unnamed(index) => {
-                    if take(&mut has_type) {
-                        write!(f, " {{ ")?;
-                        level += 1;
-                    }
-
-                    write!(f, ".{index}")?;
-                    has_field = true;
-                }
-                Step::Index(index) => {
-                    if take(&mut has_type) {
-                        write!(f, " {{ ")?;
-                        level += 1;
-                    }
-
-                    write!(f, "[{index}]")?;
-                    has_field = true;
-                }
-                Step::Key(key) => {
-                    if take(&mut has_type) {
-                        write!(f, " {{ ")?;
-                        level += 1;
-                    }
-
-                    write!(f, "[{key}]")?;
-                    has_field = true;
-                }
-            }
+            format_step(&mut state, step.as_ref(), f)?;
         }
 
-        for _ in 0..level {
-            write!(f, " }}")?;
-        }
-
-        match self.cap {
-            0 => {}
-            1 => write!(f, " .. *one capped step*")?,
-            n => write!(f, " .. *{n} capped steps*")?,
-        }
-
-        Ok(())
+        finish_path(state.level, self.cap, f)
     }
 }
