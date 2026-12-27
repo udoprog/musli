@@ -1144,7 +1144,7 @@ impl TagEntry<'_> {
     /// Test if the key has another type than the names of the fields in `st`,
     /// in which case it cannot be decoded as one of them.
     fn differs_from(&self, st: &Body<'_>) -> bool {
-        self.tag.ty != st.name.ty
+        self.tag.ty.to_token_stream().to_string() != st.name.ty.to_token_stream().to_string()
     }
 }
 

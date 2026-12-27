@@ -6,8 +6,9 @@ publish = false
 [lib]
 proc-macro = true
 path = "src/lib.rs"
+test = false
 
 [dependencies]
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
-syn = { version = "3.0.10", features = ["full", "extra-traits"] }
+syn = { version = "3.0.10", features = ["full"] }

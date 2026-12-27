@@ -17,8 +17,9 @@ categories = ["network-programming", "web-programming::websocket"]
 [lib]
 proc-macro = true
 path = "src/lib.rs"
+test = false
 
 [dependencies]
 proc-macro2 = "1.0.107"
 quote = { version = "1.0.47", default-features = false }
-syn = { version = "3.0.10", features = ["full", "extra-traits"] }
+syn = { version = "3.0.10" }

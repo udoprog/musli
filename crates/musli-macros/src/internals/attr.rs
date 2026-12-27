@@ -18,12 +18,39 @@ use super::build;
 use super::mode::ModePath;
 use super::{Ctxt, ImportedMethod, Mode, NameAll};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum ModeKind {
     Binary,
     Text,
     /// A custom mode, which is identified by its path as it is written.
     Custom(syn::Path),
+}
+
+impl PartialEq for ModeKind {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Binary, Self::Binary) | (Self::Text, Self::Text) => true,
+            (Self::Custom(a), Self::Custom(b)) => {
+                a.to_token_stream().to_string() == b.to_token_stream().to_string()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ModeKind {}
+
+impl fmt::Debug for ModeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Binary => f.write_str("Binary"),
+            Self::Text => f.write_str("Text"),
+            Self::Custom(path) => f
+                .debug_tuple("Custom")
+                .field(&path.to_token_stream().to_string())
+                .finish(),
+        }
+    }
 }
 
 impl ModeKind {
@@ -36,10 +63,19 @@ impl ModeKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ModeIdent {
     pub(crate) path: syn::Path,
     pub(crate) kind: ModeKind,
+}
+
+impl fmt::Debug for ModeIdent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModeIdent")
+            .field("path", &self.path.to_token_stream().to_string())
+            .field("kind", &self.kind)
+            .finish()
+    }
 }
 
 impl ModeIdent {

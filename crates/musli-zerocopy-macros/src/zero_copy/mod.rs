@@ -653,7 +653,7 @@ fn build_field_exhaustive_pattern<const N: usize>(
     steps: [syn::Ident; N],
     output: &Fields<'_>,
     fields: &syn::Fields,
-) -> syn::Pat {
+) -> TokenStream {
     let mut path = syn::Path {
         leading_colon: None,
         segments: syn::punctuated::Punctuated::default(),
@@ -665,49 +665,32 @@ fn build_field_exhaustive_pattern<const N: usize>(
 
     match fields {
         syn::Fields::Named(named) => {
-            let mut fields = syn::punctuated::Punctuated::new();
+            let mut inner = TokenStream::new();
 
             for member in &output.exhaustive {
-                fields.push(syn::FieldPat {
-                    attrs: Vec::new(),
-                    member: member.clone(),
-                    colon_token: None,
-                    pat: Box::new(syn::Pat::Verbatim(quote!(#member))),
-                });
+                inner.extend(quote!(#member,));
             }
 
-            syn::Pat::Struct(syn::PatStruct {
-                attrs: Vec::new(),
-                qself: None,
-                path: path.clone(),
-                brace_token: named.brace_token,
-                fields,
-                rest: None,
-            })
+            let mut tokens = quote!(#path);
+            named.brace_token.surround(&mut tokens, |out| {
+                out.extend(inner);
+            });
+            tokens
         }
         syn::Fields::Unnamed(unnamed) => {
-            let mut elems = syn::punctuated::Punctuated::new();
+            let mut inner = TokenStream::new();
 
             for _ in &output.exhaustive {
-                elems.push(syn::Pat::Wild(syn::PatWild {
-                    attrs: Vec::new(),
-                    underscore_token: <syn::Token![_]>::default(),
-                }));
+                inner.extend(quote!(_,));
             }
 
-            syn::Pat::TupleStruct(syn::PatTupleStruct {
-                attrs: Vec::new(),
-                qself: None,
-                path: path.clone(),
-                paren_token: unnamed.paren_token,
-                elems,
-            })
+            let mut tokens = quote!(#path);
+            unnamed.paren_token.surround(&mut tokens, |out| {
+                out.extend(inner);
+            });
+            tokens
         }
-        syn::Fields::Unit => syn::Pat::Path(syn::ExprPath {
-            attrs: Vec::new(),
-            qself: None,
-            path: path.clone(),
-        }),
+        syn::Fields::Unit => quote!(#path),
     }
 }
 
