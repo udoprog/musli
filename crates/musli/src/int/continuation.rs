@@ -77,3 +77,35 @@ where
 
     Ok(())
 }
+
+/// Force-inlined variant of [`encode`] for hot integer encoding paths in
+/// release builds.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn encode_inline<C, W, T>(cx: C, mut w: W, mut value: T) -> Result<(), C::Error>
+where
+    C: Context,
+    W: Writer,
+    T: int::Unsigned,
+{
+    let mut b = value.as_byte();
+
+    if value < T::from_byte(CONT_BYTE) {
+        w.write_byte(cx, b)?;
+        return Ok(());
+    }
+
+    loop {
+        value = value >> 7;
+
+        if value.is_zero() {
+            w.write_byte(cx, b & MASK_BYTE)?;
+            break;
+        }
+
+        w.write_byte(cx, b | CONT_BYTE)?;
+        b = value.as_byte();
+    }
+
+    Ok(())
+}

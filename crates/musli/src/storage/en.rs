@@ -162,72 +162,86 @@ where
         self.encode_u32(value as u32)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u8(mut self, value: u8) -> Result<(), Self::Error> {
         self.writer.write_byte(self.cx, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u16(mut self, value: u16) -> Result<(), Self::Error> {
         crate::int::encode_unsigned::<_, _, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u32(mut self, value: u32) -> Result<(), Self::Error> {
         crate::int::encode_unsigned::<_, _, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u64(mut self, value: u64) -> Result<(), Self::Error> {
         crate::int::encode_unsigned::<_, _, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u128(mut self, value: u128) -> Result<(), Self::Error> {
         crate::int::encode_unsigned::<_, _, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i8(self, value: i8) -> Result<(), Self::Error> {
         self.encode_u8(value as u8)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i16(mut self, value: i16) -> Result<(), Self::Error> {
         crate::int::encode_signed::<_, _, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i32(mut self, value: i32) -> Result<(), Self::Error> {
         crate::int::encode_signed::<_, _, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i64(mut self, value: i64) -> Result<(), Self::Error> {
         crate::int::encode_signed::<_, _, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i128(mut self, value: i128) -> Result<(), Self::Error> {
         crate::int::encode_signed::<_, _, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_f32(self, value: f32) -> Result<(), Self::Error> {
         self.encode_u32(value.to_bits())
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_f64(self, value: f64) -> Result<(), Self::Error> {
         self.encode_u64(value.to_bits())
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_usize(mut self, value: usize) -> Result<(), Self::Error> {
-        crate::int::encode_usize::<_, _, OPT>(self.cx, self.writer.borrow_mut(), value)
+        crate::int::encode_usize_inline::<_, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_isize(mut self, value: isize) -> Result<(), Self::Error> {
         crate::int::encode_isize::<_, _, OPT>(self.cx, self.writer.borrow_mut(), value)
     }
@@ -407,7 +421,8 @@ where
         unsafe { encode_packed_slices(self.writer.borrow_mut(), self.cx, slices) }
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn finish_sequence(self) -> Result<(), Self::Error> {
         if PACK {
             self.writer.finish_pack(self.cx)?;

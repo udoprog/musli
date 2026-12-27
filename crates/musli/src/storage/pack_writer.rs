@@ -65,7 +65,8 @@ impl PackState {
     }
 
     /// Account for what has been written since the last optional value.
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn settle<C, W>(&self, cx: C, writer: &W) -> Result<State, C::Error>
     where
         C: Context,
@@ -131,7 +132,8 @@ where
 
     /// Check what the pack which ends here has written, so that an error is
     /// reported where it belongs.
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn finish_pack<C>(&self, cx: C) -> Result<(), C::Error>
     where
         C: Context,

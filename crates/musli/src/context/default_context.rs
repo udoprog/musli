@@ -520,23 +520,12 @@ where
     where
         M: fmt::Display,
     {
-        #[cold]
-        #[inline(never)]
-        fn inner<A, T, C>(cx: &DefaultContext<A, T, C>, message: &dyn fmt::Display) -> C::Error
-        where
-            A: Allocator,
-            T: TraceMode,
-            C: ErrorMode<A>,
-        {
-            cx.trace.message(cx.alloc, &message);
+        self.trace.message(self.alloc, &message);
 
-            match cx.trace.location(None) {
-                Some(location) => cx.capture.traced_message(cx.alloc, message, &location),
-                None => cx.capture.message(cx.alloc, message),
-            }
+        match self.trace.location(None) {
+            Some(location) => self.capture.traced_message(self.alloc, message, &location),
+            None => self.capture.message(self.alloc, message),
         }
-
-        inner(self, &message)
     }
 
     #[inline]
@@ -544,27 +533,12 @@ where
     where
         M: fmt::Display,
     {
-        #[cold]
-        #[inline(never)]
-        fn inner<A, T, C>(
-            cx: &DefaultContext<A, T, C>,
-            mark: &DefaultMark<<T::Impl<A> as TraceImpl<A>>::Mark>,
-            message: &dyn fmt::Display,
-        ) -> C::Error
-        where
-            A: Allocator,
-            T: TraceMode,
-            C: ErrorMode<A>,
-        {
-            cx.trace.message_at(cx.alloc, &mark.trace, &message);
+        self.trace.message_at(self.alloc, &mark.trace, &message);
 
-            match cx.trace.location(Some(&mark.trace)) {
-                Some(location) => cx.capture.traced_message(cx.alloc, message, &location),
-                None => cx.capture.message(cx.alloc, message),
-            }
+        match self.trace.location(Some(&mark.trace)) {
+            Some(location) => self.capture.traced_message(self.alloc, message, &location),
+            None => self.capture.message(self.alloc, message),
         }
-
-        inner(self, mark, &message)
     }
 
     #[inline]

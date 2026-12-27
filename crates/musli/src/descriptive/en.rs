@@ -187,72 +187,86 @@ where
         c::encode(self.cx, self.writer.borrow_mut(), value as u32)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u8(mut self, value: u8) -> Result<(), Self::Error> {
         encode_typed_unsigned(self.cx, self.writer.borrow_mut(), U8, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u16(mut self, value: u16) -> Result<(), Self::Error> {
         encode_typed_unsigned(self.cx, self.writer.borrow_mut(), U16, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u32(mut self, value: u32) -> Result<(), Self::Error> {
         encode_typed_unsigned(self.cx, self.writer.borrow_mut(), U32, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u64(mut self, value: u64) -> Result<(), Self::Error> {
         encode_typed_unsigned(self.cx, self.writer.borrow_mut(), U64, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_u128(mut self, value: u128) -> Result<(), Self::Error> {
         encode_typed_unsigned(self.cx, self.writer.borrow_mut(), U128, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i8(mut self, value: i8) -> Result<(), Self::Error> {
         encode_typed_signed(self.cx, self.writer.borrow_mut(), I8, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i16(mut self, value: i16) -> Result<(), Self::Error> {
         encode_typed_signed(self.cx, self.writer.borrow_mut(), I16, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i32(mut self, value: i32) -> Result<(), Self::Error> {
         encode_typed_signed(self.cx, self.writer.borrow_mut(), I32, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i64(mut self, value: i64) -> Result<(), Self::Error> {
         encode_typed_signed(self.cx, self.writer.borrow_mut(), I64, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_i128(mut self, value: i128) -> Result<(), Self::Error> {
         encode_typed_signed(self.cx, self.writer.borrow_mut(), I128, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_f32(mut self, value: f32) -> Result<(), Self::Error> {
         encode_typed_unsigned(self.cx, self.writer.borrow_mut(), F32, value.to_bits())
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_f64(mut self, value: f64) -> Result<(), Self::Error> {
         encode_typed_unsigned(self.cx, self.writer.borrow_mut(), F64, value.to_bits())
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_usize(mut self, value: usize) -> Result<(), Self::Error> {
         encode_typed_unsigned(self.cx, self.writer.borrow_mut(), USIZE, value)
     }
 
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn encode_isize(mut self, value: isize) -> Result<(), Self::Error> {
         encode_typed_signed(self.cx, self.writer.borrow_mut(), ISIZE, value)
     }

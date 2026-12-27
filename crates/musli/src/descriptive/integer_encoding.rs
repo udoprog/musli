@@ -8,7 +8,8 @@ use crate::{Context, Reader, Writer};
 
 use super::tag::{F32, F64, Kind, NumberKind, Tag};
 
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_typed_unsigned<C, W, T>(
     cx: C,
     writer: W,
@@ -23,7 +24,8 @@ where
     encode_typed(cx, writer, bits, value)
 }
 
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_typed_signed<C, W, T>(
     cx: C,
     writer: W,
@@ -38,7 +40,8 @@ where
     encode_typed(cx, writer, bits, zig::encode(value))
 }
 
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn encode_typed<C, W, T>(cx: C, mut writer: W, bits: u8, value: T) -> Result<(), C::Error>
 where
     C: Context,
@@ -46,7 +49,7 @@ where
     T: Unsigned,
 {
     writer.write_byte(cx, Tag::new(Kind::Number, bits).byte())?;
-    c::encode(cx, writer, value)
+    c::encode_inline(cx, writer, value)
 }
 
 /// Decode any kind of number as an unsigned integer.

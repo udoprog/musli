@@ -357,7 +357,8 @@ macro_rules! impl_number {
         impl<M> Encode<M> for $ty {
             const IS_BITWISE_ENCODE: bool = true;
 
-            #[inline]
+            #[cfg_attr(debug_assertions, inline)]
+            #[cfg_attr(not(debug_assertions), inline(always))]
             fn encode<E>(&self, encoder: E) -> Result<(), E::Error>
             where
                 E: Encoder,

@@ -348,7 +348,8 @@ pub mod __priv {
     }
 
     /// Begin encoding a named struct field into a map encoder without a per-field closure.
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn begin_named_field<'a, E, K>(
         map: &'a mut E,
         field: &'static str,
@@ -365,7 +366,8 @@ pub mod __priv {
     }
 
     /// Begin encoding an unnamed struct field into a map encoder without a per-field closure.
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn begin_unnamed_field<'a, E, K>(
         map: &'a mut E,
         index: u32,
@@ -382,7 +384,8 @@ pub mod __priv {
     }
 
     /// Finish encoding a struct field entry and leave its tracing scope.
-    #[inline]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn end_field<E>(entry: E) -> Result<(), E::Error>
     where
         E: EntryEncoder,

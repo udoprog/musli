@@ -43,7 +43,8 @@ where
 }
 
 /// Governs how usize lengths are encoded into a [`Writer`].
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_length<C, W, const OPT: Options>(
     cx: C,
     mut writer: W,
@@ -87,7 +88,8 @@ where
 /// has to be narrowed as a signed value rather than reinterpreted as a `usize`
 /// at the width of the host. The framing is identical, so skipping over the
 /// value does not have to care which of the two wrote it.
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_isize<C, W, const OPT: Options>(
     cx: C,
     mut writer: W,
@@ -222,7 +224,8 @@ where
 }
 
 /// Governs how unsigned integers are encoded into a [`Writer`].
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_unsigned<C, W, T, const OPT: Options>(
     cx: C,
     mut writer: W,
@@ -288,7 +291,8 @@ where
 }
 
 /// Governs how signed integers are encoded into a [`Writer`].
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_signed<C, W, T, const OPT: Options>(
     cx: C,
     writer: W,

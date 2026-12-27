@@ -4,7 +4,8 @@ use crate::int::{Signed, Unsigned, UnsignedOps};
 use crate::{Context, Options, Reader, Writer};
 
 /// Governs how unsigned integers are encoded into a [`Writer`].
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_unsigned<C, W, T, const OPT: Options>(
     cx: C,
     writer: W,
@@ -16,7 +17,7 @@ where
     T: Unsigned + UnsignedOps,
 {
     match crate::options::integer::<OPT>() {
-        crate::options::Integer::Variable => c::encode(cx, writer, value),
+        crate::options::Integer::Variable => c::encode_inline(cx, writer, value),
         crate::options::Integer::Fixed => {
             let bo = crate::options::byteorder::<OPT>();
             value.write_bytes(cx, writer, bo)
@@ -46,7 +47,8 @@ where
 }
 
 /// Governs how signed integers are encoded into a [`Writer`].
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_signed<C, W, T, const OPT: Options>(
     cx: C,
     writer: W,
@@ -59,7 +61,7 @@ where
     T::Unsigned: UnsignedOps,
 {
     match crate::options::integer::<OPT>() {
-        crate::options::Integer::Variable => c::encode(cx, writer, zig::encode(value)),
+        crate::options::Integer::Variable => c::encode_inline(cx, writer, zig::encode(value)),
         crate::options::Integer::Fixed => {
             let bo = crate::options::byteorder::<OPT>();
             value.unsigned().write_bytes(cx, writer, bo)
@@ -92,7 +94,8 @@ where
 }
 
 /// Governs how usize lengths are encoded into a [`Writer`].
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_usize<C, W, const OPT: Options>(
     cx: C,
     writer: W,
@@ -122,12 +125,46 @@ where
     }
 }
 
+/// Force-inlined variant of [`encode_usize`] for hot integer encoding paths in
+/// release builds.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn encode_usize_inline<C, W, const OPT: Options>(
+    cx: C,
+    writer: W,
+    value: usize,
+) -> Result<(), C::Error>
+where
+    C: Context,
+    W: Writer,
+{
+    match crate::options::length::<OPT>() {
+        crate::options::Width::Variable => c::encode_inline(cx, writer, value),
+        width => {
+            let bo = crate::options::byteorder::<OPT>();
+
+            macro_rules! fixed {
+                ($ty:ty) => {{
+                    let Ok(value) = <$ty>::try_from(value) else {
+                        return Err(cx.message("Size type out of bounds for value type"));
+                    };
+
+                    <$ty as UnsignedOps>::write_bytes(value, cx, writer, bo)
+                }};
+            }
+
+            crate::options::width_arm!(width, fixed)
+        }
+    }
+}
+
 /// Governs how isize values are encoded into a [`Writer`].
 ///
 /// Note that this is separate from [`encode_usize`], since a negative value has
 /// to be narrowed as a signed value rather than reinterpreted as a `usize` at
 /// the width of the host.
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn encode_isize<C, W, const OPT: Options>(
     cx: C,
     writer: W,
@@ -138,7 +175,7 @@ where
     W: Writer,
 {
     match crate::options::length::<OPT>() {
-        crate::options::Width::Variable => c::encode(cx, writer, zig::encode(value)),
+        crate::options::Width::Variable => c::encode_inline(cx, writer, zig::encode(value)),
         width => {
             let bo = crate::options::byteorder::<OPT>();
 
