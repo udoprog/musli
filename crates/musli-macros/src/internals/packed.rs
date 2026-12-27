@@ -204,13 +204,9 @@ pub(crate) fn packed(e: &Build<'_>, st: &Body<'_>) -> TokenStream {
 }
 
 /// Construct constants for a type which is never bitwise.
-pub(crate) fn never(only: Only) -> TokenStream {
-    match only {
-        Only::Encode => quote!(
-            const IS_BITWISE_ENCODE: bool = false;
-        ),
-        Only::Decode => quote!(
-            const IS_BITWISE_DECODE: bool = false;
-        ),
-    }
+///
+/// Both `Encode::IS_BITWISE_ENCODE` and `Decode::IS_BITWISE_DECODE` default to
+/// `false`, so no explicit constant needs to be emitted.
+pub(crate) fn never(_: Only) -> TokenStream {
+    TokenStream::new()
 }

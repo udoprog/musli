@@ -21,6 +21,8 @@ impl ToTokens for Import<'_> {
 #[derive(Clone)]
 pub(crate) struct Tokens<'a> {
     pub(crate) allocator_t: Import<'a>,
+    pub(crate) begin_named_field: Import<'a>,
+    pub(crate) begin_unnamed_field: Import<'a>,
     pub(crate) claimed_t: Import<'a>,
     pub(crate) collect_string: Import<'a>,
     pub(crate) context_t: Import<'a>,
@@ -36,6 +38,7 @@ pub(crate) struct Tokens<'a> {
     pub(crate) encode_packed_t: Import<'a>,
     pub(crate) encode_t: Import<'a>,
     pub(crate) encoder_t: Import<'a>,
+    pub(crate) end_field: Import<'a>,
     pub(crate) entry_decoder_t: Import<'a>,
     pub(crate) entry_encoder_t: Import<'a>,
     pub(crate) fields_builder_t: Import<'a>,
@@ -80,6 +83,8 @@ impl<'a> Tokens<'a> {
 
         Self {
             allocator_t: import!(Allocator),
+            begin_named_field: import!(begin_named_field),
+            begin_unnamed_field: import!(begin_unnamed_field),
             claimed_t: import!(Claimed),
             collect_string: import!(collect_string),
             context_t: import!(Context),
@@ -95,6 +100,7 @@ impl<'a> Tokens<'a> {
             encode_packed_t: import!(EncodePacked),
             encode_t: import!(Encode),
             encoder_t: import!(Encoder),
+            end_field: import!(end_field),
             entry_decoder_t: import!(EntryDecoder),
             entry_encoder_t: import!(EntryEncoder),
             fields_builder_t: import!(FieldsBuilder),

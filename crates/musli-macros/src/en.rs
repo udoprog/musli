@@ -3,7 +3,7 @@ use quote::{ToTokens, quote};
 use syn::Token;
 use syn::punctuated::Punctuated;
 
-use crate::expander::Name;
+use crate::expander::{Name, NameMethod};
 use crate::internals::attr::{EnumTagging, Packing};
 use crate::internals::build::{self, Body, Build, BuildData, Enum, Field, Variant};
 use crate::internals::{ImportedMethod, Only, Result, Tokens};
@@ -50,14 +50,17 @@ pub(crate) fn expand_encode_entry(b: &Build<'_>) -> Result<TokenStream> {
     } = b.tokens;
 
     let packed;
+    let is_packed;
 
     let (body, size_hint) = match &b.data {
         BuildData::Struct(st) => {
             packed = crate::internals::packed(b, st);
+            is_packed = matches!(st.packing, (_, Packing::Packed));
             encode_map(cx, b, st)?
         }
         BuildData::Enum(en) => {
             packed = crate::internals::never(Only::Encode);
+            is_packed = false;
             encode_enum(cx, b, en)?
         }
     };
@@ -115,6 +118,16 @@ pub(crate) fn expand_encode_entry(b: &Build<'_>) -> Result<TokenStream> {
         attributes.push(syn::parse_quote!(#[allow(clippy::just_underscores_and_digits)]));
     }
 
+    let fast_encode = is_packed.then(|| {
+        quote! {
+            let #encoder_var = match #encoder_t::try_fast_encode(#encoder_var, self)? {
+                #try_fast_encode::Ok => return #result::Ok(()),
+                #try_fast_encode::Unsupported(_, #encoder_var) => #encoder_var,
+                _ => return #result::Err(#context_t::message(#ctx_var, "Fast encoding failed")),
+            };
+        }
+    });
+
     Ok(quote! {
         const _: () = {
             #[automatically_derived]
@@ -132,13 +145,7 @@ pub(crate) fn expand_encode_entry(b: &Build<'_>) -> Result<TokenStream> {
                     #e_param: #encoder_t<Mode = #mode_ident>,
                 {
                     let #ctx_var = #encoder_t::cx(&#encoder_var);
-
-                    let #encoder_var = match #encoder_t::try_fast_encode(#encoder_var, self)? {
-                        #try_fast_encode::Ok => return #result::Ok(()),
-                        #try_fast_encode::Unsupported(_, #encoder_var) => #encoder_var,
-                        _ => return #result::Err(#context_t::message(#ctx_var, "Fast encoding failed")),
-                    };
-
+                    #fast_encode
                     #body
                 }
 
@@ -194,8 +201,9 @@ fn encode_default(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
 
     let Tokens {
         encoder_t,
+        map_encoder_t,
         option,
-        result,
+        sequence_encoder_t,
         ..
     } = b.tokens;
 
@@ -217,18 +225,22 @@ fn encode_default(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
         (_, Packing::Packed) => {
             let decls = st.field_tests(b.tokens);
             let encoders = make_encoders(cx, b, st)?;
+            let pack_var = b.cx.ident("pack_encoder");
 
-            encode = quote! {
-                #encoder_t::encode_pack_fn(#encoder_var, move |#encoder_var| {
+            encode = quote! {{
+                let mut #pack_var = #encoder_t::encode_pack(#encoder_var)?;
+                {
+                    let #encoder_var = &mut #pack_var;
                     #(#decls)*
                     #(#encoders)*
-                    #result::Ok(())
-                })?
-            };
+                }
+                #sequence_encoder_t::finish_sequence(#pack_var)?
+            }};
         }
         (_, Packing::Tagged) => {
             let decls = st.field_tests(b.tokens);
             let encoders = make_encoders(cx, b, st)?;
+            let map_var = b.cx.ident("map_encoder");
 
             if st.has_flattened_fields() {
                 let hint_expr = flattened_size_hint_body(b, st, 0);
@@ -238,10 +250,12 @@ fn encode_default(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
                     #(#decls)*
                     let #hint_var: #option<usize> = (|| #hint_expr)();
 
-                    #encoder_t::encode_map_fn(#encoder_var, #hint_var, move |#encoder_var| {
+                    let mut #map_var = #encoder_t::encode_map(#encoder_var, #hint_var)?;
+                    {
+                        let #encoder_var = &mut #map_var;
                         #(#encoders)*
-                        #result::Ok(())
-                    })?
+                    }
+                    #map_encoder_t::finish_map(#map_var)?
                 }};
             } else {
                 let len = length_test(st.unskipped_fields());
@@ -255,10 +269,12 @@ fn encode_default(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
                     #(#decls)*
                     #build_hint
 
-                    #encoder_t::encode_map_fn(#encoder_var, #hint, move |#encoder_var| {
+                    let mut #map_var = #encoder_t::encode_map(#encoder_var, #hint)?;
+                    {
+                        let #encoder_var = &mut #map_var;
                         #(#encoders)*
-                        #result::Ok(())
-                    })?
+                    }
+                    #map_encoder_t::finish_map(#map_var)?
                 }};
             }
         }
@@ -326,10 +342,12 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
     } = cx;
 
     let Tokens {
+        begin_named_field,
+        begin_unnamed_field,
         context_t,
+        end_field,
         entry_encoder_t,
         map_encoder_t,
-        result,
         sequence_encoder_t,
         ..
     } = b.tokens;
@@ -342,6 +360,8 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
     let value_encoder_var = b.cx.ident("value_encoder");
     let field_name_static = b.cx.ident("FIELD_NAME");
     let field_name_expr = st.name.expr(field_name_static.clone());
+    let name_ty = &st.name.ty;
+    let can_use_field_helper = cx.trace && !st.name.is_bytes() && st.name.format_with.is_none();
 
     let mut encoders = Vec::with_capacity(st.all_fields.len());
 
@@ -356,33 +376,6 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
             ..
         } = f;
 
-        let enter = cx.trace.then(|| {
-            let name_type = st.name.ty();
-
-            match member {
-                syn::Member::Named(ident) => {
-                    let ident = syn::LitStr::new(&ident.to_string(), ident.span());
-                    let formatted_name = st.name.name_format(&field_name_static);
-
-                    quote! {
-                        static #field_name_static: #name_type = #name;
-                        #context_t::enter_named_field(#ctx_var, #ident, #formatted_name);
-                    }
-                }
-                syn::Member::Unnamed(index) => {
-                    let index = index.index;
-                    let formatted_name = st.name.name_format(&field_name_static);
-
-                    quote! {
-                        static #field_name_static: #name_type = #name;
-                        #context_t::enter_unnamed_field(#ctx_var, #index, #formatted_name);
-                    }
-                }
-            }
-        });
-
-        let leave = cx.trace.then(|| quote!(#context_t::leave_field(#ctx_var);));
-
         let mut encode;
 
         match st.packing {
@@ -390,6 +383,32 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
                 return Err(());
             }
             (_, Packing::Packed) => {
+                let enter = cx.trace.then(|| {
+                    let name_type = st.name.ty();
+
+                    match member {
+                        syn::Member::Named(ident) => {
+                            let ident = syn::LitStr::new(&ident.to_string(), ident.span());
+                            let formatted_name = st.name.name_format(&field_name_static);
+
+                            quote! {
+                                static #field_name_static: #name_type = #name;
+                                #context_t::enter_named_field(#ctx_var, #ident, #formatted_name);
+                            }
+                        }
+                        syn::Member::Unnamed(index) => {
+                            let index = index.index;
+                            let formatted_name = st.name.name_format(&field_name_static);
+
+                            quote! {
+                                static #field_name_static: #name_type = #name;
+                                #context_t::enter_unnamed_field(#ctx_var, #index, #formatted_name);
+                            }
+                        }
+                    }
+                });
+
+                let leave = cx.trace.then(|| quote!(#context_t::leave_field(#ctx_var);));
                 let encoder = f.encoder(b.tokens, &sequence_decoder_var);
 
                 encode = quote! {{
@@ -410,19 +429,73 @@ fn make_encoders(cx: Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<Vec<Token
                         let #flat_encoder_var = #map_encoder_t::as_encoder(#encoder_var);
                         #encode_path(#access, #encoder)?;
                     }};
+                } else if can_use_field_helper {
+                    let key_arg = match st.name.method {
+                        NameMethod::Unsized(..) => quote!(#name),
+                        NameMethod::Sized => quote!(&#name),
+                    };
+
+                    let begin = match member {
+                        syn::Member::Named(ident) => {
+                            let ident = syn::LitStr::new(&ident.to_string(), ident.span());
+                            quote! {
+                                let mut #pair_encoder_var = #begin_named_field::<_, #name_ty>(#encoder_var, #ident, #key_arg)?;
+                            }
+                        }
+                        syn::Member::Unnamed(index) => {
+                            let index = index.index;
+                            quote! {
+                                let mut #pair_encoder_var = #begin_unnamed_field::<_, #name_ty>(#encoder_var, #index, #key_arg)?;
+                            }
+                        }
+                    };
+
+                    let encoder = f.encoder(b.tokens, &value_encoder_var);
+
+                    encode = quote! {{
+                        #begin
+                        let #value_encoder_var = #entry_encoder_t::encode_value(&mut #pair_encoder_var)?;
+                        #encode_path(#access, #encoder)?;
+                        #end_field(#pair_encoder_var)?;
+                    }};
                 } else {
+                    let enter = cx.trace.then(|| {
+                        let name_type = st.name.ty();
+
+                        match member {
+                            syn::Member::Named(ident) => {
+                                let ident = syn::LitStr::new(&ident.to_string(), ident.span());
+                                let formatted_name = st.name.name_format(&field_name_static);
+
+                                quote! {
+                                    static #field_name_static: #name_type = #name;
+                                    #context_t::enter_named_field(#ctx_var, #ident, #formatted_name);
+                                }
+                            }
+                            syn::Member::Unnamed(index) => {
+                                let index = index.index;
+                                let formatted_name = st.name.name_format(&field_name_static);
+
+                                quote! {
+                                    static #field_name_static: #name_type = #name;
+                                    #context_t::enter_unnamed_field(#ctx_var, #index, #formatted_name);
+                                }
+                            }
+                        }
+                    });
+
+                    let leave = cx.trace.then(|| quote!(#context_t::leave_field(#ctx_var);));
                     let encoder = f.encoder(b.tokens, &value_encoder_var);
 
                     encode = quote! {{
                         #enter
 
-                        #map_encoder_t::encode_entry_fn(#encoder_var, move |#pair_encoder_var| {
-                            let #field_encoder_var = #entry_encoder_t::encode_key(#pair_encoder_var)?;
-                            #encode_name(#field_name_expr, #field_encoder_var)?;
-                            let #value_encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
-                            #encode_path(#access, #encoder)?;
-                            #result::Ok(())
-                        })?;
+                        let mut #pair_encoder_var = #map_encoder_t::encode_entry(#encoder_var)?;
+                        let #field_encoder_var = #entry_encoder_t::encode_key(&mut #pair_encoder_var)?;
+                        #encode_name(#field_name_expr, #field_encoder_var)?;
+                        let #value_encoder_var = #entry_encoder_t::encode_value(&mut #pair_encoder_var)?;
+                        #encode_path(#access, #encoder)?;
+                        #entry_encoder_t::finish_entry(#pair_encoder_var)?;
 
                         #leave
                     }};
@@ -584,7 +657,6 @@ fn insert_tag(
     let Tokens {
         entry_encoder_t,
         map_encoder_t,
-        result,
         ..
     } = b.tokens;
 
@@ -604,13 +676,12 @@ fn insert_tag(
     let name_expr = name.expr(name_static.clone());
 
     quote! {
-        #map_encoder_t::encode_entry_fn(#encoder_var, move |#pair_encoder_var| {
-            let #tag_encoder_var = #entry_encoder_t::encode_key(#pair_encoder_var)?;
-            #encode_tag(#tag_expr, #tag_encoder_var)?;
-            let #name_encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
-            #encode_variant(#name_expr, #name_encoder_var)?;
-            #result::Ok(())
-        })?;
+        let mut #pair_encoder_var = #map_encoder_t::encode_entry(#encoder_var)?;
+        let #tag_encoder_var = #entry_encoder_t::encode_key(&mut #pair_encoder_var)?;
+        #encode_tag(#tag_expr, #tag_encoder_var)?;
+        let #name_encoder_var = #entry_encoder_t::encode_value(&mut #pair_encoder_var)?;
+        #encode_variant(#name_expr, #name_encoder_var)?;
+        #entry_encoder_t::finish_entry(#pair_encoder_var)?;
     }
 }
 
@@ -651,7 +722,6 @@ fn encode_tagged_variant(
     let Tokens {
         encoder_t,
         option,
-        result,
         variant_encoder_t,
         ..
     } = b.tokens;
@@ -672,16 +742,15 @@ fn encode_tagged_variant(
     let name_type = en.name.ty();
 
     let encode = quote! {{
-        #encoder_t::encode_variant_fn(#encoder_var, move |#variant_encoder| {
-            let #tag_encoder = #variant_encoder_t::encode_tag(#variant_encoder)?;
-            static #name_static: #name_type = #name;
+        let mut #variant_encoder = #encoder_t::encode_variant(#encoder_var)?;
+        let #tag_encoder = #variant_encoder_t::encode_tag(&mut #variant_encoder)?;
+        static #name_static: #name_type = #name;
 
-            #encode_name(#name_expr, #tag_encoder)?;
+        #encode_name(#name_expr, #tag_encoder)?;
 
-            let #data_encoder = #variant_encoder_t::encode_data(#variant_encoder)?;
-            #encode;
-            #result::Ok(())
-        })?
+        let #data_encoder = #variant_encoder_t::encode_data(&mut #variant_encoder)?;
+        #encode;
+        #variant_encoder_t::finish_variant(#variant_encoder)?
     }};
 
     Ok((encode, size_hint))
@@ -772,17 +841,21 @@ fn encode_internal_variant(
                     let insert_tag =
                         insert_tag(b, encoder_var, tag, &tag_static, &en.name, &name_static);
 
+                    let map_var = b.cx.ident("map_encoder");
+
                     encode = quote! {{
                         #(#decls)*
                         let #hint_var: #option<usize> = (|| #hint_expr)();
 
-                        #encoder_t::encode_map_fn(#encoder_var, #hint_var, move |#encoder_var| {
+                        let mut #map_var = #encoder_t::encode_map(#encoder_var, #hint_var)?;
+                        {
+                            let #encoder_var = &mut #map_var;
                             static #tag_static: #tag_type = #tag_value;
                             static #name_static: #name_type = #name;
                             #insert_tag
                             #(#encoders)*
-                            #result::Ok(())
-                        })?
+                        }
+                        #map_encoder_t::finish_map(#map_var)?
                     }};
 
                     let decls = v.st.field_tests(b.tokens);
@@ -828,16 +901,20 @@ fn encode_internal_variant(
         let name_type = en.name.ty();
         let insert_tag = insert_tag(b, encoder_var, tag, &tag_static, &en.name, &name_static);
 
+        let map_var = b.cx.ident("map_encoder");
+
         encode = quote! {{
             #build_hint
 
-            #encoder_t::encode_map_fn(#encoder_var, #hint, move |#encoder_var| {
+            let mut #map_var = #encoder_t::encode_map(#encoder_var, #hint)?;
+            {
+                let #encoder_var = &mut #map_var;
                 static #tag_static: #tag_type = #tag_value;
                 static #name_static: #name_type = #name;
                 #insert_tag
                 #inner_encode
-                #result::Ok(())
-            })?
+            }
+            #map_encoder_t::finish_map(#map_var)?
         }};
     };
 
@@ -859,7 +936,6 @@ fn encode_adjacent_variant(
         entry_encoder_t,
         map_encoder_t,
         option,
-        result,
         ..
     } = b.tokens;
 
@@ -893,27 +969,29 @@ fn encode_adjacent_variant(
         &name_static,
     );
 
+    let map_var = b.cx.ident("map_encoder");
+
     let encode = quote! {{
         static #hint_static: usize = 2;
 
-        #encoder_t::encode_map_fn(#encoder_var, #hint_static, move |#adjacent_encoder_var| {
+        let mut #map_var = #encoder_t::encode_map(#encoder_var, #hint_static)?;
+        {
+            let #adjacent_encoder_var = &mut #map_var;
             static #tag_static: #tag_type = #tag_value;
             static #content_static: #content_type = #content_value;
             static #name_static: #name_type = #name;
 
             #insert_tag
 
-            #map_encoder_t::encode_entry_fn(#adjacent_encoder_var, move |#pair_encoder_var| {
-                let #content_tag = #entry_encoder_t::encode_key(#pair_encoder_var)?;
-                #encode_content(#content_static_expr, #content_tag)?;
+            let mut #pair_encoder_var = #map_encoder_t::encode_entry(#adjacent_encoder_var)?;
+            let #content_tag = #entry_encoder_t::encode_key(&mut #pair_encoder_var)?;
+            #encode_content(#content_static_expr, #content_tag)?;
 
-                let #encoder_var = #entry_encoder_t::encode_value(#pair_encoder_var)?;
-                #inner_encode;
-                #result::Ok(())
-            })?;
-
-            #result::Ok(())
-        })?
+            let #encoder_var = #entry_encoder_t::encode_value(&mut #pair_encoder_var)?;
+            #inner_encode;
+            #entry_encoder_t::finish_entry(#pair_encoder_var)?;
+        }
+        #map_encoder_t::finish_map(#map_var)?
     }};
 
     let size_hint = quote!(#option::Some(2));

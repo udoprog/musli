@@ -347,6 +347,52 @@ pub mod __priv {
         }
     }
 
+    /// Begin encoding a named struct field into a map encoder without a per-field closure.
+    #[inline]
+    pub fn begin_named_field<'a, E, K>(
+        map: &'a mut E,
+        field: &'static str,
+        key: &K,
+    ) -> Result<E::EncodeEntry<'a>, E::Error>
+    where
+        E: MapEncoder,
+        K: ?Sized + Encode<E::Mode> + fmt::Display,
+    {
+        map.cx().enter_named_field(field, key);
+        let mut entry = map.encode_entry()?;
+        key.encode(entry.encode_key()?)?;
+        Ok(entry)
+    }
+
+    /// Begin encoding an unnamed struct field into a map encoder without a per-field closure.
+    #[inline]
+    pub fn begin_unnamed_field<'a, E, K>(
+        map: &'a mut E,
+        index: u32,
+        key: &K,
+    ) -> Result<E::EncodeEntry<'a>, E::Error>
+    where
+        E: MapEncoder,
+        K: ?Sized + Encode<E::Mode> + fmt::Display,
+    {
+        map.cx().enter_unnamed_field(index, key);
+        let mut entry = map.encode_entry()?;
+        key.encode(entry.encode_key()?)?;
+        Ok(entry)
+    }
+
+    /// Finish encoding a struct field entry and leave its tracing scope.
+    #[inline]
+    pub fn end_field<E>(entry: E) -> Result<(), E::Error>
+    where
+        E: EntryEncoder,
+    {
+        let cx = entry.cx();
+        entry.finish_entry()?;
+        cx.leave_field();
+        Ok(())
+    }
+
     /// Construct a map hint from an `Encode` implementation.
     #[inline]
     pub fn map_hint<M>(encode: &(impl Encode<M> + ?Sized)) -> impl MapHint + '_
