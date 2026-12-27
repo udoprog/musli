@@ -145,8 +145,11 @@ pub(crate) fn expand_decode_entry(b: &Build<'_>) -> Result<TokenStream> {
             packed = crate::internals::never(Only::Decode);
             is_packed = false;
             needs_ctx = true;
-            decode_fields_impl = expand_decode_fields_replay(b, &generics);
-            decode_enum(&cx, b, en)?
+            let mut extra = expand_decode_fields_replay(b, &generics);
+            let (body, enum_extra) = decode_enum(&cx, b, en, &generics)?;
+            extra.extend(enum_extra);
+            decode_fields_impl = extra;
+            body
         }
     };
 
@@ -255,7 +258,12 @@ fn decode_struct(cx: &Ctxt<'_>, b: &Build<'_>, st: &Body<'_>) -> Result<TokenStr
     Ok(quote!(#result::Ok({ #body })))
 }
 
-fn decode_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<TokenStream> {
+fn decode_enum(
+    cx: &Ctxt<'_>,
+    b: &Build<'_>,
+    en: &Enum<'_>,
+    generics: &syn::Generics,
+) -> Result<(TokenStream, TokenStream)> {
     let Ctxt { ctx_var, .. } = *cx;
 
     let Tokens {
@@ -266,17 +274,23 @@ fn decode_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<TokenStrea
 
     // Trying to decode an uninhabitable type.
     if en.variants.is_empty() {
-        return Ok(quote!(#result::Err(#messages::uninhabitable(#ctx_var, #type_name))));
+        return Ok((
+            quote!(#result::Err(#messages::uninhabitable(#ctx_var, #type_name))),
+            TokenStream::new(),
+        ));
     }
 
     match (&en.enum_tagging, en.packing) {
-        (EnumTagging::Empty, (_, _)) => decode_empty_enum(cx, b, en),
-        (EnumTagging::Default, (_, Packing::Untagged)) => decode_untagged_enum(cx, b, en),
-        (EnumTagging::Default, (_, _)) => decode_default_enum(cx, b, en),
-        (EnumTagging::Internal { tag }, (_, _)) => decode_internal(cx, b, en, tag),
-        (EnumTagging::Adjacent { tag, content }, (_, _)) => {
-            decode_adjacent(cx, b, en, tag, content)
+        (EnumTagging::Empty, (_, _)) => Ok((decode_empty_enum(cx, b, en)?, TokenStream::new())),
+        (EnumTagging::Default, (_, Packing::Untagged)) => decode_untagged_enum(cx, b, en, generics),
+        (EnumTagging::Default, (_, _)) => Ok((decode_default_enum(cx, b, en)?, TokenStream::new())),
+        (EnumTagging::Internal { tag }, (_, _)) => {
+            Ok((decode_internal(cx, b, en, tag)?, TokenStream::new()))
         }
+        (EnumTagging::Adjacent { tag, content }, (_, _)) => Ok((
+            decode_adjacent(cx, b, en, tag, content)?,
+            TokenStream::new(),
+        )),
     }
 }
 
@@ -343,7 +357,12 @@ fn decode_empty_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<Toke
     Ok(decode)
 }
 
-fn decode_untagged_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<TokenStream> {
+fn decode_untagged_enum(
+    cx: &Ctxt<'_>,
+    b: &Build<'_>,
+    en: &Enum<'_>,
+    generics: &syn::Generics,
+) -> Result<(TokenStream, TokenStream)> {
     let Ctxt {
         ctx_var,
         decoder_var,
@@ -352,6 +371,7 @@ fn decode_untagged_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<T
     } = *cx;
 
     let Tokens {
+        allocator_t,
         context_t,
         result,
         option,
@@ -361,6 +381,11 @@ fn decode_untagged_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<T
     } = b.tokens;
 
     let lt = &b.p.lt;
+    let allocator = &b.p.allocator;
+    let mode_ident = b.expansion.mode_path(b.tokens);
+    let type_ident = &b.input.ident;
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let (_, type_generics, _) = b.input.generics.split_for_impl();
 
     let output_var = b.cx.ident("output");
     let result_var = b.cx.ident("result");
@@ -385,19 +410,42 @@ fn decode_untagged_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<T
     // Each variant is probed through a clone of the decoder, since a failed
     // attempt must not consume any input. Once the matching variant is known it
     // is decoded again through the original decoder, so that the input is
-    // actually consumed by the value which was decoded.
-    let mut probes = Vec::new();
-    let mut commits = Vec::new();
+    // actually consumed by the value which was decoded. Each variant's decode
+    // body is emitted once on a private helper trait so the AST/MIR is not
+    // duplicated across the probe and commit sites.
+    let mut trait_sigs = Vec::with_capacity(en.variants.len());
+    let mut trait_impls = Vec::with_capacity(en.variants.len());
+    let mut probes = Vec::with_capacity(en.variants.len());
+    let mut commits = Vec::with_capacity(en.variants.len());
 
     for (index, v) in en.variants.iter().enumerate() {
         let decode = decode_struct(cx, b, &v.st)?;
+        let fn_ident = Ident::new(&format!("__decode_v{index}"), v.span);
         let index = syn::Index::from(index);
+
+        trait_sigs.push(quote! {
+            fn #fn_ident<#d_param>(#decoder_var: #d_param) -> #result<Self, <#d_param as #decoder_t<#lt>>::Error>
+            where
+                Self: ::core::marker::Sized,
+                #d_param: #decoder_t<#lt, Mode = #mode_ident, Allocator = #allocator>;
+        });
+
+        trait_impls.push(quote! {
+            #[inline]
+            fn #fn_ident<#d_param>(#decoder_var: #d_param) -> #result<Self, <#d_param as #decoder_t<#lt>>::Error>
+            where
+                #d_param: #decoder_t<#lt, Mode = #mode_ident, Allocator = #allocator>,
+            {
+                let #ctx_var = #decoder_t::cx(&#decoder_var);
+                #decode
+            }
+        });
 
         probes.push(quote! {
             if let #option::Some(#decoder_var) = #decoder_t::try_clone(&#decoder_var) {
                 #context_t::restore(#ctx_var, &#mark_var);
 
-                let #result_var: #result<_, <#d_param as #decoder_t<#lt>>::Error> = (|| #decode)();
+                let #result_var = <Self as __DecodeUntagged<#lt, #allocator>>::#fn_ident(#decoder_var);
 
                 if #result::is_ok(&#result_var) {
                     break 'index #index;
@@ -408,10 +456,29 @@ fn decode_untagged_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<T
         commits.push(quote! {
             #index => {
                 #context_t::restore(#ctx_var, &#mark_var);
-                (|| #decode)()?
+                <Self as __DecodeUntagged<#lt, #allocator>>::#fn_ident(#decoder_var)?
             }
         });
     }
+
+    let helper_trait = quote! {
+        #[automatically_derived]
+        #[allow(clippy::just_underscores_and_digits, unused_variables)]
+        trait __DecodeUntagged<#lt, __A>
+        where
+            __A: #allocator_t,
+        {
+            #(#trait_sigs)*
+        }
+
+        #[automatically_derived]
+        #[allow(clippy::just_underscores_and_digits, unused_variables)]
+        impl #impl_generics __DecodeUntagged<#lt, #allocator> for #type_ident #type_generics
+        #where_clause
+        {
+            #(#trait_impls)*
+        }
+    };
 
     let decode = quote! {{
         #enter
@@ -433,7 +500,7 @@ fn decode_untagged_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<T
         #result::Ok(#output_var)
     }};
 
-    Ok(decode)
+    Ok((decode, helper_trait))
 }
 
 fn decode_default_enum(cx: &Ctxt<'_>, b: &Build<'_>, en: &Enum<'_>) -> Result<TokenStream> {
@@ -1256,11 +1323,13 @@ fn decode_tagged(
     } = *cx;
 
     let Tokens {
+        begin_decode_named_field,
+        begin_decode_unnamed_field,
         context_t,
         decoder_t,
         default_function,
-        fmt,
         option,
+        require_field,
         result,
         skip_field: skip_field_fn,
         map_decoder_t,
@@ -1274,6 +1343,9 @@ fn decode_tagged(
     let type_decoder_var = b.cx.ident("type_decoder");
     let static_name_var = b.cx.ident("FIELD_NAME");
     let static_name_type = st.name.ty();
+    let name_ty = &st.name.ty;
+    let can_use_decode_helper = cx.trace && !st.name.is_bytes() && st.name.format_with.is_none();
+    let can_use_require_helper = st.name.format_with.is_none();
 
     let type_name = st.name.value;
 
@@ -1293,55 +1365,104 @@ fn decode_tagged(
         let expr = match f.init_default(b) {
             Some(init) => init,
             None => {
-                let formatted_tag = st.name.name_format(&static_name_var);
+                let arm_body = if can_use_decode_helper {
+                    let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
+                    let key_arg = match st.name.method {
+                        NameMethod::Unsized(..) => quote!(#name),
+                        NameMethod::Sized => quote!(&#name),
+                    };
 
-                let enter = cx.trace.then(|| {
-                    let (name, enter) = match member {
-                        syn::Member::Named(name) => (
-                            syn::Lit::Str(syn::LitStr::new(&name.to_string(), name.span())),
-                            Ident::new("enter_named_field", Span::call_site()),
-                        ),
-                        syn::Member::Unnamed(index) => (
-                            syn::Lit::Int(syn::LitInt::new(
-                                &format!("{}u32", index.index),
-                                index.span,
-                            )),
-                            Ident::new("enter_unnamed_field", Span::call_site()),
-                        ),
+                    let begin = match member {
+                        syn::Member::Named(ident) => {
+                            let ident = syn::LitStr::new(&ident.to_string(), ident.span());
+                            quote!(#begin_decode_named_field::<#field_mode, _, #name_ty>(#struct_decoder_var, #ident, #key_arg)?)
+                        }
+                        syn::Member::Unnamed(index) => {
+                            let index = index.index;
+                            quote!(#begin_decode_unnamed_field::<#field_mode, _, #name_ty>(#struct_decoder_var, #index, #key_arg)?)
+                        }
                     };
 
                     quote! {
-                        #context_t::#enter(#ctx_var, #name, #formatted_tag);
-                    }
-                });
-
-                let leave = cx.trace.then(|| {
-                    quote! {
+                        #var = #option::Some(#decode_path(#begin)?);
                         #context_t::leave_field(#ctx_var);
                     }
-                });
+                } else {
+                    let formatted_tag = st.name.name_format(&static_name_var);
 
-                let decoder = f.decoder(b.tokens, &struct_decoder_var);
+                    let enter = cx.trace.then(|| {
+                        let (name, enter) = match member {
+                            syn::Member::Named(name) => (
+                                syn::Lit::Str(syn::LitStr::new(&name.to_string(), name.span())),
+                                Ident::new("enter_named_field", Span::call_site()),
+                            ),
+                            syn::Member::Unnamed(index) => (
+                                syn::Lit::Int(syn::LitInt::new(
+                                    &format!("{}u32", index.index),
+                                    index.span,
+                                )),
+                                Ident::new("enter_unnamed_field", Span::call_site()),
+                            ),
+                        };
 
-                let decode = quote! {
-                    #var = #option::Some(#decode_path(#decoder)?);
-                };
+                        quote! {
+                            #context_t::#enter(#ctx_var, #name, #formatted_tag);
+                        }
+                    });
 
-                fields_with.push((f, decode, (enter, leave)));
+                    let leave = cx.trace.then(|| {
+                        quote! {
+                            #context_t::leave_field(#ctx_var);
+                        }
+                    });
 
-                let fallback = match default_attr {
-                    Some((span, None)) => quote_spanned!(span => #default_function()),
-                    Some((_, Some(path))) => quote!(#path()),
-                    None => quote! {{
+                    let decoder = f.decoder(b.tokens, &struct_decoder_var);
+
+                    quote! {
                         static #static_name_var: #static_name_type = #name;
-                        return #result::Err(#messages::expected_tag(#ctx_var, #type_name, #formatted_tag))
-                    }},
+                        #enter
+                        let #struct_decoder_var = #entry_decoder_t::decode_value(#struct_decoder_var)?;
+                        #var = #option::Some(#decode_path(#decoder)?);
+                        #leave
+                    }
                 };
 
-                quote! {
-                    match #var {
-                        #option::Some(#var) => #var,
-                        #option::None => #fallback,
+                fields_with.push((f, arm_body));
+
+                match default_attr {
+                    Some((span, None)) => {
+                        let fallback = quote_spanned!(span => #default_function());
+                        quote! {
+                            match #var {
+                                #option::Some(#var) => #var,
+                                #option::None => #fallback,
+                            }
+                        }
+                    }
+                    Some((_, Some(path))) => quote! {
+                        match #var {
+                            #option::Some(#var) => #var,
+                            #option::None => #path(),
+                        }
+                    },
+                    None if can_use_require_helper => {
+                        let key_arg = match st.name.method {
+                            NameMethod::Unsized(..) => quote!(#name),
+                            NameMethod::Sized => quote!(&#name),
+                        };
+                        quote!(#require_field::<_, _, #name_ty>(#var, #ctx_var, #type_name, #key_arg)?)
+                    }
+                    None => {
+                        let formatted_tag = st.name.name_format(&static_name_var);
+                        quote! {
+                            match #var {
+                                #option::Some(#var) => #var,
+                                #option::None => {
+                                    static #static_name_var: #static_name_type = #name;
+                                    return #result::Err(#messages::expected_tag(#ctx_var, #type_name, #formatted_tag))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1353,12 +1474,17 @@ fn decode_tagged(
     let decode_tag;
     let mut output_enum = quote!();
 
+    let unsupported_tag = match st.name.method {
+        NameMethod::Sized => quote!(&#name_var),
+        NameMethod::Unsized(_) => quote!(&#option::<()>::None),
+    };
+
     let unsupported = match variant_tag {
         Some(variant_tag) => quote! {
-            #messages::invalid_variant_field_tag(#ctx_var, #type_name, &#variant_tag, &#name_var)
+            #messages::invalid_variant_field_tag(#ctx_var, #type_name, &#variant_tag, #unsupported_tag)
         },
         None => quote! {
-            #messages::invalid_field_tag(#ctx_var, #type_name, &#name_var)
+            #messages::invalid_field_tag(#ctx_var, #type_name, #unsupported_tag)
         },
     };
 
@@ -1379,19 +1505,14 @@ fn decode_tagged(
                 &Field {
                     pattern, ref name, ..
                 },
-                decode,
-                (enter, leave),
+                arm_body,
             ) in fields_with
             {
                 let arm = sized_arm(b, pattern, name);
 
                 arms.push(quote! {
                     #arm => {
-                        static #static_name_var: #static_name_type = #name;
-                        #enter
-                        let #struct_decoder_var = #entry_decoder_t::decode_value(#struct_decoder_var)?;
-                        #decode
-                        #leave
+                        #arm_body
                     }
                 });
             }
@@ -1410,7 +1531,7 @@ fn decode_tagged(
             let mut outputs = Vec::with_capacity(fields_with.len());
             let mut name_arms = Vec::with_capacity(fields_with.len());
 
-            for (f, decode, trace) in fields_with {
+            for (f, arm_body) in fields_with {
                 let Field {
                     span,
                     index,
@@ -1423,26 +1544,20 @@ fn decode_tagged(
                     unsized_arm(b, span, index, name, pattern, &output_type);
 
                 outputs.push(name_variant);
-                name_arms.push((name, name_pat, decode, trace));
+                name_arms.push((name_pat, arm_body));
             }
 
             if !name_arms.is_empty() {
-                let arms = name_arms
-                    .into_iter()
-                    .map(|(tag, name_pat, decode, (enter, leave))| {
-                        quote! {
-                            #name_pat => {
-                                static #static_name_var: #static_name_type = #tag;
-                                #enter
-                                let #struct_decoder_var = #entry_decoder_t::decode_value(#struct_decoder_var)?;
-                                #decode
-                                #leave
-                            }
+                let arms = name_arms.into_iter().map(|(name_pat, arm_body)| {
+                    quote! {
+                        #name_pat => {
+                            #arm_body
                         }
-                    });
+                    }
+                });
 
                 body = quote! {
-                    match #name_var { #(#arms,)* #name_var => { #skip_field } }
+                    match #name_var { #(#arms,)* _ => { #skip_field } }
                 }
             } else {
                 body = skip_field;
@@ -1450,24 +1565,11 @@ fn decode_tagged(
 
             decode_tag = decode_unsized(b, &outputs, method, &st.name, &struct_decoder_var);
 
-            let fmt_debug = outputs.iter().map(|o| {
-                let variant = &o.variant;
-                let name = o.name;
-                quote!(#output_type::#variant => #fmt::Debug::fmt(&#name, f))
-            });
-
             let variants = outputs.iter().map(|o| &o.variant);
 
             output_enum = quote! {
                 enum #output_type {
                     #(#variants,)*
-                }
-
-                impl #fmt::Debug for #output_type {
-                    #[inline]
-                    fn fmt(&self, f: &mut #fmt::Formatter<'_>) -> #fmt::Result {
-                        match *self { #(#fmt_debug,)* }
-                    }
                 }
             };
 
@@ -1634,7 +1736,6 @@ fn decode_tagged_flattened_replay(
         default_function,
         entry_decoder_t,
         flat_decoder_t,
-        fmt,
         map_decoder_t,
         messages,
         option,
@@ -1818,12 +1919,17 @@ fn decode_tagged_flattened_replay(
             }
         };
     } else {
+        let unsupported_tag = match st.name.method {
+            NameMethod::Sized => quote!(&#name_var),
+            NameMethod::Unsized(_) => quote!(&#option::<()>::None),
+        };
+
         let unsupported = match variant_tag {
             Some(variant_tag) => quote! {
-                #messages::invalid_variant_field_tag(#ctx_var, #type_name, &#variant_tag, &#name_var)
+                #messages::invalid_variant_field_tag(#ctx_var, #type_name, &#variant_tag, #unsupported_tag)
             },
             None => quote! {
-                #messages::invalid_field_tag(#ctx_var, #type_name, &#name_var)
+                #messages::invalid_field_tag(#ctx_var, #type_name, #unsupported_tag)
             },
         };
 
@@ -1906,29 +2012,16 @@ fn decode_tagged_flattened_replay(
                     });
 
                 body = quote! {
-                    match #name_var { #(#arms,)* #name_var => { #skip_field } }
+                    match #name_var { #(#arms,)* _ => { #skip_field } }
                 };
 
                 decode_tag_direct = decode_unsized(b, &outputs, method, &st.name, &key_decoder_var);
-
-                let fmt_debug = outputs.iter().map(|o| {
-                    let variant = &o.variant;
-                    let name = o.name;
-                    quote!(#output_type::#variant => #fmt::Debug::fmt(&#name, f))
-                });
 
                 let variants = outputs.iter().map(|o| &o.variant);
 
                 output_enum = quote! {
                     enum #output_type {
                         #(#variants,)*
-                    }
-
-                    impl #fmt::Debug for #output_type {
-                        #[inline]
-                        fn fmt(&self, f: &mut #fmt::Formatter<'_>) -> #fmt::Result {
-                            match *self { #(#fmt_debug,)* }
-                        }
                     }
                 };
 
