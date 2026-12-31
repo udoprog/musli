@@ -2694,6 +2694,37 @@ fn expand_decode_fields_empty(b: &Build<'_>, generics: &syn::Generics) -> TokenS
     }
 }
 
+/// Define the `__FieldToken` which wraps `inner`.
+///
+/// The token is named by a public associated type, so it has to hide any private
+/// types which are part of `inner`.
+fn field_token_def(b: &Build<'_>, generics: &syn::Generics, inner: &TokenStream) -> TokenStream {
+    let Tokens { phantom_data, .. } = b.tokens;
+
+    let vis = &b.input.vis;
+    let type_ident = &b.input.ident;
+    let lt = &b.p.lt;
+    let allocator = &b.p.allocator;
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let (_, type_generics, _) = b.input.generics.split_for_impl();
+
+    quote! {
+        #[automatically_derived]
+        #[allow(dead_code, unreachable_pub, clippy::type_complexity)]
+        #vis struct __FieldToken #impl_generics
+        #where_clause
+        {
+            inner: #inner,
+            _marker: #phantom_data<(fn() -> #type_ident #type_generics, &#lt (), fn() -> #allocator)>,
+        }
+    }
+}
+
+fn wrap_field_token(b: &Build<'_>, inner: TokenStream) -> TokenStream {
+    let Tokens { phantom_data, .. } = b.tokens;
+    quote!(__FieldToken { inner: #inner, _marker: #phantom_data })
+}
+
 fn expand_decode_fields_transparent(
     b: &Build<'_>,
     st: &Body<'_>,
@@ -2748,7 +2779,13 @@ fn expand_decode_fields_transparent(
         quote!(#member: #init)
     });
 
+    let field_token = quote!(<<#inner_ty as #decode_fields_t<#lt, #inner_mode, #allocator>>::Builder as #fields_builder_t<#lt, #inner_mode, #allocator>>::Field);
+    let field_token_def = field_token_def(b, &df_generics, &field_token);
+    let wrap_inner = wrap_field_token(b, quote!(__inner));
+
     quote! {
+        #field_token_def
+
         #[automatically_derived]
         #[allow(dead_code, unreachable_pub, clippy::type_complexity)]
         #vis struct __FieldsBuilder #df_impl_generics
@@ -2763,14 +2800,17 @@ fn expand_decode_fields_transparent(
         #df_where_clause
         {
             type Output = #type_ident #type_generics;
-            type Field = <<#inner_ty as #decode_fields_t<#lt, #inner_mode, #allocator>>::Builder as #fields_builder_t<#lt, #inner_mode, #allocator>>::Field;
+            type Field = __FieldToken #df_ty_generics;
 
             #[inline]
             fn match_str<__C>(&mut self, __cx: __C, __key: &str) -> #result<#option<Self::Field>, <__C as #context_t>::Error>
             where
                 __C: #context_t<Allocator = #allocator>,
             {
-                <_ as #fields_builder_t<#lt, #inner_mode, #allocator>>::match_str(&mut self.inner, __cx, __key)
+                #result::Ok(match <_ as #fields_builder_t<#lt, #inner_mode, #allocator>>::match_str(&mut self.inner, __cx, __key)? {
+                    #option::Some(__inner) => #option::Some(#wrap_inner),
+                    #option::None => #option::None,
+                })
             }
 
             #[inline]
@@ -2778,7 +2818,10 @@ fn expand_decode_fields_transparent(
             where
                 __C: #context_t<Allocator = #allocator>,
             {
-                <_ as #fields_builder_t<#lt, #inner_mode, #allocator>>::match_usize(&mut self.inner, __cx, __key)
+                #result::Ok(match <_ as #fields_builder_t<#lt, #inner_mode, #allocator>>::match_usize(&mut self.inner, __cx, __key)? {
+                    #option::Some(__inner) => #option::Some(#wrap_inner),
+                    #option::None => #option::None,
+                })
             }
 
             #[inline]
@@ -2786,7 +2829,10 @@ fn expand_decode_fields_transparent(
             where
                 __E: #entry_decoder_t<#lt, Allocator = #allocator>,
             {
-                <_ as #fields_builder_t<#lt, #inner_mode, #allocator>>::match_key(&mut self.inner, __entry)
+                #result::Ok(match <_ as #fields_builder_t<#lt, #inner_mode, #allocator>>::match_key(&mut self.inner, __entry)? {
+                    #option::Some(__inner) => #option::Some(#wrap_inner),
+                    #option::None => #option::None,
+                })
             }
 
             #[inline]
@@ -2794,7 +2840,7 @@ fn expand_decode_fields_transparent(
             where
                 __E: #entry_decoder_t<#lt, Allocator = #allocator>,
             {
-                <_ as #fields_builder_t<#lt, #inner_mode, #allocator>>::decode_field(&mut self.inner, __field, __entry)
+                <_ as #fields_builder_t<#lt, #inner_mode, #allocator>>::decode_field(&mut self.inner, __field.inner, __entry)
             }
 
             #[inline]
@@ -2965,15 +3011,17 @@ fn expand_decode_fields_tagged(
             }
         });
 
+        let wrap_inner = wrap_field_token(b, quote!(__Field::#variant(__inner)));
+
         flat_match_str.push(quote! {
             if let #option::Some(__inner) = <_ as #fields_builder_t<#lt, #field_mode, #allocator>>::match_str(&mut self.#var, #ctx_var, #key_ident)? {
-                return #result::Ok(#option::Some(__Field::#variant(__inner)));
+                return #result::Ok(#option::Some(#wrap_inner));
             }
         });
 
         flat_match_usize.push(quote! {
             if let #option::Some(__inner) = <_ as #fields_builder_t<#lt, #field_mode, #allocator>>::match_usize(&mut self.#var, #ctx_var, #key_ident)? {
-                return #result::Ok(#option::Some(__Field::#variant(__inner)));
+                return #result::Ok(#option::Some(#wrap_inner));
             }
         });
     }
@@ -3057,10 +3105,16 @@ fn expand_decode_fields_tagged(
         }
     };
 
-    let field_type_expr = if field_enum_args.is_empty() {
-        quote!(__Field)
+    let field_token_def = (!flat_fields.is_empty())
+        .then(|| field_token_def(b, generics, &quote!(__Field<#(#field_enum_args),*>)));
+
+    let (field_type_expr, field_expr) = if flat_fields.is_empty() {
+        (quote!(__Field), quote!(#field_ident))
     } else {
-        quote!(__Field<#(#field_enum_args),*>)
+        (
+            quote!(__FieldToken #builder_ty_generics),
+            quote!(#field_ident.inner),
+        )
     };
 
     let is_incremental_const = (!flat_fields.is_empty()).then(|| {
@@ -3119,6 +3173,8 @@ fn expand_decode_fields_tagged(
     let has_match_usize = (matches!(key_kind, OwnKeyKind::Usize) && !reg_fields.is_empty())
         || !flat_fields.is_empty();
 
+    let wrap_matched = wrap_field_token(b, quote!(__matched));
+
     let match_str_fn = has_match_str.then(|| {
         if flat_fields.is_empty() {
             quote! {
@@ -3141,7 +3197,7 @@ fn expand_decode_fields_tagged(
                             #(#own_match_arms,)*
                             _ => #option::None,
                         } {
-                            return #result::Ok(#option::Some(__matched));
+                            return #result::Ok(#option::Some(#wrap_matched));
                         }
                     }
                 });
@@ -3182,7 +3238,7 @@ fn expand_decode_fields_tagged(
                             #(#own_match_arms,)*
                             _ => #option::None,
                         } {
-                            return #result::Ok(#option::Some(__matched));
+                            return #result::Ok(#option::Some(#wrap_matched));
                         }
                     }
                 });
@@ -3215,7 +3271,7 @@ fn expand_decode_fields_tagged(
         quote!(match #field_ident {})
     } else if reg_fields.is_empty() {
         quote! {
-            match #field_ident {
+            match #field_expr {
                 #(#decode_field_arms)*
             }
         }
@@ -3226,7 +3282,7 @@ fn expand_decode_fields_tagged(
         let leave = cx.trace.then(|| quote!(#context_t::leave_field(#ctx_var);));
         quote! {
             #bind_ctx
-            match #field_ident {
+            match #field_expr {
                 #(#decode_field_arms)*
             }
             #leave
@@ -3262,6 +3318,8 @@ fn expand_decode_fields_tagged(
 
     Ok(quote! {
         #field_enum_def
+
+        #field_token_def
 
         #[automatically_derived]
         #[allow(dead_code, unreachable_pub, clippy::type_complexity, clippy::just_underscores_and_digits)]
@@ -3402,6 +3460,7 @@ fn build_match_key_body(
     }
 
     let has_reg = !reg_fields.is_empty();
+    let wrap_matched = wrap_field_token(b, quote!(__matched));
 
     match key_kind {
         OwnKeyKind::Str | OwnKeyKind::Usize => {
@@ -3450,6 +3509,8 @@ fn build_match_key_body(
                     });
                 }
 
+                let wrap_inner = wrap_field_token(b, quote!(__Field::#variant(__inner)));
+
                 phase_b_flats.push(quote! {
                     if !#prefix_ident {
                         let __mark = #context_t::mark(__cx);
@@ -3457,7 +3518,7 @@ fn build_match_key_body(
 
                         match <_ as #fields_builder_t<#lt, #field_mode, #allocator>>::match_key(&mut self.#var, #entry_ident) {
                             #result::Ok(#option::Some(__inner)) => {
-                                return #result::Ok(#option::Some(__Field::#variant(__inner)));
+                                return #result::Ok(#option::Some(#wrap_inner));
                             }
                             #result::Ok(#option::None) => {
                                 if let #option::Some(__cp) = __cp {
@@ -3546,12 +3607,12 @@ fn build_match_key_body(
                 if #phase_a_cond {
                     let __mark = #context_t::mark(__cx);
                     let __cp = #entry_decoder_t::checkpoint(#entry_ident);
-                    let __res: #result<#option<Self::Field>, <__E as #entry_decoder_t<#lt>>::Error> = {
+                    let __res: #result<#option<_>, <__E as #entry_decoder_t<#lt>>::Error> = {
                         #phase_a_decode
                     };
 
                     match __res {
-                        #result::Ok(#option::Some(__matched)) => return #result::Ok(#option::Some(__matched)),
+                        #result::Ok(#option::Some(__matched)) => return #result::Ok(#option::Some(#wrap_matched)),
                         #result::Ok(#option::None) | #result::Err(_) => {
                             if let #option::Some(__cp) = __cp {
                                 #context_t::restore(__cx, &__mark);
@@ -3603,10 +3664,10 @@ fn build_match_key_body(
                 quote! {
                     let __mark = #context_t::mark(__cx);
                     let __cp = #entry_decoder_t::checkpoint(#entry_ident);
-                    let __res: #result<#option<Self::Field>, <__E as #entry_decoder_t<#lt>>::Error> = #own_decode;
+                    let __res: #result<#option<_>, <__E as #entry_decoder_t<#lt>>::Error> = #own_decode;
 
                     match __res {
-                        #result::Ok(#option::Some(__matched)) => return #result::Ok(#option::Some(__matched)),
+                        #result::Ok(#option::Some(__matched)) => return #result::Ok(#option::Some(#wrap_matched)),
                         #result::Ok(#option::None) | #result::Err(_) => {
                             if let #option::Some(__cp) = __cp {
                                 #context_t::restore(__cx, &__mark);
@@ -3624,6 +3685,7 @@ fn build_match_key_body(
                 let var = &f.var;
                 let ty = f.ty;
                 let field_mode = f.as_mode.unwrap_or(b.mode.mode_path);
+                let wrap_inner = wrap_field_token(b, quote!(__Field::#variant(__inner)));
 
                 quote! {
                     let __mark = #context_t::mark(__cx);
@@ -3631,7 +3693,7 @@ fn build_match_key_body(
 
                     match <_ as #fields_builder_t<#lt, #field_mode, #allocator>>::match_key(&mut self.#var, #entry_ident) {
                         #result::Ok(#option::Some(__inner)) => {
-                            return #result::Ok(#option::Some(__Field::#variant(__inner)));
+                            return #result::Ok(#option::Some(#wrap_inner));
                         }
                         #result::Ok(#option::None) => {
                             if let #option::Some(__cp) = __cp {

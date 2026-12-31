@@ -3,6 +3,7 @@ pub mod display;
 pub mod packed;
 pub mod packed_default;
 pub mod packed_option;
+pub mod private_fields;
 pub mod skip;
 pub mod skip_compat;
 pub mod skip_default;
