@@ -5,7 +5,7 @@
 //! server adapts to whichever format a client asks for. See the [wire format]
 //! for details.
 //!
-//! [wire format]: crate::api#wire-format
+//! [wire format]: crate::protocol#wire-format
 
 use core::fmt::{self, Write};
 use core::str::{self, FromStr};
@@ -16,9 +16,9 @@ use alloc::vec::Vec;
 use musli::alloc::Global;
 use musli::reader::SliceReader;
 
-use crate::api::{
-    ChannelId, DecodeBody, EncodeBody, MessageId, Metadata, MetadataError, Mode, RequestHeader,
-    ResponseHeader, VERSION,
+use crate::api::{DecodeBody, EncodeBody, MessageId};
+use crate::protocol::{
+    ChannelId, Metadata, MetadataError, Mode, RequestHeader, ResponseHeader, VERSION,
 };
 
 /// The serialization format used for message bodies.
@@ -49,7 +49,7 @@ use crate::api::{
 /// * `self` determines whether the format is self-descriptive, so that the data
 ///   can be decoded without the model.
 ///
-/// [negotiation protocol]: crate::api#negotiating-the-format
+/// [negotiation protocol]: crate::protocol#negotiating-the-format
 /// [`Packed`]: Format::Packed
 /// [`Storage`]: Format::Storage
 /// [`Wire`]: Format::Wire
@@ -389,7 +389,6 @@ pub const fn mode_accepts(mode: Mode, format: Format) -> bool {
     match mode {
         Mode::Binary => true,
         Mode::Text => format.is_human_readable(),
-        _ => false,
     }
 }
 
@@ -559,7 +558,7 @@ impl HeaderValue for Option<MessageId> {
 ///
 /// See the [wire format] for the shape this produces.
 ///
-/// [wire format]: crate::api#wire-format
+/// [wire format]: crate::protocol#wire-format
 // NB: Only the modules which speak the protocol have any use for envelopes.
 pub(crate) trait Envelope
 where
@@ -788,7 +787,7 @@ fn write_binary_bytes_header(out: &mut Vec<u8>, id: u8, bytes: &[u8]) {
 /// which is what allows both peers to read it unconditionally. `mode` decides
 /// how it is spelled, see the [wire format].
 ///
-/// [wire format]: crate::api#wire-format
+/// [wire format]: crate::protocol#wire-format
 // NB: Only the modules which speak the protocol have any use for envelopes.
 #[inline]
 pub(crate) fn encode_envelope<T>(mode: Mode, out: &mut Vec<u8>, value: &T) -> Result<(), Error>
@@ -835,7 +834,6 @@ where
             // NB: The empty line is what separates the envelope from the body.
             out.push(b'\n');
         }
-        _ => return Err(Error::new_unsupported_mode(mode)),
     }
 
     Ok(())
@@ -866,14 +864,13 @@ fn write_metadata_entry(
             out.push(b'\n');
             Ok(())
         }
-        _ => Err(Error::new_unsupported_mode(mode)),
     }
 }
 
 /// Encode a [`Metadata`] block, which is the body of a negotiation, see
 /// [connection metadata].
 ///
-/// [connection metadata]: crate::api#connection-metadata
+/// [connection metadata]: crate::protocol#connection-metadata
 pub fn encode_metadata(mode: Mode, out: &mut Vec<u8>, metadata: &Metadata) -> Result<(), Error> {
     encode_negotiate_metadata(mode, None, Some(metadata), out)
 }
@@ -1057,7 +1054,6 @@ fn decode_negotiate_metadata_inner(
                 )?;
             }
         }
-        _ => return Err(Error::new_unsupported_mode(mode)),
     }
 
     metadata
@@ -1255,7 +1251,6 @@ where
 
             tail.len().saturating_sub(rest.len())
         }
-        _ => return Err(Error::new_unsupported_mode(mode)),
     };
 
     // NB: Ahead of any deferred header error, since the version is what
@@ -1319,7 +1314,7 @@ macro_rules! decode_with {
 /// speak a format which the other side asks for. This is what the [negotiation
 /// protocol] uses to decide whether a request can be honored.
 ///
-/// [negotiation protocol]: crate::api#negotiating-the-format
+/// [negotiation protocol]: crate::protocol#negotiating-the-format
 ///
 /// # Examples
 ///
@@ -1475,7 +1470,7 @@ impl Error {
     /// Test if the error is caused by an invalid [`Metadata`] block, see
     /// [connection metadata].
     ///
-    /// [connection metadata]: crate::api#connection-metadata
+    /// [connection metadata]: crate::protocol#connection-metadata
     #[inline]
     pub fn is_invalid_metadata(&self) -> bool {
         matches!(self.message, Message::InvalidMetadata(..))
@@ -1498,7 +1493,7 @@ impl Error {
     /// either of them has acted on anything the other said, see [the protocol
     /// version].
     ///
-    /// [the protocol version]: crate::api#the-protocol-version
+    /// [the protocol version]: crate::protocol#the-protocol-version
     #[inline]
     pub fn unsupported_version(&self) -> Option<u32> {
         match self.message {
@@ -1601,7 +1596,7 @@ mod tests {
     use musli::{Decode, Encode};
 
     use super::{Format, mode_accepts};
-    use crate::api::{ChannelId, Mode, RequestHeader, ResponseHeader, VERSION};
+    use crate::protocol::{self, ChannelId, Mode, RequestHeader, ResponseHeader, VERSION};
 
     #[derive(Debug, PartialEq, Encode, Decode)]
     struct Message<'de> {
@@ -2462,7 +2457,7 @@ mod tests {
             let header = RequestHeader {
                 version: VERSION,
                 serial: 1,
-                id: Some(MessageId::NEGOTIATE),
+                id: Some(protocol::NEGOTIATE),
                 channel: ChannelId::NONE,
                 app: 0,
             };

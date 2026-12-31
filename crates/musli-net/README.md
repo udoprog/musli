@@ -13,7 +13,10 @@ its API types through [`mod@api`], so the same definitions work with browser
 clients, native clients and servers. Framework integrations can evolve
 independently of the shared definitions and protocol codecs.
 
+The wire protocol spoken by clients and servers is documented in [`protocol`].
+
 [musli-net-core]: https://docs.rs/musli-net-core
+[`protocol`]: https://docs.rs/musli-net/latest/musli_net/protocol/
 
 It includes support for:
 - [`axum`] [`Json`] integration, allowing you to use Müsli for serialization
@@ -104,7 +107,7 @@ crate that performs the encoding. `format-wire` is on wherever `api` is, so
 
 | Role | Features to enable | Notes |
 |-|-|-|
-| Shared API crate | `musli-net-core` | The default features provide the API definitions and wire types without codec or framework dependencies. |
+| Shared API crate | `musli-net-core` | The default features provide the API definitions without codec or framework dependencies. |
 | Server | `axum08` | Enables `format-storage` and `format-wire`. Add `format-descriptive`, `format-json` or `format-packed` for each further format it should accept. |
 | Browser client | `yew022`, `yew023` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 | Native client | `tungstenite029` or `tungstenite030` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
@@ -131,7 +134,7 @@ and does not enable `format-json`. The `formats` feature enables every
 [explicitly versioned]: https://docs.rs/musli-net/latest/musli_net/api/index.html#the-protocol-version
 [application version]: https://docs.rs/musli-net/latest/musli_net/api/index.html#application-versions
 [Typed request errors]: https://docs.rs/musli-net/latest/musli_net/ws/index.html#errors
-[`VERSION`]: https://docs.rs/musli-net/latest/musli_net/api/constant.VERSION.html
+[`VERSION`]: https://docs.rs/musli-net/latest/musli_net/protocol/constant.VERSION.html
 
 <br>
 

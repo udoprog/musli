@@ -49,8 +49,9 @@ use slab::Slab;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Duration, Instant};
 
-use crate::api::{self, ChannelId, DecodeBody, Event, MessageId, Metadata, Mode};
+use crate::api::{self, DecodeBody, Event, MessageId};
 use crate::format::{self, Format};
+use crate::protocol::{self, ChannelId, Metadata, Mode};
 
 /// The initial reconnect timeout.
 const INITIAL_TIMEOUT: Duration = Duration::from_millis(250);
@@ -84,7 +85,7 @@ pub struct EmptyCallback;
 /// The variant is what tells the client which [`Mode`] the envelope of the
 /// message is spelled in, see the [wire format].
 ///
-/// [wire format]: crate::api#wire-format
+/// [wire format]: crate::protocol#wire-format
 ///
 /// NB: The variants are constructed by the transport bindings, such as
 /// [`tungstenite029`], so none are constructed when the generic core is built
@@ -284,11 +285,11 @@ pub enum State {
     /// either side states an application version, and
     /// [`Error::is_incompatible`] holds for the error as well.
     ///
-    /// [the protocol version]: crate::api#the-protocol-version
+    /// [the protocol version]: crate::protocol#the-protocol-version
     UnsupportedVersion {
         /// The protocol version the server speaks.
         server: u32,
-        /// The protocol version this client speaks, [`api::VERSION`].
+        /// The protocol version this client speaks, [`protocol::VERSION`].
         client: u32,
     },
     /// The server refused the connection while it was being negotiated, such
@@ -588,7 +589,7 @@ impl Error {
     /// Check if the server speaks another version of the protocol than this
     /// build, and if so return the version it speaks.
     ///
-    /// This client speaks [`api::VERSION`], see [`State::UnsupportedVersion`].
+    /// This client speaks [`protocol::VERSION`], see [`State::UnsupportedVersion`].
     ///
     /// # Examples
     ///
@@ -633,7 +634,7 @@ impl Error {
     /// state the same metadata. The underlying error is available through
     /// [`core::error::Error::source`].
     ///
-    /// [connection metadata]: crate::api#connection-metadata
+    /// [connection metadata]: crate::protocol#connection-metadata
     #[inline]
     pub fn is_invalid_metadata(&self) -> bool {
         matches!(self.kind, ErrorKind::InvalidMetadata(..))
@@ -826,7 +827,7 @@ impl fmt::Display for Error {
             ErrorKind::UnsupportedVersion { server } => write!(
                 f,
                 "Server speaks protocol version {server}, this client speaks {}",
-                api::VERSION
+                protocol::VERSION
             ),
             ErrorKind::Refused(refused) => refused.fmt(f),
             ErrorKind::InvalidMetadata(..) => write!(f, "Invalid connection metadata"),
@@ -873,7 +874,7 @@ struct InvalidHeader {
 }
 
 /// An error response from the server, see [error
-/// responses](crate::api#error-responses).
+/// responses](crate::protocol#error-responses).
 #[derive(Debug, Clone)]
 struct ServerError {
     /// The human readable message.
@@ -967,7 +968,7 @@ struct Shared {
     /// protocol]. This can differ from the requested format if the server did
     /// not support it.
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     format: AtomicU8,
     /// The mode which is actually in effect. This can differ from the requested
     /// mode if the server could not carry the format that way.
@@ -1182,7 +1183,7 @@ where
     /// [`Service::run`] return an error for which
     /// [`Error::is_invalid_metadata`] holds, without reconnecting.
     ///
-    /// [connection metadata]: crate::api#connection-metadata
+    /// [connection metadata]: crate::protocol#connection-metadata
     ///
     /// # Examples
     ///
@@ -1228,7 +1229,7 @@ where
     ///
     /// Defaults to [`Format::DEFAULT`].
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     #[inline]
     pub fn format(mut self, format: Format) -> Self {
         self.format = format;
@@ -1256,7 +1257,7 @@ where
     ///
     /// Defaults to [`Mode::DEFAULT`].
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     #[inline]
     pub fn mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
@@ -1267,7 +1268,7 @@ where
     /// with.
     ///
     /// This is a version of *your* protocol, the requests and broadcasts
-    /// defined with [`api::define!`], as opposed to [`api::VERSION`] which is
+    /// defined with [`api::define!`], as opposed to [`protocol::VERSION`] which is
     /// the version of the envelope this crate puts around them. Give it the
     /// same constant the server passes to `ws::Connect::app_version`, and bump
     /// it whenever the API changes in a way an older client cannot cope with.
@@ -1287,7 +1288,7 @@ where
     ///
     /// [`api::define!`]: crate::api::define
     /// [reconnecting]: Self::reconnect
-    /// [application versions]: crate::api#application-versions
+    /// [application versions]: crate::protocol#application-versions
     ///
     /// # Examples
     ///
@@ -1869,7 +1870,7 @@ where
 
     /// Give up on a server which speaks protocol version `server`.
     async fn unsupported_version(&mut self, server: u32) {
-        let client = api::VERSION;
+        let client = protocol::VERSION;
         tracing::debug!(server, client, "Unsupported protocol version");
         self.stop(
             Stopped::UnsupportedVersion { server },
@@ -2192,10 +2193,10 @@ where
         let mut data = Vec::new();
         let mode = self.shared.mode();
 
-        let header = api::RequestHeader {
-            version: api::VERSION,
+        let header = protocol::RequestHeader {
+            version: protocol::VERSION,
             serial: 0,
-            id: Some(MessageId::DISCONNECT),
+            id: Some(protocol::DISCONNECT),
             channel,
             app: 0,
         };
@@ -2245,12 +2246,12 @@ where
         unsupported: &str,
     ) -> Result<ServerError> {
         let typed = match code {
-            api::ResponseHeader::ERROR_MESSAGE => false,
-            api::ResponseHeader::TYPED_ERROR_MESSAGE => true,
+            protocol::ResponseHeader::ERROR_MESSAGE => false,
+            protocol::ResponseHeader::TYPED_ERROR_MESSAGE => true,
             _ => return Ok(ServerError::message(unsupported)),
         };
 
-        let error: api::ErrorMessage<'_> =
+        let error: protocol::ErrorMessage<'_> =
             format::decode(format, bytes, &mut at).map_err(Error::decode_error_message)?;
 
         // NB: The payload is only decoded once the caller says what type it
@@ -2271,7 +2272,7 @@ where
     fn message(&mut self, mode: Mode, bytes: Bytes) -> Result<Post> {
         let mut at = 0;
 
-        let header: api::ResponseHeader =
+        let header: protocol::ResponseHeader =
             match format::decode_response_header(mode, &bytes, &mut at) {
                 Ok(header) => header,
                 Err(error) => match error.unsupported_version() {
@@ -2289,7 +2290,7 @@ where
         if let Some(broadcast) = header.broadcast {
             tracing::debug!(?header, "Got broadcast");
 
-            if broadcast == MessageId::SERVER_HELLO {
+            if broadcast == protocol::SERVER_HELLO {
                 if self.app != 0 && header.app != 0 && header.app != self.app {
                     return Ok(Post::Incompatible { server: header.app });
                 }
@@ -2442,10 +2443,10 @@ where
         let mode = self.requested_mode;
         let serial = self.shared.next_serial();
 
-        let header = api::RequestHeader {
-            version: api::VERSION,
+        let header = protocol::RequestHeader {
+            version: protocol::VERSION,
             serial,
-            id: Some(MessageId::NEGOTIATE),
+            id: Some(protocol::NEGOTIATE),
             channel: ChannelId::NONE,
             app: self.app,
         };
@@ -2567,7 +2568,7 @@ impl Handle {
     /// through [`ServiceBuilder::mode`]. Once the connection is open it is the
     /// mode which was settled on, see the [negotiation protocol].
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     #[inline]
     pub fn mode(&self) -> Mode {
         self.shared.mode()
@@ -2664,10 +2665,10 @@ impl Handle {
 
         let serial = self.shared.next_serial();
 
-        let header = api::RequestHeader {
-            version: api::VERSION,
+        let header = protocol::RequestHeader {
+            version: protocol::VERSION,
             serial,
-            id: Some(MessageId::CONNECT),
+            id: Some(protocol::CONNECT),
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -3024,8 +3025,8 @@ where
         let format = self.shared.format();
         let mode = self.shared.mode();
 
-        let header = api::RequestHeader {
-            version: api::VERSION,
+        let header = protocol::RequestHeader {
+            version: protocol::VERSION,
             serial,
             id: Some(id),
             channel: self.channel,
@@ -3240,18 +3241,18 @@ impl RawPacket {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::MessageId;
+    /// use musli_net::protocol;
     /// use musli_net::client::RawPacket;
     ///
     /// let packet = RawPacket::empty();
     ///
     /// assert!(packet.is_empty());
-    /// assert_eq!(packet.id(), MessageId::EMPTY);
+    /// assert_eq!(packet.id(), protocol::EMPTY);
     /// ```
     #[inline]
     pub const fn empty() -> Self {
         Self {
-            id: MessageId::EMPTY,
+            id: protocol::EMPTY,
             buf: Bytes::new(),
             at: Cell::new(0),
             format: Format::DEFAULT,
@@ -3311,7 +3312,7 @@ impl RawPacket {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::ChannelId;
+    /// use musli_net::protocol::ChannelId;
     /// use musli_net::client::RawPacket;
     ///
     /// let packet = RawPacket::empty();
@@ -3333,7 +3334,7 @@ impl RawPacket {
     where
         T: DecodeBody<'this, Global>,
     {
-        if self.id == MessageId::EMPTY {
+        if self.id == protocol::EMPTY {
             return Err(Error::new(ErrorKind::EmptyPacket));
         }
 
@@ -3444,13 +3445,13 @@ impl<T> Packet<T> {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::MessageId;
+    /// use musli_net::protocol;
     /// use musli_net::client::Packet;
     ///
     /// let packet = Packet::<()>::empty();
     ///
     /// assert!(packet.is_empty());
-    /// assert_eq!(packet.id(), MessageId::EMPTY);
+    /// assert_eq!(packet.id(), protocol::EMPTY);
     /// ```
     #[inline]
     pub const fn empty() -> Self {
@@ -3509,7 +3510,7 @@ impl<T> Packet<T> {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::ChannelId;
+    /// use musli_net::protocol::ChannelId;
     /// use musli_net::client::Packet;
     ///
     /// let packet = Packet::<()>::empty();

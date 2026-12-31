@@ -71,7 +71,7 @@ use wasm_bindgen02::closure::Closure;
 use web_sys03::js_sys::{ArrayBuffer, Math, Uint8Array};
 use web_sys03::{BinaryType, CloseEvent, MessageEvent, WebSocket, Window, XmlHttpRequest, window};
 
-use crate::api::Mode;
+use crate::protocol::Mode;
 use crate::web::{
     Connect, EmptyCallback, Error, Location, ServiceBuilder, Shared, SocketImpl, WebImpl,
     WindowImpl,
@@ -84,7 +84,7 @@ pub mod prelude {
         //! Organization module prefixing all exported items with `ws` for
         //! convenient namespacing.
 
-        pub use crate::api::{ChannelId, Metadata};
+        pub use crate::protocol::{ChannelId, Metadata};
         pub use crate::web::{
             Call, ChannelEvent, Connect, EmptyCallback, Error, KeyedRequests, Listener, Packet,
             Probe, RawPacket, Refused, Request, Requests, State, StateListener, Unreachable,
@@ -166,11 +166,6 @@ impl SocketImpl for WebSocket {
                 // guarantees that everything in it is valid UTF-8, so the lossy
                 // path is never taken.
                 self.send_with_str(&String::from_utf8_lossy(data))?;
-            }
-            _ => {
-                return Err(Error::message(crate::format::Error::new_unsupported_mode(
-                    mode,
-                )));
             }
         }
 

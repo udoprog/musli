@@ -7,6 +7,7 @@ use alloc::vec;
 use std::thread_local;
 
 use crate::api::Broadcast;
+use crate::protocol;
 
 /// Something the client did to the outside world.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,7 +321,12 @@ fn builder(connect: Connect) -> (ServiceBuilder<MockImpl, impl Callback<Error>>,
 }
 
 /// Deliver a frame to the client the way the socket would.
-fn deliver(service: &Service<MockImpl>, mode: Mode, header: &api::ResponseHeader, body: &[u8]) {
+fn deliver(
+    service: &Service<MockImpl>,
+    mode: Mode,
+    header: &protocol::ResponseHeader,
+    body: &[u8],
+) {
     let mut out = Vec::new();
     format::encode_response_header(mode, &mut out, header).unwrap();
     out.extend_from_slice(body);
@@ -334,15 +340,14 @@ fn deliver(service: &Service<MockImpl>, mode: Mode, header: &api::ResponseHeader
             buf.data.extend_from_slice(&out);
             service.shared.message(mode, buf)
         }
-        _ => panic!("Unsupported test mode"),
     };
 
     result.unwrap();
 }
 
-fn broadcast_header(id: MessageId) -> api::ResponseHeader {
-    api::ResponseHeader {
-        version: api::VERSION,
+fn broadcast_header(id: MessageId) -> protocol::ResponseHeader {
+    protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial: 0,
         broadcast: Some(id),
         error: 0,
@@ -412,7 +417,7 @@ fn open_session(service: &Service<MockImpl>) {
     deliver(
         service,
         Mode::Binary,
-        &broadcast_header(MessageId::SERVER_HELLO),
+        &broadcast_header(protocol::SERVER_HELLO),
         b"",
     );
 
@@ -421,11 +426,12 @@ fn open_session(service: &Service<MockImpl>) {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_request_header(mode, &bytes, &mut at).unwrap();
-    assert_eq!(request.id, Some(MessageId::NEGOTIATE));
+    let request: protocol::RequestHeader =
+        format::decode_request_header(mode, &bytes, &mut at).unwrap();
+    assert_eq!(request.id, Some(protocol::NEGOTIATE));
 
-    let response = api::ResponseHeader {
-        version: api::VERSION,
+    let response = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial: request.serial,
         broadcast: None,
         error: 0,
@@ -775,8 +781,8 @@ fn assert_sends_cleanly(service: &Service<MockImpl>) {
     let (outcomes, _request) = send_hello(service);
     assert!(outcomes.borrow().is_empty(), "{:?}", outcomes.borrow());
 
-    let header = api::RequestHeader {
-        version: api::VERSION,
+    let header = protocol::RequestHeader {
+        version: protocol::VERSION,
         serial,
         id: Some(<HelloEndpoint as api::Endpoint>::ID),
         channel: ChannelId::NONE,
@@ -918,7 +924,8 @@ fn last_serial() -> u32 {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_request_header(mode, &bytes, &mut at).unwrap();
+    let request: protocol::RequestHeader =
+        format::decode_request_header(mode, &bytes, &mut at).unwrap();
     request.serial
 }
 
@@ -926,7 +933,12 @@ fn last_serial() -> u32 {
 fn error_body(message: &str) -> Vec<u8> {
     let mut body = Vec::new();
 
-    format::encode(Format::DEFAULT, &mut body, &api::ErrorMessage { message }).unwrap();
+    format::encode(
+        Format::DEFAULT,
+        &mut body,
+        &protocol::ErrorMessage { message },
+    )
+    .unwrap();
 
     body
 }
@@ -1089,11 +1101,11 @@ fn error_response_is_server_error() {
     let (failures, _request) = send_hello_failures(&service);
     let serial = last_serial();
 
-    let header = api::ResponseHeader {
-        version: api::VERSION,
+    let header = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
-        error: api::ResponseHeader::ERROR_MESSAGE,
+        error: protocol::ResponseHeader::ERROR_MESSAGE,
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -1117,8 +1129,8 @@ fn unsupported_request_is_server_error() {
     let (failures, _request) = send_hello_failures(&service);
     let serial = last_serial();
 
-    let header = api::ResponseHeader {
-        version: api::VERSION,
+    let header = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
         // Any error code other than a known error message.
@@ -1152,8 +1164,8 @@ fn error_broadcast_is_server_error() {
         }
     });
 
-    let header = api::ResponseHeader {
-        error: api::ResponseHeader::ERROR_MESSAGE,
+    let header = protocol::ResponseHeader {
+        error: protocol::ResponseHeader::ERROR_MESSAGE,
         ..broadcast_header(Ping::ID)
     };
 
@@ -1183,7 +1195,7 @@ struct Unrelated {
 /// already encoded `payload`.
 fn typed_error_body(format: Format, message: &str, payload: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
-    format::encode(format, &mut body, &api::ErrorMessage { message }).unwrap();
+    format::encode(format, &mut body, &protocol::ErrorMessage { message }).unwrap();
     body.extend_from_slice(payload);
     body
 }
@@ -1195,9 +1207,9 @@ fn encode_payload(format: Format, value: &impl api::EncodeBody) -> Vec<u8> {
 }
 
 /// The header of a response to `serial` which carries `error`.
-fn error_header(serial: u32, error: u8) -> api::ResponseHeader {
-    api::ResponseHeader {
-        version: api::VERSION,
+fn error_header(serial: u32, error: u8) -> protocol::ResponseHeader {
+    protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
         error,
@@ -1216,7 +1228,7 @@ fn fail_typed(mode: Mode, format: Format, body: &[u8]) -> Error {
     let (failures, _request) = send_hello_failures(&service);
     let serial = last_serial();
 
-    let header = error_header(serial, api::ResponseHeader::TYPED_ERROR_MESSAGE);
+    let header = error_header(serial, protocol::ResponseHeader::TYPED_ERROR_MESSAGE);
     deliver(&service, mode, &header, body);
 
     assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
@@ -1277,7 +1289,7 @@ fn error_message_has_no_typed_error() {
     let (failures, _request) = send_hello_failures(&service);
     let serial = last_serial();
 
-    let header = error_header(serial, api::ResponseHeader::ERROR_MESSAGE);
+    let header = error_header(serial, protocol::ResponseHeader::ERROR_MESSAGE);
     deliver(&service, Mode::Binary, &header, &error_body("No such user"));
 
     let error = single(&failures);
@@ -1341,7 +1353,7 @@ fn malformed_typed_error_message_fails_the_request() {
     let (failures, _request) = send_hello_failures(&service);
     let serial = last_serial();
 
-    let header = error_header(serial, api::ResponseHeader::TYPED_ERROR_MESSAGE);
+    let header = error_header(serial, protocol::ResponseHeader::TYPED_ERROR_MESSAGE);
     deliver(&service, Mode::Binary, &header, &[0xff; 4]);
 
     let error = single(&failures);
@@ -1375,8 +1387,8 @@ fn typed_error_broadcast_is_decoded() {
         .handle()
         .on_raw_broadcast::<Ping>(listener(&failures));
 
-    let header = api::ResponseHeader {
-        error: api::ResponseHeader::TYPED_ERROR_MESSAGE,
+    let header = protocol::ResponseHeader {
+        error: protocol::ResponseHeader::TYPED_ERROR_MESSAGE,
         ..broadcast_header(Ping::ID)
     };
 
@@ -1441,7 +1453,7 @@ fn unknown_format_fails_negotiation() {
     deliver(
         &service,
         Mode::Binary,
-        &broadcast_header(MessageId::SERVER_HELLO),
+        &broadcast_header(protocol::SERVER_HELLO),
         b"",
     );
 
@@ -1468,8 +1480,8 @@ fn unreadable_broadcast_calls_nobody() {
     let service = builder.build();
     let (received, _listener) = on_ping(&service);
 
-    let header = api::ResponseHeader {
-        error: api::ResponseHeader::ERROR_MESSAGE,
+    let header = protocol::ResponseHeader {
+        error: protocol::ResponseHeader::ERROR_MESSAGE,
         ..broadcast_header(Ping::ID)
     };
 
@@ -1599,17 +1611,17 @@ fn generation_counts_open_after_rejected_format() {
     deliver(
         &service,
         Mode::Binary,
-        &broadcast_header(MessageId::SERVER_HELLO),
+        &broadcast_header(protocol::SERVER_HELLO),
         b"",
     );
 
     let serial = last_serial();
 
-    let response = api::ResponseHeader {
-        version: api::VERSION,
+    let response = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
-        error: api::ResponseHeader::ERROR_MESSAGE,
+        error: protocol::ResponseHeader::ERROR_MESSAGE,
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -1709,15 +1721,16 @@ fn take_connect() -> u32 {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_request_header(mode, &bytes, &mut at).unwrap();
-    assert_eq!(request.id, Some(MessageId::CONNECT));
+    let request: protocol::RequestHeader =
+        format::decode_request_header(mode, &bytes, &mut at).unwrap();
+    assert_eq!(request.id, Some(protocol::CONNECT));
     request.serial
 }
 
 /// Answer the request with `serial` to open a channel with `id`.
 fn answer_connect(service: &Service<MockImpl>, serial: u32, id: u16) {
-    let response = api::ResponseHeader {
-        version: api::VERSION,
+    let response = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
         error: 0,
@@ -1742,9 +1755,9 @@ fn connects(ops: &[Op]) -> bool {
         };
 
         let mut at = 0;
-        let request: api::RequestHeader =
+        let request: protocol::RequestHeader =
             format::decode_request_header(*mode, bytes, &mut at).unwrap();
-        request.id == Some(MessageId::CONNECT)
+        request.id == Some(protocol::CONNECT)
     })
 }
 
@@ -1756,9 +1769,9 @@ fn disconnects(ops: &[Op], channel: u16) -> bool {
         };
 
         let mut at = 0;
-        let request: api::RequestHeader =
+        let request: protocol::RequestHeader =
             format::decode_request_header(*mode, bytes, &mut at).unwrap();
-        request.id == Some(MessageId::DISCONNECT) && request.channel == ChannelId::from_u16(channel)
+        request.id == Some(protocol::DISCONNECT) && request.channel == ChannelId::from_u16(channel)
     })
 }
 
@@ -1790,7 +1803,8 @@ fn last_channel() -> ChannelId {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_request_header(mode, &bytes, &mut at).unwrap();
+    let request: protocol::RequestHeader =
+        format::decode_request_header(mode, &bytes, &mut at).unwrap();
     request.channel
 }
 
@@ -2091,11 +2105,11 @@ fn channel_refused_by_server_is_failed() {
     open_session(&service);
     let serial = take_connect();
 
-    let response = api::ResponseHeader {
-        version: api::VERSION,
+    let response = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
-        error: api::ResponseHeader::ERROR_MESSAGE,
+        error: protocol::ResponseHeader::ERROR_MESSAGE,
         channel: ChannelId::NONE,
         app: 0,
     };
@@ -2240,8 +2254,8 @@ fn default_channel_never_opens() {
 
 /// Answer the request with `serial` with an empty response.
 fn respond(service: &Service<MockImpl>, serial: u32) {
-    let header = api::ResponseHeader {
-        version: api::VERSION,
+    let header = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
         error: 0,
@@ -2488,10 +2502,10 @@ fn keyed_requests_drop_and_clear_cancel_all() {
 
 /// Deliver a hello stating application version `app`, returning the request
 /// the client answered it with.
-fn hello_app(service: &Service<MockImpl>, app: u32) -> api::RequestHeader {
-    let header = api::ResponseHeader {
+fn hello_app(service: &Service<MockImpl>, app: u32) -> protocol::RequestHeader {
+    let header = protocol::ResponseHeader {
         app,
-        ..broadcast_header(MessageId::SERVER_HELLO)
+        ..broadcast_header(protocol::SERVER_HELLO)
     };
 
     deliver(service, Mode::Binary, &header, b"");
@@ -2503,8 +2517,9 @@ fn hello_app(service: &Service<MockImpl>, app: u32) -> api::RequestHeader {
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_request_header(*mode, bytes, &mut at).unwrap();
-    assert_eq!(request.id, Some(MessageId::NEGOTIATE));
+    let request: protocol::RequestHeader =
+        format::decode_request_header(*mode, bytes, &mut at).unwrap();
+    assert_eq!(request.id, Some(protocol::NEGOTIATE));
 
     // NB: Whatever else happened is checked by the caller.
     for op in ops.into_iter().skip(1) {
@@ -2515,11 +2530,11 @@ fn hello_app(service: &Service<MockImpl>, app: u32) -> api::RequestHeader {
 }
 
 /// Answer a negotiation the way a server which accepted it does.
-fn accept_negotiation(service: &Service<MockImpl>, request: &api::RequestHeader) {
-    let response = api::ResponseHeader {
+fn accept_negotiation(service: &Service<MockImpl>, request: &protocol::RequestHeader) {
+    let response = protocol::ResponseHeader {
         serial: request.serial,
         broadcast: None,
-        ..broadcast_header(MessageId::SERVER_HELLO)
+        ..broadcast_header(protocol::SERVER_HELLO)
     };
 
     deliver(service, Mode::Binary, &response, b"");
@@ -2618,7 +2633,7 @@ fn unsupported_version_stops_reconnecting() {
 
         let unsupported = State::UnsupportedVersion {
             server: 3,
-            client: api::VERSION,
+            client: protocol::VERSION,
         };
 
         assert!(unsupported.is_incompatible());
@@ -2627,7 +2642,7 @@ fn unsupported_version_stops_reconnecting() {
 
         let text = format!(
             "Server speaks protocol version 3, this client speaks {}",
-            api::VERSION
+            protocol::VERSION
         );
         assert_eq!(*versions.borrow(), vec![(Some(3), text)]);
 
@@ -2889,9 +2904,9 @@ where
 }
 
 /// The header of a successful response to `serial`.
-fn response_header(serial: u32) -> api::ResponseHeader {
-    api::ResponseHeader {
-        version: api::VERSION,
+fn response_header(serial: u32) -> protocol::ResponseHeader {
+    protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
         error: 0,
@@ -2978,7 +2993,7 @@ fn call_resolves_to_server_error() {
     let mut call = service.handle().call(Fetch);
     let serial = last_serial();
 
-    let header = error_header(serial, api::ResponseHeader::ERROR_MESSAGE);
+    let header = error_header(serial, protocol::ResponseHeader::ERROR_MESSAGE);
     deliver(&service, Mode::Binary, &header, &error_body("No such user"));
 
     let error = ready(&mut call).unwrap_err();
@@ -2991,7 +3006,7 @@ fn call_resolves_to_server_error() {
 
     let format = Format::DEFAULT;
     let payload = encode_payload(format, &Refusal::NotFound);
-    let header = error_header(serial, api::ResponseHeader::TYPED_ERROR_MESSAGE);
+    let header = error_header(serial, protocol::ResponseHeader::TYPED_ERROR_MESSAGE);
     deliver(
         &service,
         Mode::Binary,
@@ -3068,13 +3083,13 @@ fn dropping_call_cancels_the_request() {
 }
 
 /// A metadata closure which states how many times it has been called.
-fn counting_metadata() -> (Rc<Cell<u32>>, impl Fn(&mut api::Metadata) + 'static) {
+fn counting_metadata() -> (Rc<Cell<u32>>, impl Fn(&mut protocol::Metadata) + 'static) {
     let calls = Rc::new(Cell::new(0));
 
     let f = {
         let calls = calls.clone();
 
-        move |metadata: &mut api::Metadata| {
+        move |metadata: &mut protocol::Metadata| {
             calls.set(calls.get() + 1);
             metadata.insert("app-session", &format!("session-{}", calls.get()));
         }
@@ -3085,11 +3100,11 @@ fn counting_metadata() -> (Rc<Cell<u32>>, impl Fn(&mut api::Metadata) + 'static)
 
 /// Deliver a server hello and decode the negotiation sent in response,
 /// returning its envelope and metadata block.
-fn hello_metadata(service: &Service<MockImpl>) -> (api::RequestHeader, Vec<(String, String)>) {
+fn hello_metadata(service: &Service<MockImpl>) -> (protocol::RequestHeader, Vec<(String, String)>) {
     deliver(
         service,
         Mode::Binary,
-        &broadcast_header(MessageId::SERVER_HELLO),
+        &broadcast_header(protocol::SERVER_HELLO),
         b"",
     );
 
@@ -3100,8 +3115,9 @@ fn hello_metadata(service: &Service<MockImpl>) -> (api::RequestHeader, Vec<(Stri
     };
 
     let mut at = 0;
-    let request: api::RequestHeader = format::decode_request_header(*mode, bytes, &mut at).unwrap();
-    assert_eq!(request.id, Some(MessageId::NEGOTIATE));
+    let request: protocol::RequestHeader =
+        format::decode_request_header(*mode, bytes, &mut at).unwrap();
+    assert_eq!(request.id, Some(protocol::NEGOTIATE));
 
     let (_content_type, metadata) = format::decode_negotiate_metadata(*mode, &bytes[at..]).unwrap();
 
@@ -3161,7 +3177,7 @@ fn no_metadata_sends_only_content_type() {
     deliver(
         &service,
         Mode::Binary,
-        &broadcast_header(MessageId::SERVER_HELLO),
+        &broadcast_header(protocol::SERVER_HELLO),
         b"",
     );
 
@@ -3170,7 +3186,7 @@ fn no_metadata_sends_only_content_type() {
     };
 
     let mut at = 0;
-    let _: api::RequestHeader = format::decode_request_header(mode, &bytes, &mut at).unwrap();
+    let _: protocol::RequestHeader = format::decode_request_header(mode, &bytes, &mut at).unwrap();
     let (content_type, metadata) = format::decode_negotiate_metadata(mode, &bytes[at..]).unwrap();
     assert_eq!(content_type.as_deref(), Some(Format::DEFAULT.mime_type()));
     assert!(metadata.is_empty());
@@ -3274,7 +3290,7 @@ fn invalid_metadata_stops_reconnecting() {
     let (builder, errors) = builder(Connect::url(String::from(URL)));
 
     let service = builder
-        .metadata(|metadata: &mut api::Metadata| metadata.insert("Not A Name", "value"))
+        .metadata(|metadata: &mut protocol::Metadata| metadata.insert("Not A Name", "value"))
         .build();
 
     take_ops();
@@ -3282,7 +3298,7 @@ fn invalid_metadata_stops_reconnecting() {
     deliver(
         &service,
         Mode::Binary,
-        &broadcast_header(MessageId::SERVER_HELLO),
+        &broadcast_header(protocol::SERVER_HELLO),
         b"",
     );
 

@@ -10,6 +10,8 @@
 //! clients, native clients and servers. Framework integrations and protocol
 //! codecs can evolve independently of the shared definitions.
 //!
+//! The wire protocol spoken by clients and servers is documented in [`protocol`].
+//!
 //! [musli-net-core]: https://docs.rs/musli-net-core
 //!
 //! It includes support for:
@@ -105,7 +107,7 @@
 //!
 //! | Role | Features to enable | Notes |
 //! |-|-|-|
-//! | Shared API crate | `musli-net-core` | The default features provide the API definitions and wire types without codec or framework dependencies. |
+//! | Shared API crate | `musli-net-core` | The default features provide the API definitions without codec or framework dependencies. |
 //! | Server | `axum08` | Enables `format-storage` and `format-wire`. Add `format-descriptive`, `format-json` or `format-packed` for each further format it should accept. |
 //! | Browser client | `yew022`, `yew023` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 //! | Native client | `tungstenite029` or `tungstenite030` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
@@ -127,12 +129,12 @@
 //! [`Format::Packed`]: crate::Format::Packed
 //! [`Format::Storage`]: crate::Format::Storage
 //! [`Format::Wire`]: crate::Format::Wire
-//! [negotiable body format]: crate::api#wire-format
-//! [selectable socket mode]: crate::api#the-text-envelope
-//! [explicitly versioned]: crate::api#the-protocol-version
-//! [application version]: crate::api#application-versions
+//! [negotiable body format]: crate::protocol#wire-format
+//! [selectable socket mode]: crate::protocol#the-text-envelope
+//! [explicitly versioned]: crate::protocol#the-protocol-version
+//! [application version]: crate::protocol#application-versions
 //! [Typed request errors]: crate::ws#errors
-//! [`VERSION`]: crate::api::VERSION
+//! [`VERSION`]: crate::protocol::VERSION
 //!
 //! <br>
 //!
@@ -188,10 +190,14 @@ pub use self::json::Json;
 #[doc(inline)]
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
-pub use self::api::{AtomicChannelId, ChannelId, MessageId, Metadata, Mode, VERSION};
+pub use self::api::MessageId;
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
 pub use self::format::{Format, ParseFormatError};
+#[doc(inline)]
+#[cfg(feature = "api")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
+pub use self::protocol::{AtomicChannelId, ChannelId, Metadata, Mode, VERSION};
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
 pub use musli_net_core as api;
@@ -202,6 +208,10 @@ mod macros;
 #[cfg(feature = "api")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
 pub mod format;
+
+#[cfg(feature = "api")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "api")))]
+pub mod protocol;
 
 #[cfg(feature = "axum08")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "axum08")))]

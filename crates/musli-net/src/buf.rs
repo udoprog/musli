@@ -7,8 +7,9 @@ use core::ops::Range;
 
 use alloc::vec::Vec;
 
-use crate::api::{EncodeBody, Mode, ResponseHeader};
+use crate::api::EncodeBody;
 use crate::format::{self, Format};
+use crate::protocol::{Mode, ResponseHeader};
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -68,7 +69,7 @@ impl Writer<'_> {
     /// The envelope never depends on the negotiated format, only on the [`Mode`]
     /// the socket runs in, see the [wire format].
     ///
-    /// [wire format]: crate::api#wire-format
+    /// [wire format]: crate::protocol#wire-format
     #[inline]
     pub(crate) fn envelope(
         &mut self,

@@ -15,8 +15,9 @@ use bytes::Bytes;
 use tokio::sync::oneshot;
 use tokio::time::{Duration, Instant, Interval};
 
-use crate::api::{self, ChannelId, MessageId, Mode};
+use crate::api::{self, MessageId};
 use crate::format;
+use crate::protocol::{self, ChannelId, Mode};
 
 use super::{
     ClientImpl, Command, EmptyCallback, Error, ErrorKind, INITIAL_TIMEOUT, Message, Pending,
@@ -187,7 +188,7 @@ fn request(
         mode: Mode::Binary,
         data: Vec::new(),
         pending: Pending::Request {
-            id: MessageId::CONNECT,
+            id: protocol::CONNECT,
             reply,
         },
     };
@@ -301,8 +302,8 @@ fn negotiated(service: &mut Service<MockImpl>) {
         })
         .expect("A negotiation must be pending");
 
-    let header = api::ResponseHeader {
-        version: api::VERSION,
+    let header = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
         error: 0,
@@ -529,7 +530,7 @@ async fn backoff_starts_over_once_open() {
 struct MockTick;
 
 impl api::Broadcast for MockTick {
-    const ID: MessageId = MessageId::CONNECT;
+    const ID: MessageId = protocol::CONNECT;
 
     fn __do_not_implement_broadcast() {}
 }
@@ -743,8 +744,8 @@ async fn receives_while_sending() {
     let mut listener = service.handle().on_broadcast::<MockTick>();
     let mut incoming = Vec::new();
 
-    let header = api::ResponseHeader {
-        version: api::VERSION,
+    let header = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial: 0,
         broadcast: Some(<MockTick as api::Broadcast>::ID),
         error: 0,
@@ -820,8 +821,8 @@ async fn channel_nobody_took_is_closed() {
 
     let mut buf = Vec::new();
 
-    let header = api::ResponseHeader {
-        version: api::VERSION,
+    let header = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial: 1,
         broadcast: None,
         error: 0,
@@ -859,8 +860,8 @@ async fn unknown_format_fails_negotiation() {
 
     let mut buf = Vec::new();
 
-    let header = api::ResponseHeader {
-        version: api::VERSION,
+    let header = protocol::ResponseHeader {
+        version: protocol::VERSION,
         serial,
         broadcast: None,
         error: 0,
@@ -891,7 +892,7 @@ fn assert_unsupported(error: &Error) {
         error.to_string(),
         std::format!(
             "Server speaks protocol version 3, this client speaks {}",
-            api::VERSION
+            protocol::VERSION
         )
     );
 }
@@ -918,7 +919,7 @@ async fn unsupported_version_stops_the_service() {
 
         let state = State::UnsupportedVersion {
             server: 3,
-            client: api::VERSION,
+            client: protocol::VERSION,
         };
 
         assert!(state.is_incompatible());

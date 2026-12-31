@@ -5,29 +5,27 @@
 [<img alt="docs.rs" src="https://img.shields.io/badge/docs.rs-musli--net--core-66c2a5?style=for-the-badge&logoColor=white&logo=data:image/svg+xml;base64,PHN2ZyByb2xlPSJpbWciIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgdmlld0JveD0iMCAwIDUxMiA1MTIiPjxwYXRoIGZpbGw9IiNmNWY1ZjUiIGQ9Ik00ODguNiAyNTAuMkwzOTIgMjE0VjEwNS41YzAtMTUtOS4zLTI4LjQtMjMuNC0zMy43bC0xMDAtMzcuNWMtOC4xLTMuMS0xNy4xLTMuMS0yNS4zIDBsLTEwMCAzNy41Yy0xNC4xIDUuMy0yMy40IDE4LjctMjMuNCAzMy43VjIxNGwtOTYuNiAzNi4yQzkuMyAyNTUuNSAwIDI2OC45IDAgMjgzLjlWMzk0YzAgMTMuNiA3LjcgMjYuMSAxOS45IDMyLjJsMTAwIDUwYzEwLjEgNS4xIDIyLjEgNS4xIDMyLjIgMGwxMDMuOS01MiAxMDMuOSA1MmMxMC4xIDUuMSAyMi4xIDUuMSAzMi4yIDBsMTAwLTUwYzEyLjItNi4xIDE5LjktMTguNiAxOS45LTMyLjJWMjgzLjljMC0xNS05LjMtMjguNC0yMy40LTMzLjd6TTM1OCAyMTQuOGwtODUgMzEuOXYtNjguMmw4NS0zN3Y3My4zek0xNTQgMTA0LjFsMTAyLTM4LjIgMTAyIDM4LjJ2LjZsLTEwMiA0MS40LTEwMi00MS40di0uNnptODQgMjkxLjFsLTg1IDQyLjV2LTc5LjFsODUtMzguOHY3NS40em0wLTExMmwtMTAyIDQxLjQtMTAyLTQxLjR2LS42bDEwMi0zOC4yIDEwMiAzOC4ydi42em0yNDAgMTEybC04NSA0Mi41di03OS4xbDg1LTM4Ljh2NzUuNHptMC0xMTJsLTEwMiA0MS40LTEwMi00MS40di0uNmwxMDItMzguMiAxMDIgMzguMnYuNnoiPjwvcGF0aD48L3N2Zz4K" height="20">](https://docs.rs/musli-net-core)
 [<img alt="build status" src="https://img.shields.io/github/actions/workflow/status/udoprog/musli/ci.yml?branch=main&style=for-the-badge" height="20">](https://github.com/udoprog/musli/actions?query=branch%3Amain)
 
-Shared API definitions and wire protocol types for Müsli networking.
+Shared API definitions for Müsli networking.
 
 Depend on this crate in API libraries shared by clients and servers. Runtime
 codecs and framework integrations live in [musli-net](https://docs.rs/musli-net),
 which re-exports this crate as `api`.
 
 * Typed endpoints, requests, responses and broadcasts through [`define!`].
-* Wire protocol identifiers, headers, metadata and socket mode descriptors.
+* Message identifiers which are checked at compile time.
 * Zero codec or framework dependencies — only `musli-core` and `musli-net-macros`.
 
-Everything except `Metadata` and `MetadataError` is available in pure `no_std`
-without `alloc`, including [`define!`], `Endpoint`, `Request`, `Broadcast`, and
-`DecodeBody`. Enable `alloc` (included in the default `std` feature) for
-`Metadata` and `MetadataError`.
+Everything is available in `no_std` without `alloc`. The `alloc` and `std`
+features enable the corresponding features of `musli-core`.
 
 Core is versioned independently of the runtime integrations. Public Rust
 types and methods follow semantic versioning; hidden macro support is tied
 to the matching macro release. Serialization bounds use `musli-core`'s
 traits, so compatible users must share the same `musli-core` major version.
 
-Peers must speak the same [`VERSION`]. Within a major release, [`VERSION`]
-is frozen; changing the wire protocol requires a new major version and a
-coordinated peer upgrade. Application versions are negotiated separately.
+The wire protocol is not part of this crate. It is defined by the version of
+`musli-net` used by the client and the server, so it can change without
+affecting the crates which define an API.
 
 ```rust
 use musli_core::{Decode, Encode};
@@ -51,4 +49,3 @@ musli_net_core::define! {
 ```
 
 [`define!`]: https://docs.rs/musli-net-core/latest/musli_net_core/macro.define.html
-[`VERSION`]: https://docs.rs/musli-net-core/latest/musli_net_core/constant.VERSION.html

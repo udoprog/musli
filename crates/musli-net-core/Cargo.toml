@@ -5,7 +5,7 @@ authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2024"
 rust-version = "1.85"
 description = """
-Shared API definitions and wire protocol types for Müsli networking.
+Shared API definitions for Müsli networking.
 """
 documentation = "https://docs.rs/musli-net-core"
 readme = "README.md"

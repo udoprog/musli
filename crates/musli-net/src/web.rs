@@ -172,8 +172,9 @@ use std::collections::hash_map::{Entry, HashMap};
 use musli::alloc::Global;
 use slab::Slab;
 
-use crate::api::{self, ChannelId, DecodeBody, Event, MessageId, Mode};
+use crate::api::{self, DecodeBody, Event, MessageId};
 use crate::format::{self, Format};
+use crate::protocol::{self, ChannelId, Mode};
 
 #[cfg(test)]
 mod tests;
@@ -402,11 +403,11 @@ pub enum State {
     /// stating an application version. The error is also reported through
     /// [`ServiceBuilder::on_error`].
     ///
-    /// [the protocol version]: crate::api#the-protocol-version
+    /// [the protocol version]: crate::protocol#the-protocol-version
     UnsupportedVersion {
         /// The protocol version the server speaks.
         server: u32,
-        /// The protocol version this client speaks, [`api::VERSION`].
+        /// The protocol version this client speaks, [`protocol::VERSION`].
         client: u32,
     },
     /// The server refused the connection while it was being negotiated, by
@@ -798,7 +799,7 @@ impl Error {
     /// Check if the server speaks another version of the protocol than this
     /// build, and if so return the version it speaks.
     ///
-    /// This client speaks [`api::VERSION`], see [`State::UnsupportedVersion`].
+    /// This client speaks [`protocol::VERSION`], see [`State::UnsupportedVersion`].
     ///
     /// # Examples
     ///
@@ -904,7 +905,7 @@ impl fmt::Display for Error {
             ErrorKind::UnsupportedVersion { server } => write!(
                 f,
                 "Server speaks protocol version {server}, this client speaks {}",
-                api::VERSION
+                protocol::VERSION
             ),
             ErrorKind::DecodeResponseHeader(..) => {
                 write!(f, "Encoding error when decoding response header")
@@ -944,7 +945,7 @@ impl From<wasm_bindgen02::JsValue> for Error {
 }
 
 /// An error response from the server, see [error
-/// responses](crate::api#error-responses).
+/// responses](crate::protocol#error-responses).
 #[derive(Debug, Clone)]
 struct ServerError {
     /// The human readable message.
@@ -1096,10 +1097,10 @@ where
     /// has not opened yet, which is when a close is a refusal.
     negotiating: Cell<bool>,
     /// Called for the metadata of every negotiation.
-    metadata: Option<Box<dyn Fn(&mut api::Metadata)>>,
+    metadata: Option<Box<dyn Fn(&mut protocol::Metadata)>>,
     /// The format in effect, as agreed by the [negotiation protocol].
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     format: Cell<Format>,
     /// The format the user asked for, re-negotiated on every reconnect.
     requested: Format,
@@ -1184,7 +1185,7 @@ where
     format: Format,
     mode: Mode,
     app: u32,
-    metadata: Option<Box<dyn Fn(&mut api::Metadata)>>,
+    metadata: Option<Box<dyn Fn(&mut protocol::Metadata)>>,
     probe: Option<Probe>,
     _marker: PhantomData<H>,
 }
@@ -1222,7 +1223,7 @@ where
     ///
     /// Defaults to [`Format::DEFAULT`].
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     #[inline]
     pub fn format(mut self, format: Format) -> ServiceBuilder<H, E> {
         self.format = format;
@@ -1250,7 +1251,7 @@ where
     ///
     /// Defaults to [`Mode::DEFAULT`].
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     #[inline]
     pub fn mode(mut self, mode: Mode) -> ServiceBuilder<H, E> {
         self.mode = mode;
@@ -1261,7 +1262,7 @@ where
     /// with.
     ///
     /// This is a version of *your* protocol, the requests and broadcasts
-    /// defined with [`api::define!`], as opposed to [`api::VERSION`] which is
+    /// defined with [`api::define!`], as opposed to [`protocol::VERSION`] which is
     /// the version of the envelope this crate puts around them. Give it the
     /// same constant the server passes to `ws::Connect::app_version`, from a
     /// crate both of them depend on, and bump it whenever the API changes in a
@@ -1281,7 +1282,7 @@ where
     /// versions].
     ///
     /// [`api::define!`]: crate::api::define
-    /// [application versions]: crate::api#application-versions
+    /// [application versions]: crate::protocol#application-versions
     ///
     /// # Examples
     ///
@@ -1329,7 +1330,7 @@ where
     /// attempt through [`ServiceBuilder::on_error`] and stops reconnecting
     /// until [`Service::open`] is called.
     ///
-    /// [connection metadata]: crate::api#connection-metadata
+    /// [connection metadata]: crate::protocol#connection-metadata
     ///
     /// # Examples
     ///
@@ -1355,7 +1356,7 @@ where
     /// # drop(service);
     /// ```
     #[inline]
-    pub fn metadata(mut self, f: impl Fn(&mut api::Metadata) + 'static) -> Self {
+    pub fn metadata(mut self, f: impl Fn(&mut protocol::Metadata) + 'static) -> Self {
         self.metadata = Some(Box::new(f));
         self
     }
@@ -1627,8 +1628,8 @@ where
         let format = self.format.get();
         let mode = self.mode.get();
 
-        let header = api::RequestHeader {
-            version: api::VERSION,
+        let header = protocol::RequestHeader {
+            version: protocol::VERSION,
             serial,
             id: Some(<T::Endpoint as api::Endpoint>::ID),
             channel,
@@ -1655,10 +1656,10 @@ where
     fn send_connect(&self, serial: u32) -> Result<()> {
         let mode = self.mode.get();
 
-        let header = api::RequestHeader {
-            version: api::VERSION,
+        let header = protocol::RequestHeader {
+            version: protocol::VERSION,
             serial,
-            id: Some(MessageId::CONNECT),
+            id: Some(protocol::CONNECT),
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -1687,7 +1688,7 @@ where
         // NB: Called before anything is borrowed, since the closure is the
         // user's and could touch the service.
         let metadata = self.metadata.as_ref().map(|f| {
-            let mut metadata = api::Metadata::new();
+            let mut metadata = protocol::Metadata::new();
             f(&mut metadata);
             metadata
         });
@@ -1695,10 +1696,10 @@ where
         let serial = self.serial.get();
         self.serial.set(serial.wrapping_add(1));
 
-        let header = api::RequestHeader {
-            version: api::VERSION,
+        let header = protocol::RequestHeader {
+            version: protocol::VERSION,
             serial,
-            id: Some(MessageId::NEGOTIATE),
+            id: Some(protocol::NEGOTIATE),
             channel: ChannelId::NONE,
             app: self.app,
         };
@@ -1724,7 +1725,7 @@ where
         self.negotiating.set(true);
 
         let pending = Pending {
-            id: MessageId::NEGOTIATE,
+            id: protocol::NEGOTIATE,
             serial,
             callback: NegotiateCallback(format, mode),
         };
@@ -1752,10 +1753,10 @@ where
     fn _send_disconnect(&self, channel: ChannelId) -> Result<()> {
         let mode = self.mode.get();
 
-        let header = api::RequestHeader {
-            version: api::VERSION,
+        let header = protocol::RequestHeader {
+            version: protocol::VERSION,
             serial: 0,
-            id: Some(MessageId::DISCONNECT),
+            id: Some(protocol::DISCONNECT),
             channel,
             app: 0,
         };
@@ -1807,12 +1808,12 @@ where
         unsupported: &str,
     ) -> Result<ServerError> {
         let typed = match code {
-            api::ResponseHeader::ERROR_MESSAGE => false,
-            api::ResponseHeader::TYPED_ERROR_MESSAGE => true,
+            protocol::ResponseHeader::ERROR_MESSAGE => false,
+            protocol::ResponseHeader::TYPED_ERROR_MESSAGE => true,
             _ => return Ok(ServerError::message(unsupported)),
         };
 
-        let error: api::ErrorMessage<'_> =
+        let error: protocol::ErrorMessage<'_> =
             format::decode(format, buf, &mut at).map_err(Error::decode_error_message)?;
 
         // NB: The payload is only decoded once the caller says what type it
@@ -1836,28 +1837,28 @@ where
 
         // NB: The frame type is the mode, so a message can always be read
         // regardless of what has been agreed on.
-        let header: api::ResponseHeader = match format::decode_response_header(mode, &buf, &mut at)
-        {
-            Ok(header) => header,
-            Err(error) => match error.unsupported_version() {
-                // NB: No version is stated, so the message is malformed rather
-                // than from a server of another version.
-                Some(0) => {
-                    self.on_error.call(Error::decode_response_header(error));
-                    return self.close_and_reconnect();
-                }
-                Some(server) => {
-                    self.unsupported_version(server);
-                    return Ok(());
-                }
-                None => return Err(Error::decode_response_header(error)),
-            },
-        };
+        let header: protocol::ResponseHeader =
+            match format::decode_response_header(mode, &buf, &mut at) {
+                Ok(header) => header,
+                Err(error) => match error.unsupported_version() {
+                    // NB: No version is stated, so the message is malformed rather
+                    // than from a server of another version.
+                    Some(0) => {
+                        self.on_error.call(Error::decode_response_header(error));
+                        return self.close_and_reconnect();
+                    }
+                    Some(server) => {
+                        self.unsupported_version(server);
+                        return Ok(());
+                    }
+                    None => return Err(Error::decode_response_header(error)),
+                },
+            };
 
         if let Some(broadcast) = header.broadcast {
             tracing::debug!(?header, "Got broadcast");
 
-            if broadcast == MessageId::SERVER_HELLO {
+            if broadcast == protocol::SERVER_HELLO {
                 // NB: The connection is not reported as open until the format
                 // has been negotiated, so that server-initiated messages are
                 // never encoded with a format this client did not agree to.
@@ -1974,7 +1975,7 @@ where
                 }
 
                 match p.id {
-                    MessageId::NEGOTIATE => {
+                    protocol::NEGOTIATE => {
                         let Some((requested, _)) = p.callback.as_negotiate() else {
                             p.callback
                                 .error(Error::message("Unexpected negotiate response"));
@@ -2005,7 +2006,7 @@ where
                         self.emit_state_change(State::Open);
                         return Ok(());
                     }
-                    MessageId::CONNECT => {
+                    protocol::CONNECT => {
                         let Some(callback) = &p.callback.as_channel() else {
                             p.callback
                                 .error(Error::message("Unexpected channel response"));
@@ -2135,7 +2136,7 @@ where
 
     /// Give up on a server which speaks protocol version `server`.
     fn unsupported_version(self: &Rc<Self>, server: u32) {
-        let client = api::VERSION;
+        let client = protocol::VERSION;
         tracing::debug!(server, client, "Unsupported protocol version");
         self.give_up(State::UnsupportedVersion { server, client });
         // NB: Reported last, so that an error handler which opens or closes
@@ -2775,7 +2776,7 @@ fn connect_channel<H>(
     shared.serial.set(serial.wrapping_add(1));
 
     let pending = Pending {
-        id: MessageId::CONNECT,
+        id: protocol::CONNECT,
         serial,
         callback: RequestCallbackImpl(callback),
     };
@@ -3976,17 +3977,17 @@ impl RawPacket {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::MessageId;
+    /// use musli_net::protocol;
     /// use musli_net::web::RawPacket;
     ///
     /// let packet = RawPacket::empty();
     ///
     /// assert!(packet.is_empty());
-    /// assert_eq!(packet.id(), MessageId::EMPTY);
+    /// assert_eq!(packet.id(), protocol::EMPTY);
     /// ```
     pub const fn empty() -> Self {
         Self {
-            id: MessageId::EMPTY,
+            id: protocol::EMPTY,
             buf: None,
             at: Cell::new(0),
             format: Format::DEFAULT,
@@ -4046,7 +4047,7 @@ impl RawPacket {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::ChannelId;
+    /// use musli_net::protocol::ChannelId;
     /// use musli_net::web::RawPacket;
     ///
     /// let packet = RawPacket::empty();
@@ -4068,7 +4069,7 @@ impl RawPacket {
     where
         T: DecodeBody<'this, Global>,
     {
-        if self.id == MessageId::EMPTY {
+        if self.id == protocol::EMPTY {
             return Err(Error::new(ErrorKind::EmptyPacket));
         }
 
@@ -4179,13 +4180,13 @@ impl<T> Packet<T> {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::MessageId;
+    /// use musli_net::protocol;
     /// use musli_net::web::Packet;
     ///
     /// let packet = Packet::<()>::empty();
     ///
     /// assert!(packet.is_empty());
-    /// assert_eq!(packet.id(), MessageId::EMPTY);
+    /// assert_eq!(packet.id(), protocol::EMPTY);
     /// ```
     pub const fn empty() -> Self {
         Self {
@@ -4230,7 +4231,7 @@ impl<T> Packet<T> {
     /// # Examples
     ///
     /// ```
-    /// use musli_net::api::ChannelId;
+    /// use musli_net::protocol::ChannelId;
     /// use musli_net::web::Packet;
     ///
     /// let packet = Packet::<()>::empty();

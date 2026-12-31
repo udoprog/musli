@@ -28,7 +28,7 @@ use crate::ws::{self, Connect, Handler, ServerImpl, SocketImpl};
 ///
 /// [`Format`]: crate::Format
 /// [`Server`]: crate::ws::Server
-/// [negotiation protocol]: crate::api#negotiating-the-format
+/// [negotiation protocol]: crate::protocol#negotiating-the-format
 ///
 /// # Examples
 ///

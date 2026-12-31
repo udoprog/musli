@@ -231,7 +231,7 @@
 //! [`ChannelAllocator`].
 //!
 //! ```
-//! use musli_net::api::ChannelId;
+//! use musli_net::protocol::ChannelId;
 //! use musli_net::ws;
 //! use tokio::sync::broadcast::Sender;
 //!
@@ -334,7 +334,7 @@
 //!
 //! [`server()`]: crate::axum08::server
 //! [axum]: <https://docs.rs/axum>
-//! [negotiation protocol]: crate::api#negotiating-the-format
+//! [negotiation protocol]: crate::protocol#negotiating-the-format
 
 use core::convert::Infallible;
 use core::fmt::{self, Write};
@@ -362,12 +362,12 @@ use tokio::task::{self, JoinError, JoinSet};
 use tokio::time::{Duration, Instant, Sleep};
 
 use crate::Buf;
-use crate::api::{
-    Broadcast, ChannelId, DecodeBody, EncodeBody, ErrorMessage, Event, Id, IdSet, MessageId,
-    Metadata, Mode, RequestHeader, ResponseHeader, VERSION,
-};
+use crate::api::{Broadcast, DecodeBody, EncodeBody, Event, Id, IdSet, MessageId};
 use crate::buf::{BufPool, InvalidFrame};
 use crate::format::{self, Format};
+use crate::protocol::{
+    self, ChannelId, ErrorMessage, Metadata, Mode, RequestHeader, ResponseHeader, VERSION,
+};
 
 const MAX_CAPACITY: usize = 1048576;
 const DEFAULT_MAX_IN_FLIGHT: usize = 128;
@@ -1195,7 +1195,7 @@ where
     ///
     /// By default every connection is accepted.
     ///
-    /// [connection metadata]: crate::api#connection-metadata
+    /// [connection metadata]: crate::protocol#connection-metadata
     fn connect<'this>(
         &'this mut self,
         metadata: &'this Metadata,
@@ -1822,7 +1822,7 @@ pub trait ChannelAllocator {
 /// cannot read.
 ///
 /// [`server()`]: crate::axum08::server
-/// [negotiation protocol]: crate::api#negotiating-the-format
+/// [negotiation protocol]: crate::protocol#negotiating-the-format
 ///
 /// # Examples
 ///
@@ -2058,7 +2058,7 @@ where
     /// Note that this cannot widen the set, a format which was not compiled in
     /// is never accepted.
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     #[inline]
     pub fn with_formats(mut self, formats: &'static [Format]) -> Self {
         self.formats = Some(formats);
@@ -2078,7 +2078,7 @@ where
     /// version of the envelope this crate puts around them. Bump it whenever
     /// the API changes in a way an older client cannot cope with.
     ///
-    /// The server states it in [`MessageId::SERVER_HELLO`], and a client which
+    /// The server states it in [`protocol::SERVER_HELLO`], and a client which
     /// was given one too through its own `ServiceBuilder::app_version` compares
     /// the two before it negotiates. If they differ the client reports the
     /// connection as incompatible instead of opening it, which is what lets a
@@ -2093,7 +2093,7 @@ where
     /// versions].
     ///
     /// [`api::define!`]: crate::api::define
-    /// [application versions]: crate::api#application-versions
+    /// [application versions]: crate::protocol#application-versions
     ///
     /// # Examples
     ///
@@ -2279,9 +2279,9 @@ where
     /// Perform the [negotiation protocol] and hand back the [`Server`] it
     /// produced.
     ///
-    /// This sends [`MessageId::SERVER_HELLO`] and then drives the socket —
+    /// This sends [`protocol::SERVER_HELLO`] and then drives the socket —
     /// including keepalive pings — until the client has answered with a
-    /// [`MessageId::NEGOTIATE`] request and the reply to it has been flushed.
+    /// [`protocol::NEGOTIATE`] request and the reply to it has been flushed.
     ///
     /// Until that has happened the connection has no [`Server`], so there is no
     /// way to write a message which the client might not be able to decode.
@@ -2297,7 +2297,7 @@ where
     /// Errors with [`Error::is_refused`] if [`Handler::connect`] refused the
     /// connection, once the close frame saying so has been flushed.
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     pub async fn connect(self) -> Result<Server<S, H, C>, Error> {
         let now = Instant::now();
 
@@ -2373,7 +2373,7 @@ fn accepts(formats: Option<&'static [Format]>, format: Format) -> bool {
 /// See [`server()`] for how to use with `axum`.
 ///
 /// [`server()`]: crate::axum08::server
-/// [negotiation protocol]: crate::api#negotiating-the-format
+/// [negotiation protocol]: crate::protocol#negotiating-the-format
 pub struct Server<S, H, C = Channels>
 where
     S: ServerImpl,
@@ -2448,12 +2448,12 @@ where
     /// The format used for messages the server originates on this connection,
     /// as agreed by the [negotiation protocol].
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     format: Format,
     /// The mode every frame on this connection is spelled in, as decided by the
     /// frame the client negotiated with.
     ///
-    /// [negotiation protocol]: crate::api#negotiating-the-format
+    /// [negotiation protocol]: crate::protocol#negotiating-the-format
     mode: Mode,
     /// An error which tore the connection down, held until the close frame
     /// explaining it has been flushed.
@@ -2492,7 +2492,7 @@ where
     /// This is decided by the frame the client negotiated with and is fixed for
     /// the lifetime of the connection, see the [wire format].
     ///
-    /// [wire format]: crate::api#wire-format
+    /// [wire format]: crate::protocol#wire-format
     #[inline]
     pub fn mode(&self) -> Mode {
         self.mode
@@ -2516,7 +2516,7 @@ where
     ///
     /// This is the connection step every peer is forced through, see
     /// [`Connect::connect`]. It deliberately understands nothing but
-    /// [`MessageId::NEGOTIATE`] and the keepalive machinery, so no handler
+    /// [`protocol::NEGOTIATE`] and the keepalive machinery, so no handler
     /// other than [`Handler::connect`] is ever invoked and nothing the user
     /// could write is in flight yet.
     ///
@@ -2662,7 +2662,7 @@ where
             }
         };
 
-        if header.id != Some(MessageId::NEGOTIATE) {
+        if header.id != Some(protocol::NEGOTIATE) {
             self.close(
                 CLOSE_PROTOCOL_ERROR,
                 "Expected a negotiation as the first message",
@@ -3170,7 +3170,7 @@ where
                     &ResponseHeader {
                         version: VERSION,
                         serial: 0,
-                        broadcast: Some(MessageId::SERVER_HELLO),
+                        broadcast: Some(protocol::SERVER_HELLO),
                         error: 0,
                         channel: ChannelId::NONE,
                         // NB: Stated here, ahead of negotiation, so that a
@@ -3286,11 +3286,11 @@ where
             };
 
             match id {
-                MessageId::CONNECT => {
+                protocol::CONNECT => {
                     self.hooks.push_back(Hook::Open(header));
                     return Ok(());
                 }
-                MessageId::DISCONNECT => {
+                protocol::DISCONNECT => {
                     // NB: Only a channel this connection opened is closed. An
                     // id which belongs to some other connection, or to none,
                     // must not go back into a pool other connections draw
@@ -3303,7 +3303,7 @@ where
 
                     break 'err false;
                 }
-                MessageId::NEGOTIATE => {
+                protocol::NEGOTIATE => {
                     // NB: The format is settled once and for all by the
                     // connection step, see `Connect::connect`. Letting it move
                     // afterwards would mean messages already queued for the old
@@ -3668,11 +3668,6 @@ where
             let message = match self.mode {
                 Mode::Binary => S::binary(frame),
                 Mode::Text => S::text(frame),
-                _ => {
-                    return Err(Error::outgoing(format::Error::new_unsupported_mode(
-                        self.mode,
-                    )));
-                }
             };
 
             socket.as_mut().start_send(message)?;
@@ -4458,7 +4453,7 @@ mod tests {
         const IDS: IdSet = IdSet::EMPTY;
 
         fn id(&self) -> MessageId {
-            MessageId::NEGOTIATE
+            protocol::NEGOTIATE
         }
 
         fn from_id(_: MessageId) -> Self {
@@ -4882,7 +4877,6 @@ mod tests {
         match mode {
             Mode::Binary => Message::Binary(Bytes::from(out)),
             Mode::Text => Message::Text(Bytes::from(out)),
-            _ => panic!("Unsupported test mode"),
         }
     }
 
@@ -5364,7 +5358,7 @@ mod tests {
         let header = RequestHeader {
             version: VERSION,
             serial: 1,
-            id: Some(MessageId::NEGOTIATE),
+            id: Some(protocol::NEGOTIATE),
             channel: ChannelId::NONE,
             app: 0,
         };
@@ -5380,7 +5374,6 @@ mod tests {
         match mode {
             Mode::Binary => Message::Binary(Bytes::from(out)),
             Mode::Text => Message::Text(Bytes::from(out)),
-            _ => panic!("Unsupported test mode"),
         }
     }
 
@@ -5745,11 +5738,11 @@ mod tests {
     }
 
     fn connect_message(serial: u32) -> Message {
-        message(Mode::Binary, serial, MessageId::CONNECT, ChannelId::NONE)
+        message(Mode::Binary, serial, protocol::CONNECT, ChannelId::NONE)
     }
 
     fn disconnect_message(channel: ChannelId) -> Message {
-        message(Mode::Binary, 100, MessageId::DISCONNECT, channel)
+        message(Mode::Binary, 100, protocol::DISCONNECT, channel)
     }
 
     /// Take the headers of the responses which have been sent to the peer.

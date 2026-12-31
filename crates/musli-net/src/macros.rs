@@ -29,8 +29,8 @@ macro_rules! tungstenite_impl {
         use $krate::tungstenite::{Error, Utf8Bytes};
         use $krate::{MaybeTlsStream, WebSocketStream, client_async, connect_async};
 
-        use crate::api::Mode;
         use crate::client::{ClientImpl, EmptyCallback, Message, ServiceBuilder, SocketImpl};
+        use crate::protocol::Mode;
 
         /// A byte stream a websocket can be established over, see
         /// [`connect_with()`].
@@ -71,11 +71,11 @@ macro_rules! tungstenite_impl {
                 //! Organization module prefixing all exported items with `ws` for
                 //! convenient namespacing.
 
-                pub use crate::api::ChannelId;
                 pub use crate::client::{
                     Channel, EmptyCallback, Error, Handle, Listener, Packet, RawPacket,
                     RequestBuilder, State, StateListener,
                 };
+                pub use crate::protocol::ChannelId;
 
                 use core::future::Future;
 
@@ -282,12 +282,6 @@ macro_rules! tungstenite_impl {
                         Ok(text) => Utf8Bytes::from(text),
                         Err(error) => Utf8Bytes::from(&*String::from_utf8_lossy(error.as_bytes())),
                     }),
-                    _ => {
-                        return Err(Error::Io(io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            crate::format::Error::new_unsupported_mode(mode),
-                        )));
-                    }
                 };
 
                 match self {
