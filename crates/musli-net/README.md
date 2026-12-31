@@ -10,13 +10,12 @@ APIs and [Müsli].
 
 Shared API crates can depend on [musli-net-core] alone. This crate re-exports
 its API types through [`mod@api`], so the same definitions work with browser
-clients, native clients and servers. Framework integrations can evolve
-independently of the shared definitions and protocol codecs.
+clients, native clients and servers. Framework integrations and protocol
+codecs can evolve independently of the shared definitions.
 
 The wire protocol spoken by clients and servers is documented in [`protocol`].
 
 [musli-net-core]: https://docs.rs/musli-net-core
-[`protocol`]: https://docs.rs/musli-net/latest/musli_net/protocol/
 
 It includes support for:
 - [`axum`] [`Json`] integration, allowing you to use Müsli for serialization
@@ -25,6 +24,7 @@ It includes support for:
   of the websocket protocol this crate implements.
 - [`yew`] integration, allowing you to use Müsli for communicating with
   websocket clients using a well-defined API.
+- [`leptos`] integration, doing the same for Leptos applications.
 - [`tokio-tungstenite`] integration through [`tungstenite029`] and
   [`tungstenite030`], allowing non-browser clients to talk to the same
   websocket API.
@@ -38,6 +38,7 @@ See the following modules for how to use:
 * [`tungstenite030`] for [`tokio-tungstenite`] `0.30.x` integration.
 * [`yew022`] for [`yew`] `0.22.x` integration.
 * [`yew023`] for [`yew`] `0.23.x` integration.
+* [`leptos08`] for [`leptos`] `0.8.x` integration.
 * [`web03`] for [`web-sys`] `0.3.x` integration.
 
 <br>
@@ -50,9 +51,11 @@ See the following modules for how to use:
   and clients to correlate messages.
 * [Typed request errors]. A handler can fail a request with an error the
   client decodes back into its type, rather than a message it has to parse.
-* A [negotiable body format], so a client can pick how much schema evolution
-  it needs and the server adapts to it. Message envelopes never depend on
-  the outcome, so negotiation itself is always readable.
+* A [negotiable body format], identified by MIME type (such as
+  `application/vnd.musli.wire` or `application/json`), so a client can pick
+  how much schema evolution it needs and the server adapts to it. Message
+  envelopes never depend on the outcome, so negotiation itself is always
+  readable.
 * A [selectable socket mode], so a connection can be switched from binary
   frames to text ones whose envelope is a block of `<key>: <value>` lines.
   Together with [`Format::Json`] this makes the whole conversation readable
@@ -85,7 +88,9 @@ talk long enough to settle it.
   fields being added, removed and unknown, so client and server can be
   deployed separately. `Format` implements `FromStr` and `Display`, so a
   choice can come from a configuration value or a query string, as in
-  `"json".parse::<Format>()`.
+  `"json".parse::<Format>()`. Use [`format::is_supported`] (or
+  [`format::supported`]) to check which formats were compiled into this
+  build.
 * The server accepts. By default it accepts every format it was built with.
   Call `with_formats` on the server to narrow that to a list, such as
   `.with_formats(&[Format::Wire, Format::Json])`. This can never add a format
@@ -109,7 +114,7 @@ crate that performs the encoding. `format-wire` is on wherever `api` is, so
 |-|-|-|
 | Shared API crate | `musli-net-core` | The default features provide the API definitions without codec or framework dependencies. |
 | Server | `axum08` | Enables `format-storage` and `format-wire`. Add `format-descriptive`, `format-json` or `format-packed` for each further format it should accept. |
-| Browser client | `yew022`, `yew023` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
+| Browser client | `yew022`, `yew023`, `leptos08` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 | Native client | `tungstenite029` or `tungstenite030` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 
 Only enable what is used. A browser client which never calls `format` speaks
@@ -124,15 +129,15 @@ and does not enable `format-json`. The `formats` feature enables every
 `format-*` feature at once.
 
 [Channel support]: https://docs.rs/musli-net/latest/musli_net/web/struct.Handle.html#method.channel
-[`Format::Descriptive`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Descriptive
-[`Format::Json`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Json
-[`Format::Packed`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Packed
-[`Format::Storage`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Storage
-[`Format::Wire`]: https://docs.rs/musli-net/latest/musli_net/enum.Format.html#variant.Wire
-[negotiable body format]: https://docs.rs/musli-net/latest/musli_net/api/index.html#wire-format
-[selectable socket mode]: https://docs.rs/musli-net/latest/musli_net/api/index.html#the-text-envelope
-[explicitly versioned]: https://docs.rs/musli-net/latest/musli_net/api/index.html#the-protocol-version
-[application version]: https://docs.rs/musli-net/latest/musli_net/api/index.html#application-versions
+[`Format::Descriptive`]: https://docs.rs/musli-net/latest/musli_net/format/enum.Format.html#variant.Descriptive
+[`Format::Json`]: https://docs.rs/musli-net/latest/musli_net/format/enum.Format.html#variant.Json
+[`Format::Packed`]: https://docs.rs/musli-net/latest/musli_net/format/enum.Format.html#variant.Packed
+[`Format::Storage`]: https://docs.rs/musli-net/latest/musli_net/format/enum.Format.html#variant.Storage
+[`Format::Wire`]: https://docs.rs/musli-net/latest/musli_net/format/enum.Format.html#variant.Wire
+[negotiable body format]: https://docs.rs/musli-net/latest/musli_net/protocol/index.html#wire-format
+[selectable socket mode]: https://docs.rs/musli-net/latest/musli_net/protocol/index.html#the-text-envelope
+[explicitly versioned]: https://docs.rs/musli-net/latest/musli_net/protocol/index.html#the-protocol-version
+[application version]: https://docs.rs/musli-net/latest/musli_net/protocol/index.html#application-versions
 [Typed request errors]: https://docs.rs/musli-net/latest/musli_net/ws/index.html#errors
 [`VERSION`]: https://docs.rs/musli-net/latest/musli_net/protocol/constant.VERSION.html
 
@@ -161,8 +166,13 @@ cd examples/server && cargo run
 [`axum08`]: https://docs.rs/musli-net/latest/musli_net/axum08/index.html
 [`axum`]: <https://docs.rs/axum>
 [`client`]: <https://github.com/udoprog/musli/tree/main/crates/musli-net/examples/client/>
+[`format::is_supported`]: https://docs.rs/musli-net/latest/musli_net/format/fn.is_supported.html
+[`format::supported`]: https://docs.rs/musli-net/latest/musli_net/format/fn.supported.html
 [`Json`]: https://docs.rs/musli-net/latest/musli_net/struct.Json.html
-[`mod@api`]: https://docs.rs/musli-net/latest/musli_net/api/index.html
+[`leptos08`]: https://docs.rs/musli-net/latest/musli_net/leptos08/index.html
+[`leptos`]: <https://docs.rs/leptos>
+[`mod@api`]: https://docs.rs/musli-net-core/latest/musli_net_core/index.html
+[`protocol`]: https://docs.rs/musli-net/latest/musli_net/protocol/index.html
 [`server`]: <https://github.com/udoprog/musli/tree/main/crates/musli-net/examples/server/>
 [`tokio-tungstenite`]: <https://docs.rs/tokio-tungstenite>
 [`tungstenite029`]: https://docs.rs/musli-net/latest/musli_net/tungstenite029/index.html

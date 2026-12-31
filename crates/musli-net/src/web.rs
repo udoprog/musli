@@ -3656,10 +3656,15 @@ where
     /// A request which is not pending, such as one which could not be sent,
     /// is dropped straight away, but still cancels the one before it.
     pub fn insert(&mut self, key: K, request: Request) {
+        let old = self.replace(key, request);
+        drop(old);
+    }
+
+    /// Like [`KeyedRequests::insert`], but leaves it to the caller to drop the
+    /// request stored before it, which drops its callback.
+    pub(crate) fn replace(&mut self, key: K, request: Request) -> Option<Request> {
         if !request.is_pending() {
-            let old = self.requests.remove(&key);
-            drop(old);
-            return;
+            return self.requests.remove(&key);
         }
 
         // NB: Completed requests are only forgotten when the set would
@@ -3668,8 +3673,7 @@ where
             self.requests.retain(|_, r| r.is_pending());
         }
 
-        let old = self.requests.insert(key, request);
-        drop(old);
+        self.requests.insert(key, request)
     }
 
     /// Cancel the request stored under `key`, returning whether it was still
@@ -3679,13 +3683,22 @@ where
         K: core::borrow::Borrow<Q>,
         Q: ?Sized + Eq + Hash,
     {
-        let Some(request) = self.requests.remove(key) else {
+        let Some(request) = self.take(key) else {
             return false;
         };
 
         let pending = request.is_pending();
         drop(request);
         pending
+    }
+
+    /// Take out the request stored under `key` without cancelling it.
+    pub(crate) fn take<Q>(&mut self, key: &Q) -> Option<Request>
+    where
+        K: core::borrow::Borrow<Q>,
+        Q: ?Sized + Eq + Hash,
+    {
+        self.requests.remove(key)
     }
 
     /// Whether the request stored under `key` is still pending.

@@ -9,6 +9,9 @@ use std::thread_local;
 use crate::api::Broadcast;
 use crate::protocol;
 
+#[cfg(feature = "leptos08")]
+mod leptos08;
+
 /// Something the client did to the outside world.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Op {

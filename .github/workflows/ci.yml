@@ -25,7 +25,7 @@ jobs:
     - uses: dtolnay/rust-toolchain@1.85
     - uses: Swatinem/rust-cache@v2
     - run: cargo build --lib -p musli --features test
-    - run: cargo build --lib -p musli-net --features test
+    - run: cargo build --lib -p musli-net --features api,json,ws,yew022,yew023,axum08,tungstenite029,tungstenite030,formats
 
   test:
     runs-on: ubuntu-latest
@@ -180,6 +180,7 @@ jobs:
         - api
         - yew022
         - yew023
+        - leptos08
         - web03
         - ws
         - ws,axum08

@@ -21,6 +21,7 @@
 //!   of the websocket protocol this crate implements.
 //! - [`yew`] integration, allowing you to use Müsli for communicating with
 //!   websocket clients using a well-defined API.
+//! - [`leptos`] integration, doing the same for Leptos applications.
 //! - [`tokio-tungstenite`] integration through [`tungstenite029`] and
 //!   [`tungstenite030`], allowing non-browser clients to talk to the same
 //!   websocket API.
@@ -34,6 +35,7 @@
 //! * [`tungstenite030`] for [`tokio-tungstenite`] `0.30.x` integration.
 //! * [`yew022`] for [`yew`] `0.22.x` integration.
 //! * [`yew023`] for [`yew`] `0.23.x` integration.
+//! * [`leptos08`] for [`leptos`] `0.8.x` integration.
 //! * [`web03`] for [`web-sys`] `0.3.x` integration.
 //!
 //! <br>
@@ -109,7 +111,7 @@
 //! |-|-|-|
 //! | Shared API crate | `musli-net-core` | The default features provide the API definitions without codec or framework dependencies. |
 //! | Server | `axum08` | Enables `format-storage` and `format-wire`. Add `format-descriptive`, `format-json` or `format-packed` for each further format it should accept. |
-//! | Browser client | `yew022`, `yew023` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
+//! | Browser client | `yew022`, `yew023`, `leptos08` or `web03` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 //! | Native client | `tungstenite029` or `tungstenite030` | Enables `format-storage` and `format-wire`. Add the `format-*` feature of any other format it selects. |
 //!
 //! Only enable what is used. A browser client which never calls `format` speaks
@@ -160,6 +162,7 @@
 //! [`api`]: <https://github.com/udoprog/musli/tree/main/crates/musli-net/examples/api/>
 //! [`axum`]: <https://docs.rs/axum>
 //! [`client`]: <https://github.com/udoprog/musli/tree/main/crates/musli-net/examples/client/>
+//! [`leptos`]: <https://docs.rs/leptos>
 //! [`server`]: <https://github.com/udoprog/musli/tree/main/crates/musli-net/examples/server/>
 //! [`tokio-tungstenite`]: <https://docs.rs/tokio-tungstenite>
 //! [`web-sys`]: <https://docs.rs/web-sys>
@@ -244,6 +247,10 @@ pub mod yew022;
 #[cfg(feature = "yew023")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "yew023")))]
 pub mod yew023;
+
+#[cfg(feature = "leptos08")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "leptos08")))]
+pub mod leptos08;
 
 #[cfg(any(feature = "yew022", feature = "yew023"))]
 mod implicit_clone06;
