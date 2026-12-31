@@ -42,6 +42,12 @@
 //! responds by reloading. A page built on protocol version 3 or earlier does
 //! not learn this, and keeps reconnecting until it is reloaded by hand.
 //!
+//! A server refuses a client which speaks another version with a close frame,
+//! and fails with an error for which [`ws::Error::is_incompatible`] holds and
+//! [`ws::Error::unsupported_version`] is the version the client stated. Neither
+//! is the case for a message which states no version at all, which is
+//! malformed.
+//!
 //! This is what a header being unknown is measured against. A version bump is
 //! the deliberate way to change what the envelope may contain, so an unknown
 //! header arriving under a version we do accept means something has gone wrong
@@ -213,6 +219,7 @@
 //! [`client`]: <https://docs.rs/musli-net/latest/musli_net/client/>
 //! [`ws::Connect::app_version`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Connect.html#method.app_version>
 //! [`ws::Error::is_incompatible`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Error.html#method.is_incompatible>
+//! [`ws::Error::unsupported_version`]: <https://docs.rs/musli-net/latest/musli_net/ws/struct.Error.html#method.unsupported_version>
 //!
 //! # Connection metadata
 //!

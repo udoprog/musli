@@ -580,17 +580,51 @@ impl Error {
         Self::new(ErrorKind::ErrorMessage { error })
     }
 
-    /// Test if the connection was refused because the client states an
-    /// application version other than the one this server states.
+    /// Test if the connection was refused because the client speaks another
+    /// version of the protocol, or states an application version other than
+    /// the one this server states.
     ///
     /// This is what [`Connect::connect`] fails with for a client built against
-    /// a different version of the application's API, see
-    /// [`Connect::app_version`]. It is the client which is out of date (or the
-    /// server), not the connection which is broken, so it is usually worth
+    /// a different version of this crate or of the application's API, see
+    /// [`Error::unsupported_version`] and [`Connect::app_version`].
+    /// [`Server::run`] fails with it too, if the client changes protocol
+    /// version after the negotiation. It is the client which is out of date (or
+    /// the server), not the connection which is broken, so it is usually worth
     /// logging at a lower level than other errors.
+    ///
+    /// A message which states no protocol version at all is malformed, and
+    /// this does not hold for it.
     #[inline]
     pub fn is_incompatible(&self) -> bool {
-        matches!(self.kind, ErrorKind::Incompatible { .. })
+        matches!(self.kind, ErrorKind::Incompatible { .. }) || self.unsupported_version().is_some()
+    }
+
+    /// Check if the client speaks a version of the protocol other than
+    /// [`protocol::VERSION`], and if so return the version it states.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::ws;
+    ///
+    /// fn report(error: ws::Error) {
+    ///     match error.unsupported_version() {
+    ///         Some(version) => println!("Client speaks protocol version {version}"),
+    ///         None => println!("{error}"),
+    ///     }
+    /// }
+    /// # let _ = report;
+    /// ```
+    #[inline]
+    pub fn unsupported_version(&self) -> Option<u32> {
+        match &self.kind {
+            // NB: Zero means that no version is stated, so the message is
+            // malformed rather than from a client of another version.
+            ErrorKind::UnsupportedVersion { error } => {
+                error.unsupported_version().filter(|&version| version != 0)
+            }
+            _ => None,
+        }
     }
 
     /// Test if the connection was refused by [`Handler::connect`].
@@ -2085,7 +2119,9 @@ where
     /// page served by an older build learn that it has to reload. A client
     /// which states a different version is also refused here: it gets a close
     /// frame and [`Connect::connect`] fails with an error for which
-    /// [`Error::is_incompatible`] holds.
+    /// [`Error::is_incompatible`] holds. It holds for a client speaking
+    /// another version of the protocol too, whether or not an application
+    /// version is stated.
     ///
     /// Zero, which is the default, states no version. The check only applies
     /// when both peers state one, so a server or a client which does not opt
@@ -2140,7 +2176,7 @@ where
     ///
     ///     let mut server = match server.connect().await {
     ///         Ok(server) => server,
-    ///         // A page from another build, which is told to reload.
+    ///         // A page from another build, which has to reload.
     ///         Err(error) if error.is_incompatible() => return Ok(()),
     ///         Err(error) => return Err(error),
     ///     };
@@ -5549,6 +5585,76 @@ mod tests {
         );
         assert!(sent().contains(&TestMessage::Close(4401)));
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    /// A message stating the given protocol version.
+    fn versioned(mode: Mode, version: u32, id: MessageId) -> Message {
+        let mut out = Vec::new();
+
+        let header = RequestHeader {
+            version,
+            serial: 1,
+            id: Some(id),
+            channel: ChannelId::NONE,
+            app: 0,
+        };
+
+        format::encode_request_header(mode, &mut out, &header).unwrap();
+
+        match mode {
+            Mode::Binary => Message::Binary(Bytes::from(out)),
+            Mode::Text => Message::Text(Bytes::from(out)),
+        }
+    }
+
+    #[tokio::test]
+    async fn other_protocol_version_is_incompatible() {
+        for mode in [Mode::Binary, Mode::Text] {
+            let message = versioned(mode, 3, protocol::NEGOTIATE);
+            let error = connect_with(MetaHandler::default(), [message])
+                .await
+                .err()
+                .expect("Another protocol version yields no server");
+
+            assert!(error.is_incompatible(), "{mode}: {error}");
+            assert_eq!(error.unsupported_version(), Some(3), "{mode}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn other_protocol_version_after_negotiation_is_incompatible() {
+        let mode = Mode::Binary;
+
+        let incoming = [
+            negotiation(mode, Some(Format::DEFAULT.mime_type()), &[]),
+            versioned(mode, 3, protocol::NEGOTIATE),
+        ];
+
+        let mut server = connect_with(MetaHandler::default(), incoming)
+            .await
+            .unwrap();
+
+        let error = tokio::time::timeout(Duration::from_secs(5), server.run())
+            .await
+            .expect("Another protocol version should end the connection")
+            .expect_err("Another protocol version is an error");
+
+        assert!(error.is_incompatible(), "{error}");
+        assert_eq!(error.unsupported_version(), Some(3), "{error}");
+    }
+
+    #[tokio::test]
+    async fn unstated_protocol_version_is_not_incompatible() {
+        for mode in [Mode::Binary, Mode::Text] {
+            let message = versioned(mode, 0, protocol::NEGOTIATE);
+            let error = connect_with(MetaHandler::default(), [message])
+                .await
+                .err()
+                .expect("An unstated protocol version yields no server");
+
+            assert!(!error.is_incompatible(), "{mode}: {error}");
+            assert_eq!(error.unsupported_version(), None, "{mode}: {error}");
+        }
     }
 
     /// Invalid metadata closes with a protocol error and never reaches the
