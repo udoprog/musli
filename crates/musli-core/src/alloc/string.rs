@@ -26,7 +26,7 @@ where
     let mut string = String::new_in(alloc);
 
     if write!(string, "{value}").is_err() {
-        return Err(AllocError);
+        return Err(AllocError::new());
     }
 
     Ok(string)

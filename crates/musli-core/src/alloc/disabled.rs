@@ -31,7 +31,7 @@ unsafe impl<T> Alloc<T> for EmptyBuf<T> {
             return Ok(());
         }
 
-        Err(AllocError)
+        Err(AllocError::new())
     }
 
     #[inline]
@@ -102,7 +102,7 @@ unsafe impl Allocator for Disabled {
     #[inline]
     fn alloc<T>(self, value: T) -> Result<Self::Alloc<T>, AllocError> {
         if size_of::<T>() != 0 {
-            return Err(AllocError);
+            return Err(AllocError::new());
         }
 
         // The allocation owns the value from here on.

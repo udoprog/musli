@@ -51,8 +51,25 @@ pub use self::alloc::Alloc;
 use core::fmt;
 
 /// An allocation error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct AllocError;
+
+impl AllocError {
+    /// Construct a new allocation error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_core::alloc::AllocError;
+    ///
+    /// assert_eq!(AllocError::new().to_string(), "Failed to allocate memory");
+    /// ```
+    #[inline]
+    pub const fn new() -> Self {
+        Self
+    }
+}
 
 impl fmt::Display for AllocError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -174,7 +174,7 @@ impl<T> GlobalAlloc<T> {
             let data = alloc::alloc(Layout::new::<T>());
 
             if data.is_null() {
-                return Err(AllocError);
+                return Err(AllocError::new());
             }
 
             Ok(Self {
@@ -215,7 +215,7 @@ unsafe impl<T> Alloc<T> for GlobalAlloc<T> {
         }
 
         if !self.reserve(len, additional) {
-            return Err(AllocError);
+            return Err(AllocError::new());
         }
 
         Ok(())

@@ -196,7 +196,7 @@ fn out_of_memory() -> Result<()> {
     assert_eq!(a.capacity(), 9);
 
     // What is already there is kept when running out of memory.
-    assert_eq!(a.extend_from_slice(&[3; 100]), Err(AllocError));
+    assert_eq!(a.extend_from_slice(&[3; 100]), Err(AllocError::new()));
     assert_eq!(a.as_slice(), [1, 1, 1, 1, 1, 1, 1, 1, 2]);
 
     let value = Rc::new([0u8; 32]);
@@ -212,9 +212,9 @@ fn too_large() -> Result<()> {
     let mut a = Vec::new_in(Std::new(&limited));
     a.push(1u32)?;
 
-    assert_eq!(a.reserve(usize::MAX), Err(AllocError));
-    assert_eq!(a.reserve(usize::MAX / 2), Err(AllocError));
-    assert_eq!(a.reserve(isize::MAX as usize / 4), Err(AllocError));
+    assert_eq!(a.reserve(usize::MAX), Err(AllocError::new()));
+    assert_eq!(a.reserve(usize::MAX / 2), Err(AllocError::new()));
+    assert_eq!(a.reserve(isize::MAX as usize / 4), Err(AllocError::new()));
     assert_eq!(a.as_slice(), [1]);
     Ok(())
 }

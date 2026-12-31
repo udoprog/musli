@@ -221,7 +221,7 @@ unsafe impl<'a> Allocator for &'a Slice<'_> {
             let region = i.alloc(size_of::<T>(), align_of::<T>());
 
             let Some(region) = region else {
-                return Err(AllocError);
+                return Err(AllocError::new());
             };
 
             // Write the value into the region.
@@ -370,23 +370,23 @@ unsafe impl<T> Alloc<T> for SliceAlloc<'_, T> {
         };
 
         let Some(region_id) = self.region else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         let Some(len) = len.checked_mul(size_of::<T>()) else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         let Some(additional) = additional.checked_mul(size_of::<T>()) else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         let Some(requested) = len.checked_add(additional) else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         if requested > MAX_BYTES {
-            return Err(AllocError);
+            return Err(AllocError::new());
         }
 
         // SAFETY: Due to invariants in the Buffer trait we know that these
@@ -400,7 +400,7 @@ unsafe impl<T> Alloc<T> for SliceAlloc<'_, T> {
 
             // Only what is inside of the region can be kept if it's moved.
             if len > actual {
-                return Err(AllocError);
+                return Err(AllocError::new());
             }
 
             // Region can already fit in the requested bytes.
@@ -410,7 +410,7 @@ unsafe impl<T> Alloc<T> for SliceAlloc<'_, T> {
             };
 
             let Some(region) = i.realloc(region_id, len, requested, align_of::<T>()) else {
-                return Err(AllocError);
+                return Err(AllocError::new());
             };
 
             self.region = Some(region.id);

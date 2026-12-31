@@ -154,7 +154,7 @@ where
 
                 Ok(())
             }
-            Kind::Traced(None) => AllocError.fmt(f),
+            Kind::Traced(None) => AllocError::new().fmt(f),
         }
     }
 }
@@ -173,7 +173,7 @@ where
                 .field("message", &traced.message())
                 .field("range", &traced.range)
                 .finish(),
-            Kind::Traced(None) => f.debug_tuple("Alloc").field(&AllocError).finish(),
+            Kind::Traced(None) => f.debug_tuple("Alloc").field(&AllocError::new()).finish(),
         }
     }
 }

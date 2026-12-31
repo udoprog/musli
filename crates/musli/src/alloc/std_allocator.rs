@@ -219,7 +219,7 @@ where
     /// be more than it does now.
     fn grow(&mut self, size: usize) -> Result<(), AllocError> {
         let Ok(new_layout) = Layout::array::<T>(size) else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         let data = match self.layout() {
@@ -230,7 +230,7 @@ where
         };
 
         let Ok(data) = data else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         self.data = data.cast();
@@ -269,7 +269,7 @@ where
         }
 
         let Some(required) = len.checked_add(additional) else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         if self.size >= required {
@@ -283,7 +283,7 @@ where
         // what is actually needed.
         if self.grow(size).is_err() {
             if size == required {
-                return Err(AllocError);
+                return Err(AllocError::new());
             }
 
             self.grow(required)?;

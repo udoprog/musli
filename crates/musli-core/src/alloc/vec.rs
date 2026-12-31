@@ -232,7 +232,7 @@ where
     #[inline]
     pub fn push(&mut self, item: T) -> Result<(), AllocError> {
         let Some(len) = self.len.checked_add(1) else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         if size_of::<T>() != 0 {
@@ -563,7 +563,7 @@ where
     #[inline]
     pub fn extend_from_slice(&mut self, items: &[T]) -> Result<(), AllocError> {
         let Some(len) = self.len.checked_add(items.len()) else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         if size_of::<T>() != 0 {
@@ -608,7 +608,7 @@ where
     #[inline]
     pub fn extend(&mut self, other: Vec<T, A>) -> Result<(), AllocError> {
         let Some(len) = self.len.checked_add(other.len) else {
-            return Err(AllocError);
+            return Err(AllocError::new());
         };
 
         let (other, other_len) = other.into_raw_parts();
