@@ -3,12 +3,11 @@ use core::str::FromStr;
 
 use crate::de::{Decode, Decoder, SequenceDecoder, VariantDecoder};
 use crate::en::{Encode, Encoder, SequenceEncoder, VariantEncoder};
-use crate::mode::{Binary, DefaultMode, Text};
+use crate::mode::{Binary, DefaultMode};
 use crate::{Allocator, Context};
 
 #[derive(Encode, Decode)]
 #[musli(crate)]
-#[musli(Text, name_all = "kebab-case")]
 enum IpAddrTag {
     Ipv4,
     Ipv6,
@@ -16,7 +15,6 @@ enum IpAddrTag {
 
 #[derive(Encode, Decode)]
 #[musli(crate)]
-#[musli(Text, name_all = "kebab-case")]
 enum SocketAddrTag {
     V4,
     V6,
@@ -137,6 +135,10 @@ where
     where
         E: Encoder<Mode = M>,
     {
+        if M::IS_TEXT {
+            return encoder.collect_string(self);
+        }
+
         let mut variant = encoder.encode_variant()?;
 
         let tag = match self {
@@ -144,11 +146,7 @@ where
             IpAddr::V6(_) => IpAddrTag::Ipv6,
         };
 
-        if M::IS_TEXT {
-            variant.encode_tag()?.with_mode::<Text>().encode(&tag)?;
-        } else {
-            variant.encode_tag()?.with_mode::<Binary>().encode(&tag)?;
-        }
+        variant.encode_tag()?.with_mode::<Binary>().encode(&tag)?;
 
         match self {
             IpAddr::V4(v4) => variant.encode_data()?.encode(v4)?,
@@ -176,12 +174,14 @@ where
     where
         D: Decoder<'de, Mode = M, Allocator = A>,
     {
+        if M::IS_TEXT {
+            let cx = decoder.cx();
+            return decoder
+                .decode_unsized(|string: &str| IpAddr::from_str(string).map_err(cx.map()));
+        }
+
         decoder.decode_variant(|variant| {
-            let tag: IpAddrTag = if M::IS_TEXT {
-                variant.decode_tag()?.with_mode::<Text>().decode()?
-            } else {
-                variant.decode_tag()?.with_mode::<Binary>().decode()?
-            };
+            let tag: IpAddrTag = variant.decode_tag()?.with_mode::<Binary>().decode()?;
 
             Ok(match tag {
                 IpAddrTag::Ipv4 => Self::V4(variant.decode_value()?.decode()?),
@@ -314,6 +314,10 @@ where
     where
         E: Encoder<Mode = M>,
     {
+        if M::IS_TEXT {
+            return encoder.collect_string(self);
+        }
+
         let mut variant = encoder.encode_variant()?;
 
         let tag = match self {
@@ -321,11 +325,7 @@ where
             SocketAddr::V6(_) => SocketAddrTag::V6,
         };
 
-        if M::IS_TEXT {
-            variant.encode_tag()?.with_mode::<Text>().encode(&tag)?;
-        } else {
-            variant.encode_tag()?.with_mode::<Binary>().encode(&tag)?;
-        }
+        variant.encode_tag()?.with_mode::<Binary>().encode(&tag)?;
 
         match self {
             SocketAddr::V4(v4) => variant.encode_data()?.encode(v4)?,
@@ -355,12 +355,14 @@ where
     where
         D: Decoder<'de, Mode = M, Allocator = A>,
     {
+        if M::IS_TEXT {
+            let cx = decoder.cx();
+            return decoder
+                .decode_unsized(|string: &str| SocketAddr::from_str(string).map_err(cx.map()));
+        }
+
         decoder.decode_variant(|variant| {
-            let tag: SocketAddrTag = if M::IS_TEXT {
-                variant.decode_tag()?.with_mode::<Text>().decode()?
-            } else {
-                variant.decode_tag()?.with_mode::<Binary>().decode()?
-            };
+            let tag: SocketAddrTag = variant.decode_tag()?.with_mode::<Binary>().decode()?;
 
             Ok(match tag {
                 SocketAddrTag::V4 => Self::V4(variant.decode_value()?.decode()?),

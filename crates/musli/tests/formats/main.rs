@@ -4,6 +4,7 @@ pub mod bitwise_length;
 pub mod bytes;
 pub mod fixed_bytes;
 pub mod isize_widths;
+pub mod net;
 pub mod option;
 pub mod options_matrix;
 pub mod partial_sequence;

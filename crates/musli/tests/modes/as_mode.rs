@@ -234,7 +234,7 @@ fn tagged_fields() -> Result<()> {
     round_trip!(value.clone(), Tagged);
     assert_eq!(
         json(&value)?,
-        r#"{"addr":{"ipv4":"127.0.0.1"},"foreign":{"0":7,"1":"seven"}}"#
+        r#"{"addr":"127.0.0.1","foreign":{"0":7,"1":"seven"}}"#
     );
 
     let value = Tagged {
@@ -243,7 +243,7 @@ fn tagged_fields() -> Result<()> {
     };
 
     round_trip!(value.clone(), Tagged);
-    assert_eq!(json(&value)?, r#"{"addr":{"ipv4":"127.0.0.1"}}"#);
+    assert_eq!(json(&value)?, r#"{"addr":"127.0.0.1"}"#);
     Ok(())
 }
 
