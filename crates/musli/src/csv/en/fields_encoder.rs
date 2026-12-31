@@ -124,6 +124,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M, S> SequenceEncoder for FieldsEncoder<W, C, M, S>
 where
     W: Writer,
@@ -170,6 +171,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M, S> MapEncoder for FieldsEncoder<W, C, M, S>
 where
     W: Writer,
@@ -201,6 +203,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M, S> EntriesEncoder for FieldsEncoder<W, C, M, S>
 where
     W: Writer,
@@ -246,6 +249,7 @@ pub(crate) struct FieldsEntryEncoder<'a, W, C, M, S> {
     fields: &'a mut FieldsEncoder<W, C, M, S>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M, S> EntryEncoder for FieldsEntryEncoder<'_, W, C, M, S>
 where
     W: Writer,

@@ -15,6 +15,12 @@ pub trait SequenceEncoder {
     where
         Self: 'this;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`SequenceEncoder`].
+    #[doc(hidden)]
+    type __UseMusliSequenceEncoderAttributeMacro;
+
     /// Access the associated context.
     fn cx(&self) -> Self::Cx;
 

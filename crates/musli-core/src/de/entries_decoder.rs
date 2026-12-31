@@ -40,6 +40,12 @@ pub trait EntriesDecoder<'de> {
     where
         Self: 'this;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`EntriesDecoder`].
+    #[doc(hidden)]
+    type __UseMusliEntriesDecoderAttributeMacro;
+
     /// Access the context associated with the decoder.
     fn cx(&self) -> Self::Cx;
 

@@ -19,6 +19,12 @@ pub trait MapEncoder {
     where
         Self: 'this;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`MapEncoder`].
+    #[doc(hidden)]
+    type __UseMusliMapEncoderAttributeMacro;
+
     /// Access the context associated with the encoder.
     fn cx(&self) -> Self::Cx;
 
@@ -132,6 +138,7 @@ where
     encoder: &'a mut E,
 }
 
+#[crate::trait_defaults(crate)]
 impl<E> MapEncoder for AsEncoderEncodeMap<'_, E>
 where
     E: ?Sized + MapEncoder,
@@ -222,6 +229,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<E, M> MapEncoder for AsEncoderWithMode<'_, E, M>
 where
     E: MapEncoder,
@@ -260,6 +268,7 @@ pub struct EntryWithMode<E, M> {
     _marker: PhantomData<M>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<E, M> EntryEncoder for EntryWithMode<E, M>
 where
     E: EntryEncoder,

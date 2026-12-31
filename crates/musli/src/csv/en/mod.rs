@@ -425,6 +425,7 @@ impl<W, C, M> DocumentEncoder<W, C, M> {
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M> SequenceEncoder for DocumentEncoder<W, C, M>
 where
     W: Writer,

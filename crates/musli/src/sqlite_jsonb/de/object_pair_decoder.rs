@@ -25,6 +25,7 @@ impl<P, C, M> JsonbObjectPairDecoder<P, C, M> {
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> EntryDecoder<'de> for JsonbObjectPairDecoder<P, C, M>
 where
     P: Cursor<'de>,

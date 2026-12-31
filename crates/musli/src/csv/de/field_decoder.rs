@@ -378,6 +378,7 @@ pub(crate) struct FieldVariantDecoder<P, C, M> {
     _marker: PhantomData<M>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> VariantDecoder<'de> for FieldVariantDecoder<P, C, M>
 where
     P: Parser<'de>,
@@ -547,6 +548,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, C, M> SequenceDecoder<'de> for EmptyDecoder<C, M>
 where
     C: Context,
@@ -582,6 +584,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, C, M> MapDecoder<'de> for EmptyDecoder<C, M>
 where
     C: Context,
@@ -623,6 +626,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, C, M> EntriesDecoder<'de> for EmptyDecoder<C, M>
 where
     C: Context,

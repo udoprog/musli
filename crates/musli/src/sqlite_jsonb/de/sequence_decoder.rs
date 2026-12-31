@@ -40,6 +40,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> SequenceDecoder<'de> for JsonbSequenceDecoder<P, C, M>
 where
     P: Cursor<'de>,

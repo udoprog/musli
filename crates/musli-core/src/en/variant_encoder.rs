@@ -20,6 +20,12 @@ pub trait VariantEncoder: Sized {
     where
         Self: 'this;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`VariantEncoder`].
+    #[doc(hidden)]
+    type __UseMusliVariantEncoderAttributeMacro;
+
     /// Access the context associated with the encoder.
     fn cx(&self) -> Self::Cx;
 

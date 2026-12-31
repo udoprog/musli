@@ -363,6 +363,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'a, const OPT: Options, const PACK: bool, W, C, M> SequenceEncoder
     for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
@@ -432,6 +433,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'a, const OPT: Options, const PACK: bool, W, C, M> MapEncoder
     for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
@@ -463,6 +465,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'a, const OPT: Options, const PACK: bool, W, C, M> EntryEncoder
     for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
@@ -503,6 +506,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'a, const OPT: Options, const PACK: bool, W, C, M> EntriesEncoder
     for StorageEncoder<'a, OPT, PACK, W, C, M>
 where
@@ -543,6 +547,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'a, const OPT: Options, const PACK: bool, W, C, M> VariantEncoder
     for StorageEncoder<'a, OPT, PACK, W, C, M>
 where

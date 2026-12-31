@@ -23,6 +23,12 @@ pub trait AsDecoder {
     where
         Self: 'this;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`AsDecoder`].
+    #[doc(hidden)]
+    type __UseMusliAsDecoderAttributeMacro;
+
     /// Borrow self as a new decoder.
     fn as_decoder(&self) -> Result<Self::Decoder<'_>, Self::Error>;
 }

@@ -95,6 +95,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> SequenceDecoder<'de> for JsonSequenceDecoder<P, C, M>
 where
     P: Parser<'de>,

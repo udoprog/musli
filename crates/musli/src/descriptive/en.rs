@@ -359,6 +359,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> SequenceEncoder for SelfPackEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -396,6 +397,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> SequenceEncoder for SelfEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -426,6 +428,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> MapEncoder for SelfEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -456,6 +459,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> EntryEncoder for SelfEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -495,6 +499,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> EntriesEncoder for SelfEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -534,6 +539,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> VariantEncoder for SelfEncoder<OPT, W, C, M>
 where
     W: Writer,

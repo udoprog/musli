@@ -518,6 +518,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, C, A, M> AsDecoder for ValueDecoder<'_, OPT, C, A, M>
 where
     C: Context,
@@ -567,6 +568,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, C, A, M> SequenceDecoder<'de> for IterValueDecoder<'de, OPT, C, A, M>
 where
     C: Context,
@@ -637,6 +639,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, C, A, M> MapDecoder<'de> for IterValuePairsDecoder<'de, OPT, C, A, M>
 where
     C: Context,
@@ -683,6 +686,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, C, A, M> EntriesDecoder<'de>
     for IterValuePairsDecoder<'de, OPT, C, A, M>
 where
@@ -732,6 +736,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, C, A, M> EntryDecoder<'de> for IterValuePairDecoder<'de, OPT, C, A, M>
 where
     C: Context,
@@ -829,6 +834,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, C, A, M> VariantDecoder<'de>
     for IterValueVariantDecoder<'de, OPT, C, A, M>
 where

@@ -436,6 +436,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, A, M> SequenceDecoder<'de> for PackDecoder<'de, OPT, R, C, A, M>
 where
     R: Reader<'de>,
@@ -476,6 +477,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, A, M> SequenceDecoder<'de>
     for PackSequenceDecoder<'de, OPT, R, C, A, M>
 where
@@ -517,6 +519,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, A, M> MapDecoder<'de> for PackMapDecoder<'de, OPT, R, C, A, M>
 where
     R: Reader<'de>,
@@ -572,6 +575,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, A, M> EntriesDecoder<'de>
     for PackMapDecoder<'de, OPT, R, C, A, M>
 where
@@ -622,6 +626,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, A, M> EntryDecoder<'de>
     for PackEntryDecoder<'de, OPT, R, C, A, M>
 where
@@ -677,6 +682,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, A, M> VariantDecoder<'de>
     for PackVariantDecoder<'de, OPT, R, C, A, M>
 where

@@ -736,6 +736,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, M> SequenceDecoder<'de> for SelfDecoder<OPT, Limit<R>, C, M>
 where
     R: Reader<'de>,
@@ -771,6 +772,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, M> SequenceDecoder<'de> for RemainingSelfDecoder<OPT, R, C, M>
 where
     R: Reader<'de>,
@@ -818,6 +820,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, M> MapDecoder<'de> for RemainingSelfDecoder<OPT, R, C, M>
 where
     R: Reader<'de>,
@@ -875,6 +878,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, M> EntriesDecoder<'de> for RemainingSelfDecoder<OPT, R, C, M>
 where
     R: Reader<'de>,
@@ -921,6 +925,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, M> EntryDecoder<'de> for SelfDecoder<OPT, R, C, M>
 where
     R: Reader<'de>,
@@ -964,6 +969,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, R, C, M> VariantDecoder<'de> for SelfDecoder<OPT, R, C, M>
 where
     R: Reader<'de>,

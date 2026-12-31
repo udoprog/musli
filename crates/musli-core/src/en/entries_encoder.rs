@@ -25,6 +25,12 @@ pub trait EntriesEncoder {
     where
         Self: 'this;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`EntriesEncoder`].
+    #[doc(hidden)]
+    type __UseMusliEntriesEncoderAttributeMacro;
+
     /// Access the context associated with the encoder.
     fn cx(&self) -> Self::Cx;
 

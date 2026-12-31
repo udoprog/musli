@@ -366,6 +366,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> SequenceEncoder for WirePackEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -403,6 +404,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> SequenceEncoder for WireEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -433,6 +435,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> MapEncoder for WireEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -463,6 +466,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> EntriesEncoder for WireEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -502,6 +506,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> EntryEncoder for WireEncoder<OPT, W, C, M>
 where
     W: Writer,
@@ -541,6 +546,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, W, C, M> VariantEncoder for WireEncoder<OPT, W, C, M>
 where
     W: Writer,

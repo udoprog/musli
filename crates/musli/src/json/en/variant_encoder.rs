@@ -31,6 +31,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M> VariantEncoder for JsonVariantEncoder<W, C, M>
 where
     W: Writer,

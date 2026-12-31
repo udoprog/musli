@@ -394,6 +394,7 @@ where
     index: usize,
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, 'a, M, A> MapDecoder<'de> for FlatMapDecoder<'a, M, A>
 where
     M: MapDecoder<'de, Allocator = A>,
@@ -491,6 +492,7 @@ where
     claimed: &'m Claimed<A>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, 'm, E, A> EntryDecoder<'de> for FlatEntryDecoder<'m, E, A>
 where
     E: EntryDecoder<'de, Allocator = A>,
@@ -554,6 +556,7 @@ where
     current_index: Option<usize>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, 'm, 'a, E, A> EntriesDecoder<'de> for FlatEntriesDecoder<'m, 'a, E, A>
 where
     E: EntriesDecoder<'de, Allocator = A>,
@@ -639,6 +642,7 @@ where
     current_index: Option<usize>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, 'a, E, A> EntriesDecoder<'de> for FlatOwnedEntriesDecoder<'a, E, A>
 where
     E: EntriesDecoder<'de, Allocator = A>,

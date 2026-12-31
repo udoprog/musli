@@ -352,6 +352,7 @@ pub(crate) struct FieldVariantEncoder<W, C, M, E> {
     _marker: PhantomData<M>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M, E> VariantEncoder for FieldVariantEncoder<W, C, M, E>
 where
     W: Writer,
@@ -487,6 +488,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<C, M> SequenceEncoder for EmptyEncoder<C, M>
 where
     C: Context,
@@ -516,6 +518,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<C, M> MapEncoder for EmptyEncoder<C, M>
 where
     C: Context,
@@ -545,6 +548,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<C, M> EntriesEncoder for EmptyEncoder<C, M>
 where
     C: Context,

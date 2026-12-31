@@ -462,6 +462,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'out, const OPT: Options, O, C, M> SequenceEncoder for SequenceValueEncoder<'out, OPT, O, C, M>
 where
     O: ?Sized + ValueOutput<C::Allocator>,
@@ -531,6 +532,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'out, const OPT: Options, O, C, M> SequenceEncoder for PackValueEncoder<'out, OPT, O, C, M>
 where
     O: ?Sized + ValueOutput<C::Allocator>,
@@ -602,6 +604,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'out, const OPT: Options, O, C, M> MapEncoder for MapValueEncoder<'out, OPT, O, C, M>
 where
     O: ?Sized + ValueOutput<C::Allocator>,
@@ -634,6 +637,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'out, const OPT: Options, O, C, M> EntriesEncoder for MapValueEncoder<'out, OPT, O, C, M>
 where
     O: ?Sized + ValueOutput<C::Allocator>,
@@ -718,6 +722,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, C, M> EntryEncoder for PairValueEncoder<'_, OPT, C, M>
 where
     C: Context,
@@ -789,6 +794,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'out, const OPT: Options, O, C, M> VariantEncoder for VariantValueEncoder<'out, OPT, O, C, M>
 where
     O: ?Sized + ValueOutput<C::Allocator>,
@@ -873,6 +879,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'out, const OPT: Options, O, C, M> SequenceEncoder
     for VariantSequenceEncoder<'out, OPT, O, C, M>
 where
@@ -950,6 +957,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'out, const OPT: Options, O, C, M> MapEncoder for VariantStructEncoder<'out, OPT, O, C, M>
 where
     O: ?Sized + ValueOutput<C::Allocator>,

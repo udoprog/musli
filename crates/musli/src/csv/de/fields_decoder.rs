@@ -162,6 +162,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M, S> SequenceDecoder<'de> for FieldsDecoder<P, C, M, S>
 where
     P: Parser<'de>,
@@ -203,6 +204,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M, S> MapDecoder<'de> for FieldsDecoder<P, C, M, S>
 where
     P: Parser<'de>,
@@ -260,6 +262,7 @@ pub(crate) struct FieldsEntryDecoder<'a, P, C, M, S> {
     fields: &'a mut FieldsDecoder<P, C, M, S>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<'a, 'de, P, C, M, S> EntryDecoder<'de> for FieldsEntryDecoder<'a, P, C, M, S>
 where
     P: Parser<'de>,
@@ -307,6 +310,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M, S> EntriesDecoder<'de> for FieldsDecoder<P, C, M, S>
 where
     P: Parser<'de>,
@@ -350,6 +354,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M, S> EntriesDecoder<'de> for &mut FieldsDecoder<P, C, M, S>
 where
     P: Parser<'de>,

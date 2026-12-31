@@ -476,6 +476,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, const PACK: bool, R, C, M> SequenceDecoder<'de>
     for StorageDecoder<OPT, PACK, R, C, M>
 where
@@ -552,6 +553,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, const PACK: bool, R, C, M> SequenceDecoder<'de>
     for LimitedStorageDecoder<OPT, PACK, R, C, M>
 where
@@ -600,6 +602,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, const PACK: bool, R, C, M> MapDecoder<'de>
     for LimitedStorageDecoder<OPT, PACK, R, C, M>
 where
@@ -657,6 +660,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, const PACK: bool, R, C, M> EntryDecoder<'de>
     for StorageDecoder<OPT, PACK, R, C, M>
 where
@@ -701,6 +705,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, const PACK: bool, R, C, M> EntriesDecoder<'de>
     for LimitedStorageDecoder<OPT, PACK, R, C, M>
 where
@@ -747,6 +752,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, const OPT: Options, const PACK: bool, R, C, M> VariantDecoder<'de>
     for StorageDecoder<OPT, PACK, R, C, M>
 where

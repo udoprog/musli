@@ -174,6 +174,7 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type __UseMusliAsDecoderAttributeMacro = ();
     type Decoder<'this>
         = Self
     where
@@ -194,6 +195,7 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type __UseMusliEntriesDecoderAttributeMacro = ();
     type DecodeEntryKey<'this>
         = Self
     where
@@ -233,6 +235,7 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type __UseMusliVariantDecoderAttributeMacro = ();
     type DecodeTag<'this>
         = Self
     where
@@ -267,6 +270,7 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type __UseMusliMapDecoderAttributeMacro = ();
     type DecodeEntry<'this>
         = Self
     where
@@ -308,6 +312,7 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type __UseMusliEntryDecoderAttributeMacro = ();
     type DecodeKey<'this>
         = Self
     where
@@ -350,6 +355,7 @@ where
     type Error = C::Error;
     type Allocator = C::Allocator;
     type Mode = M;
+    type __UseMusliSequenceDecoderAttributeMacro = ();
     type DecodeNext<'this>
         = Self
     where
@@ -444,6 +450,7 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type __UseMusliSequenceEncoderAttributeMacro = ();
     type EncodeNext<'this>
         = Self
     where
@@ -473,6 +480,7 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type __UseMusliMapEncoderAttributeMacro = ();
     type EncodeEntry<'this>
         = Self
     where
@@ -501,6 +509,7 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type __UseMusliEntryEncoderAttributeMacro = ();
     type EncodeKey<'this>
         = Self
     where
@@ -539,6 +548,7 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type __UseMusliEntriesEncoderAttributeMacro = ();
     type EncodeEntryKey<'this>
         = Self
     where
@@ -577,6 +587,7 @@ where
     type Cx = C;
     type Error = C::Error;
     type Mode = M;
+    type __UseMusliVariantEncoderAttributeMacro = ();
     type EncodeTag<'this>
         = Self
     where

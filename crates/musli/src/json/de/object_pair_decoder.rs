@@ -23,6 +23,7 @@ impl<P, C, M> JsonObjectPairDecoder<P, C, M> {
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> EntryDecoder<'de> for JsonObjectPairDecoder<P, C, M>
 where
     P: Parser<'de>,

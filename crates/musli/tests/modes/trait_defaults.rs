@@ -2,7 +2,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use musli::alloc::Global;
-use musli::de::{Decoder, UnsizedVisitor, Visitor};
+use musli::de::{Decoder, SequenceDecoder, UnsizedVisitor, Visitor};
+use musli::en::SequenceEncoder;
 use musli::mode::Binary;
 use musli::{Context, context};
 
@@ -407,4 +408,75 @@ fn names() {
     assert_decoder(cx, &decoder);
     assert!(matches!(AnyVisitor(1u32).visit_empty(cx), Ok(1)));
     assert!(matches!(AnyVisitor(2u32).visit_ref(cx, "text"), Ok(2)));
+}
+
+/// The traits which decoders and encoders are made up of are supported, where
+/// the error and allocator are the ones of the context.
+#[test]
+fn parts() {
+    struct Part<C>(C);
+
+    #[musli::trait_defaults]
+    impl<'de, C> SequenceDecoder<'de> for Part<C>
+    where
+        C: Context,
+    {
+        type Cx = C;
+        type Mode = Binary;
+        type DecodeNext<'this>
+            = MyDecoder<C, Binary>
+        where
+            Self: 'this;
+
+        #[inline]
+        fn cx(&self) -> Self::Cx {
+            self.0
+        }
+
+        #[inline]
+        fn decode_next(&mut self) -> Result<Self::DecodeNext<'_>, Self::Error> {
+            Ok(MyDecoder {
+                cx: self.0,
+                _marker: PhantomData,
+            })
+        }
+
+        #[inline]
+        fn try_decode_next(&mut self) -> Result<Option<Self::DecodeNext<'_>>, Self::Error> {
+            Ok(None)
+        }
+    }
+
+    #[musli::trait_defaults]
+    impl<C> SequenceEncoder for Part<C>
+    where
+        C: Context,
+    {
+        type Cx = C;
+        type Mode = Binary;
+        type EncodeNext<'this>
+            = musli::__priv::Never<(C, Binary)>
+        where
+            Self: 'this;
+
+        #[inline]
+        fn cx(&self) -> Self::Cx {
+            self.0
+        }
+
+        #[inline]
+        fn encode_next(&mut self) -> Result<Self::EncodeNext<'_>, Self::Error> {
+            Err(self.0.message("unsupported"))
+        }
+
+        #[inline]
+        fn finish_sequence(self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    let cx = &context::new_in(Global::new());
+    assert!(matches!(Part(cx).next::<u32>(), Ok(42)));
+    assert!(Part(cx).push(42u32).is_err());
+    assert!(Part(cx).finish_sequence().is_ok());
 }

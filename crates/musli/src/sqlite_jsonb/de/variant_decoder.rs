@@ -35,6 +35,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> VariantDecoder<'de> for JsonbVariantDecoder<P, C, M>
 where
     P: Cursor<'de>,

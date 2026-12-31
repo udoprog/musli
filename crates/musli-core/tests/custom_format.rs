@@ -308,6 +308,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<C, M> SequenceEncoder for FormatEncoder<'_, C, M>
 where
     C: Context,
@@ -334,6 +335,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<C, M> MapEncoder for FormatEncoder<'_, C, M>
 where
     C: Context,
@@ -360,6 +362,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<C, M> EntryEncoder for FormatEncoder<'_, C, M>
 where
     C: Context,
@@ -394,6 +397,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<C, M> VariantEncoder for FormatEncoder<'_, C, M>
 where
     C: Context,
@@ -673,6 +677,7 @@ where
 }
 
 /// Packs have no length, so this only ends when the caller stops decoding.
+#[musli_core::trait_defaults]
 impl<'de, C, M> SequenceDecoder<'de> for FormatDecoder<'_, 'de, C, M>
 where
     C: Context,
@@ -700,6 +705,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<'de, C, M> EntryDecoder<'de> for FormatDecoder<'_, 'de, C, M>
 where
     C: Context,
@@ -737,6 +743,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<'de, C, M> VariantDecoder<'de> for FormatDecoder<'_, 'de, C, M>
 where
     C: Context,
@@ -794,6 +801,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<'de, C, M> SequenceDecoder<'de> for CountedDecoder<'_, 'de, C, M>
 where
     C: Context,
@@ -827,6 +835,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<'de, C, M> MapDecoder<'de> for CountedDecoder<'_, 'de, C, M>
 where
     C: Context,
@@ -867,6 +876,7 @@ where
     }
 }
 
+#[musli_core::trait_defaults]
 impl<'de, C, M> EntriesDecoder<'de> for CountedDecoder<'_, 'de, C, M>
 where
     C: Context,

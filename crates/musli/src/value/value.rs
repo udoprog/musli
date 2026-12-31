@@ -1558,6 +1558,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, C, A, M> AsDecoder for IntoValueDecoder<OPT, C, A, M>
 where
     C: Context,
@@ -1631,6 +1632,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<const OPT: Options, C, A, M> AsDecoder for AsValueDecoder<'_, OPT, C, A, M>
 where
     C: Context,

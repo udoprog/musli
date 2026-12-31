@@ -34,6 +34,12 @@ pub trait EntryDecoder<'de> {
     /// decoded.
     type Checkpoint;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`EntryDecoder`].
+    #[doc(hidden)]
+    type __UseMusliEntryDecoderAttributeMacro;
+
     /// Access the context associated with the decoder.
     fn cx(&self) -> Self::Cx;
 

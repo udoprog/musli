@@ -61,6 +61,71 @@ pub(super) const VISITOR_TYPES: &[(&str, Extra)] = &[
 pub(super) const UNSIZED_VISITOR_TYPES: &[(&str, Extra)] =
     &[("Error", Extra::Error), ("Allocator", Extra::Allocator)];
 
+/// Types for the traits a decoder is made up of, like `SequenceDecoder`.
+pub(super) const DECODER_PART_TYPES: &[(&str, Extra)] =
+    &[("Error", Extra::Error), ("Allocator", Extra::Allocator)];
+
+/// Types for the traits an encoder is made up of, like `SequenceEncoder`.
+pub(super) const ENCODER_PART_TYPES: &[(&str, Extra)] = &[("Error", Extra::Error)];
+
+/// Where the context of an implementation is found.
+#[derive(Debug, Clone, Copy)]
+enum ContextFrom {
+    /// The `Cx` associated type.
+    AssociatedType,
+    /// The first type argument of the trait.
+    Argument,
+}
+
+/// A trait supported by `#[trait_defaults]`.
+struct Trait {
+    name: &'static str,
+    types: &'static [(&'static str, Extra)],
+    context: ContextFrom,
+}
+
+impl Trait {
+    const fn new(name: &'static str, types: &'static [(&'static str, Extra)]) -> Self {
+        Self {
+            name,
+            types,
+            context: ContextFrom::AssociatedType,
+        }
+    }
+
+    const fn visitor(name: &'static str, types: &'static [(&'static str, Extra)]) -> Self {
+        Self {
+            name,
+            types,
+            context: ContextFrom::Argument,
+        }
+    }
+
+    /// The hidden associated type which makes the attribute mandatory.
+    fn hint(&self) -> syn::Ident {
+        let name = format!("__UseMusli{}AttributeMacro", self.name);
+        syn::Ident::new(&name, Span::call_site())
+    }
+}
+
+const TRAITS: &[Trait] = &[
+    Trait::new("Decoder", DECODER_TYPES),
+    Trait::new("Encoder", ENCODER_TYPES),
+    Trait::visitor("Visitor", VISITOR_TYPES),
+    Trait::visitor("UnsizedVisitor", UNSIZED_VISITOR_TYPES),
+    Trait::new("AsDecoder", DECODER_PART_TYPES),
+    Trait::new("SequenceDecoder", DECODER_PART_TYPES),
+    Trait::new("MapDecoder", DECODER_PART_TYPES),
+    Trait::new("EntryDecoder", DECODER_PART_TYPES),
+    Trait::new("EntriesDecoder", DECODER_PART_TYPES),
+    Trait::new("VariantDecoder", DECODER_PART_TYPES),
+    Trait::new("SequenceEncoder", ENCODER_PART_TYPES),
+    Trait::new("MapEncoder", ENCODER_PART_TYPES),
+    Trait::new("EntryEncoder", ENCODER_PART_TYPES),
+    Trait::new("EntriesEncoder", ENCODER_PART_TYPES),
+    Trait::new("VariantEncoder", ENCODER_PART_TYPES),
+];
+
 pub(super) struct Attr {
     crate_path: Option<syn::Path>,
 }
@@ -237,48 +302,26 @@ pub(super) fn parse(input: ParseStream<'_>, attr: Attr, default_crate: &str) -> 
     let self_ty = input.parse::<syn::Type>()?;
     let where_clause = input.parse::<Option<syn::WhereClause>>()?;
 
-    let types;
-    let hint;
-    let context;
+    let found = trait_
+        .segments
+        .last()
+        .and_then(|s| TRAITS.iter().find(|t| s.ident == t.name));
 
-    'done: {
-        if let Some(ident) = trait_.segments.last().map(|s| &s.ident) {
-            if ident == "Decoder" {
-                types = DECODER_TYPES;
-                hint = syn::Ident::new("__UseMusliDecoderAttributeMacro", Span::call_site());
-                context = syn::parse_quote!(Self::Cx);
-                break 'done;
-            }
-
-            if ident == "Visitor" {
-                types = VISITOR_TYPES;
-                hint = syn::Ident::new("__UseMusliVisitorAttributeMacro", Span::call_site());
-                context = visitor_context(&trait_)?;
-                break 'done;
-            }
-
-            if ident == "UnsizedVisitor" {
-                types = UNSIZED_VISITOR_TYPES;
-                hint = syn::Ident::new("__UseMusliUnsizedVisitorAttributeMacro", Span::call_site());
-                context = visitor_context(&trait_)?;
-                break 'done;
-            }
-
-            if ident == "Encoder" {
-                types = ENCODER_TYPES;
-                hint = syn::Ident::new("__UseMusliEncoderAttributeMacro", Span::call_site());
-                context = syn::parse_quote!(Self::Cx);
-                break 'done;
-            }
-        }
-
+    let Some(found) = found else {
         return Err(syn::Error::new_spanned(
             trait_,
             "Could not determine the type being implemented",
         ));
     };
 
-    let mut missing = Missing::new(types);
+    let hint = found.hint();
+
+    let context = match found.context {
+        ContextFrom::AssociatedType => syn::parse_quote!(Self::Cx),
+        ContextFrom::Argument => visitor_context(&trait_)?,
+    };
+
+    let mut missing = Missing::new(found.types);
 
     let mut items = Vec::new();
 

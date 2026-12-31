@@ -23,6 +23,12 @@ pub trait SequenceDecoder<'de> {
     where
         Self: 'this;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`SequenceDecoder`].
+    #[doc(hidden)]
+    type __UseMusliSequenceDecoderAttributeMacro;
+
     /// Access the context associated with the decoder.
     fn cx(&self) -> Self::Cx;
 

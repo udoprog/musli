@@ -25,6 +25,7 @@ impl<W, C, M> JsonObjectPairEncoder<W, C, M> {
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M> EntryEncoder for JsonObjectPairEncoder<W, C, M>
 where
     W: Writer,

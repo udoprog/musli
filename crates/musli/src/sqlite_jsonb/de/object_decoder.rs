@@ -39,6 +39,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> MapDecoder<'de> for JsonbObjectDecoder<P, C, M>
 where
     P: Cursor<'de>,
@@ -93,6 +94,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> EntriesDecoder<'de> for JsonbObjectDecoder<P, C, M>
 where
     P: Cursor<'de>,

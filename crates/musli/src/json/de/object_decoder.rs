@@ -113,6 +113,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> MapDecoder<'de> for JsonObjectDecoder<P, C, M>
 where
     P: Parser<'de>,
@@ -178,6 +179,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> EntriesDecoder<'de> for JsonObjectDecoder<P, C, M>
 where
     P: Parser<'de>,

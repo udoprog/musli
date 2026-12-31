@@ -71,6 +71,17 @@ pub use musli_macros as __macros;
 /// * [`de::Visitor`][crate::de::Visitor]
 /// * [`de::UnsizedVisitor`][crate::de::UnsizedVisitor]
 /// * [`Encoder`]
+/// * [`de::AsDecoder`][crate::de::AsDecoder]
+/// * [`de::SequenceDecoder`][crate::de::SequenceDecoder]
+/// * [`de::MapDecoder`][crate::de::MapDecoder]
+/// * [`de::EntryDecoder`][crate::de::EntryDecoder]
+/// * [`de::EntriesDecoder`][crate::de::EntriesDecoder]
+/// * [`de::VariantDecoder`][crate::de::VariantDecoder]
+/// * [`en::SequenceEncoder`][crate::en::SequenceEncoder]
+/// * [`en::MapEncoder`][crate::en::MapEncoder]
+/// * [`en::EntryEncoder`][crate::en::EntryEncoder]
+/// * [`en::EntriesEncoder`][crate::en::EntriesEncoder]
+/// * [`en::VariantEncoder`][crate::en::VariantEncoder]
 ///
 /// It is required to use because these traits might introduce new associated
 /// types in the future, and this is [not yet supported] on a language level in

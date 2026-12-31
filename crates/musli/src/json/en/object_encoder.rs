@@ -56,6 +56,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M> MapEncoder for JsonObjectEncoder<W, C, M>
 where
     W: Writer,
@@ -92,6 +93,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M> EntriesEncoder for JsonObjectEncoder<W, C, M>
 where
     W: Writer,

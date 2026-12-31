@@ -412,6 +412,7 @@ pub(crate) struct RecordVariantDecoder<P, C, M, S> {
     fields: FieldsDecoder<P, C, M, S>,
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M, S> VariantDecoder<'de> for RecordVariantDecoder<P, C, M, S>
 where
     P: Parser<'de>,

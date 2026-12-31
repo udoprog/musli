@@ -49,6 +49,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<'de, P, C, M> VariantDecoder<'de> for JsonVariantDecoder<P, C, M>
 where
     P: Parser<'de>,

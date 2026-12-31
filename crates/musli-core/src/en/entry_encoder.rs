@@ -19,6 +19,12 @@ pub trait EntryEncoder: Sized {
     where
         Self: 'this;
 
+    /// This is a type argument used to hint to any future implementor that they
+    /// should be using the `#[musli::trait_defaults]` attribute macro when
+    /// implementing [`EntryEncoder`].
+    #[doc(hidden)]
+    type __UseMusliEntryEncoderAttributeMacro;
+
     /// Access the context associated with the encoder.
     fn cx(&self) -> Self::Cx;
 

@@ -44,6 +44,7 @@ where
     }
 }
 
+#[crate::trait_defaults(crate)]
 impl<W, C, M> SequenceEncoder for JsonArrayEncoder<W, C, M>
 where
     W: Writer,
