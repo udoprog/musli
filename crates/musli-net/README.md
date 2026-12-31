@@ -60,7 +60,8 @@ See the following modules for how to use:
   ways before either has acted on what the other said.
 * An optional [application version] in the handshake, so a page which was
   loaded before the server was upgraded learns that it has to reload instead
-  of talking to an API which has moved on.
+  of talking to an API which has moved on. It learns the same if the protocol
+  has changed, unless it was built on protocol version 3 or earlier.
 
 The available formats, from most compact to most capable, are
 [`Format::Packed`], [`Format::Storage`], [`Format::Wire`] (the default, and

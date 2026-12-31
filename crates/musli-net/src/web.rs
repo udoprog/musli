@@ -14,10 +14,12 @@
 //! [`Channel`] which was opened over it. Anything a page fetched has to be
 //! fetched again once the connection is back.
 //!
-//! The one thing it does not reconnect after is a server which states another
-//! application version than the page, which it reports as
-//! [`State::Incompatible`]. The page is out of date and the usual response is
-//! to reload it, see [`ServiceBuilder::app_version`].
+//! The one thing it does not reconnect after is a server from another build
+//! than the page. One which states another application version is reported as
+//! [`State::Incompatible`], see [`ServiceBuilder::app_version`], and one which
+//! speaks another version of the protocol as [`State::UnsupportedVersion`]. The
+//! page is out of date and the usual response is to reload it, which
+//! [`State::is_incompatible`] tells for both.
 //!
 //! Nor does it reconnect after a [probe](ServiceBuilder::probe) was turned
 //! away, which it reports as [`State::Unreachable`]. The connection works but
@@ -392,6 +394,21 @@ pub enum State {
         /// The application version this client states.
         client: u32,
     },
+    /// The server speaks another version of the protocol than this build, see
+    /// [the protocol version].
+    ///
+    /// The service stops reconnecting, like for [`State::Incompatible`], and
+    /// the usual response is the same. This does not depend on either side
+    /// stating an application version. The error is also reported through
+    /// [`ServiceBuilder::on_error`].
+    ///
+    /// [the protocol version]: crate::api#the-protocol-version
+    UnsupportedVersion {
+        /// The protocol version the server speaks.
+        server: u32,
+        /// The protocol version this client speaks, [`api::VERSION`].
+        client: u32,
+    },
     /// The server refused the connection while it was being negotiated, by
     /// closing it with a code in `4000..=4999`, such as when the
     /// [metadata](ServiceBuilder::metadata) it was given is no longer valid.
@@ -486,8 +503,10 @@ impl State {
         matches!(self, Self::Open)
     }
 
-    /// Check if the connection was refused because the server states another
-    /// application version, see [`State::Incompatible`].
+    /// Check if this client is out of step with the server, either because
+    /// they state different application versions or because they speak
+    /// different versions of the protocol, see [`State::Incompatible`] and
+    /// [`State::UnsupportedVersion`].
     ///
     /// # Examples
     ///
@@ -495,10 +514,14 @@ impl State {
     /// use musli_net::web::State;
     ///
     /// assert!(State::Incompatible { server: 2, client: 1 }.is_incompatible());
+    /// assert!(State::UnsupportedVersion { server: 5, client: 4 }.is_incompatible());
     /// assert!(!State::Closed.is_incompatible());
     /// ```
     pub fn is_incompatible(&self) -> bool {
-        matches!(self, Self::Incompatible { .. })
+        matches!(
+            self,
+            Self::Incompatible { .. } | Self::UnsupportedVersion { .. }
+        )
     }
 
     /// Check if the server refused the connection, see [`State::Refused`].
@@ -549,6 +572,8 @@ impl State {
 ///   [`server_error`] decodes it.
 /// * [`is_decode`] - something received could not be decoded, such as a
 ///   response which does not match the expected type.
+/// * [`unsupported_version`] - the server speaks another version of the
+///   protocol.
 ///
 /// Anything else, such as a failure in the browser APIs, only carries a
 /// message.
@@ -581,6 +606,7 @@ impl State {
 /// [`as_server_error`]: Self::as_server_error
 /// [`server_error`]: Self::server_error
 /// [`is_decode`]: Self::is_decode
+/// [`unsupported_version`]: Self::unsupported_version
 #[derive(Debug)]
 pub struct Error {
     kind: ErrorKind,
@@ -769,12 +795,38 @@ impl Error {
         )
     }
 
+    /// Check if the server speaks another version of the protocol than this
+    /// build, and if so return the version it speaks.
+    ///
+    /// This client speaks [`api::VERSION`], see [`State::UnsupportedVersion`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use musli_net::web::Error;
+    ///
+    /// let error = Error::message("Something else");
+    /// assert_eq!(error.unsupported_version(), None);
+    /// ```
+    #[inline]
+    pub fn unsupported_version(&self) -> Option<u32> {
+        match self.kind {
+            ErrorKind::UnsupportedVersion { server } => Some(server),
+            _ => None,
+        }
+    }
+
     /// Format a WebSocket error consisting of a message.
     ///
     /// None of the accessors on [`Error`] match an error constructed this way.
     #[inline]
     pub fn message(message: impl fmt::Display) -> Self {
         Self::new(ErrorKind::Message(message.to_string()))
+    }
+
+    #[inline]
+    fn unsupported(server: u32) -> Self {
+        Self::new(ErrorKind::UnsupportedVersion { server })
     }
 
     #[inline]
@@ -825,6 +877,9 @@ enum ErrorKind {
     Message(String),
     Server(ServerError),
     UnknownFormat(String),
+    UnsupportedVersion {
+        server: u32,
+    },
     DecodeResponseHeader(format::Error),
     DecodeErrorMessage(format::Error),
     DecodePacket(format::Error),
@@ -846,6 +901,11 @@ impl fmt::Display for Error {
             ErrorKind::UnknownFormat(format) => {
                 write!(f, "Server negotiated unknown format `{format}`")
             }
+            ErrorKind::UnsupportedVersion { server } => write!(
+                f,
+                "Server speaks protocol version {server}, this client speaks {}",
+                api::VERSION
+            ),
             ErrorKind::DecodeResponseHeader(..) => {
                 write!(f, "Encoding error when decoding response header")
             }
@@ -1211,7 +1271,9 @@ where
     /// if it is not this one the service reports [`State::Incompatible`]
     /// instead of [`State::Open`], closes the connection and stops
     /// reconnecting. That is how a page which was loaded before the server was
-    /// upgraded learns that it has to reload.
+    /// upgraded learns that it has to reload. If the upgrade changed the
+    /// protocol as well it is reported as [`State::UnsupportedVersion`], and
+    /// [`State::is_incompatible`] holds for both.
     ///
     /// Zero, which is the default, states no version. The check only applies
     /// when both peers state one, so a client or a server which does not opt
@@ -1237,7 +1299,7 @@ where
     ///
     /// // Keep the listener for as long as the page should reload itself.
     /// let (_, listener) = service.handle().on_state_change(|state: ws::State| {
-    ///     // Carries both versions, as `State::Incompatible { server, client }`.
+    ///     // Holds for another protocol version as well.
     ///     if state.is_incompatible() {
     ///         reload_page();
     ///     }
@@ -1777,14 +1839,19 @@ where
         let header: api::ResponseHeader = match format::decode_response_header(mode, &buf, &mut at)
         {
             Ok(header) => header,
-            // NB: The server speaks a protocol this build does not have, so
-            // there is nothing to be gained by carrying on with the session.
-            // The connection is dropped rather than negotiated.
-            Err(error) if error.unsupported_version().is_some() => {
-                self.on_error.call(Error::decode_response_header(error));
-                return self.close_and_reconnect();
-            }
-            Err(error) => return Err(Error::decode_response_header(error)),
+            Err(error) => match error.unsupported_version() {
+                // NB: No version is stated, so the message is malformed rather
+                // than from a server of another version.
+                Some(0) => {
+                    self.on_error.call(Error::decode_response_header(error));
+                    return self.close_and_reconnect();
+                }
+                Some(server) => {
+                    self.unsupported_version(server);
+                    return Ok(());
+                }
+                None => return Err(Error::decode_response_header(error)),
+            },
         };
 
         if let Some(broadcast) = header.broadcast {
@@ -2064,6 +2131,16 @@ where
         let client = self.app;
         tracing::debug!(server, client, "Incompatible server");
         self.give_up(State::Incompatible { server, client });
+    }
+
+    /// Give up on a server which speaks protocol version `server`.
+    fn unsupported_version(self: &Rc<Self>, server: u32) {
+        let client = api::VERSION;
+        tracing::debug!(server, client, "Unsupported protocol version");
+        self.give_up(State::UnsupportedVersion { server, client });
+        // NB: Reported last, so that an error handler which opens or closes
+        // the service has the final say.
+        self.on_error.call(Error::unsupported(server));
     }
 
     /// Handle the socket closing with the given close `code` and `reason`.
@@ -4961,7 +5038,8 @@ where
     /// through [`State::Open`], or if it's closed and requests fail with an
     /// error through [`State::Closed`]. A server which states another application
     /// version is reported through [`State::Incompatible`], see
-    /// [`ServiceBuilder::app_version`].
+    /// [`ServiceBuilder::app_version`], and one which speaks another version of
+    /// the protocol through [`State::UnsupportedVersion`].
     ///
     /// Note that if you are connecting through a proxy the reported updates
     /// might be volatile. It is always best to send a message over the
@@ -5327,6 +5405,7 @@ where
             }
             State::Closed
             | State::Incompatible { .. }
+            | State::UnsupportedVersion { .. }
             | State::Refused(..)
             | State::Unreachable(..) => {
                 if self.id.replace(ChannelId::NONE) != ChannelId::NONE {

@@ -2570,6 +2570,173 @@ fn mismatched_app_version_is_incompatible() {
     assert_eq!(state(&service), State::Open);
 }
 
+/// The hello of a server which speaks protocol version 3, where `broadcast`
+/// was an integer.
+const V3_HELLO: &[u8] = &[0x01, 3, 0x43, 0x03, 0x80, 0x00];
+
+/// Deliver a frame which is already encoded.
+fn deliver_raw(service: &Service<MockImpl>, bytes: &[u8]) {
+    let mut buf = service.shared.next_buffer(bytes.len());
+    buf.data.extend_from_slice(bytes);
+    service.shared.message(Mode::Binary, buf).unwrap();
+}
+
+/// A server which speaks another version of the protocol leaves the client in
+/// a state of its own, whether or not an application version is stated, and it
+/// does not reconnect on its own.
+#[test]
+fn unsupported_version_stops_reconnecting() {
+    for app in [0, 7] {
+        let versions = Rc::new(RefCell::new(Vec::new()));
+
+        let service = super::connect::<MockImpl>(Connect::url(String::from(URL)))
+            .app_version(app)
+            .on_error({
+                let versions = versions.clone();
+
+                move |error: Error| {
+                    versions
+                        .borrow_mut()
+                        .push((error.unsupported_version(), error.to_string()));
+                }
+            })
+            .build();
+
+        take_ops();
+
+        let states = Rc::new(RefCell::new(Vec::new()));
+
+        let (_, _listener) = service.handle().on_state_change({
+            let states = states.clone();
+            move |state: State| states.borrow_mut().push(state)
+        });
+
+        deliver_raw(&service, V3_HELLO);
+
+        // Nothing is said to a server which would not understand it.
+        assert_eq!(take_ops(), vec![Op::Close]);
+
+        let unsupported = State::UnsupportedVersion {
+            server: 3,
+            client: api::VERSION,
+        };
+
+        assert!(unsupported.is_incompatible());
+        assert_eq!(state(&service), unsupported);
+        assert_eq!(*states.borrow(), vec![unsupported]);
+
+        let text = format!(
+            "Server speaks protocol version 3, this client speaks {}",
+            api::VERSION
+        );
+        assert_eq!(*versions.borrow(), vec![(Some(3), text)]);
+
+        assert_eq!(pending_timers(), 0);
+        assert_eq!(fire_timers(), 0);
+        assert!(take_ops().is_empty());
+
+        // Opening again on purpose does try again.
+        service.open();
+        assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
+
+        let request = hello_app(&service, app);
+        accept_negotiation(&service, &request);
+        assert_eq!(state(&service), State::Open);
+    }
+}
+
+/// The version is checked once the connection is open as well, which closes
+/// channels and fails pending requests until the service is opened again.
+#[test]
+fn unsupported_version_after_negotiation_closes_channels() {
+    let (builder, errors) = builder(Connect::url(String::from(URL)));
+    let service = builder.build();
+    take_ops();
+
+    let (events, channel) = open_channel(&service);
+    open_session(&service);
+    accept_channel(&service, 7);
+    assert_eq!(take_events(&events), vec![String::from("opened 7")]);
+    take_ops();
+
+    deliver_raw(&service, V3_HELLO);
+
+    assert_eq!(take_ops(), vec![Op::Close]);
+    assert!(matches!(
+        state(&service),
+        State::UnsupportedVersion { server: 3, .. }
+    ));
+    assert_eq!(take_events(&events), vec![String::from("closed")]);
+    assert!(!channel.is_open());
+    assert_eq!(pending_timers(), 0);
+    assert_eq!(errors.borrow().len(), 1, "{:?}", errors.borrow());
+
+    service.open();
+    take_ops();
+    open_session(&service);
+    accept_channel(&service, 9);
+    assert_eq!(take_events(&events), vec![String::from("opened 9")]);
+    assert!(channel.is_open());
+}
+
+/// A message which states no version is malformed rather than from a server of
+/// another version, so the client reconnects.
+#[test]
+fn unstated_version_reconnects() {
+    let versions = Rc::new(RefCell::new(Vec::new()));
+
+    let service = super::connect::<MockImpl>(Connect::url(String::from(URL)))
+        .on_error({
+            let versions = versions.clone();
+            move |error: Error| versions.borrow_mut().push(error.unsupported_version())
+        })
+        .build();
+
+    take_ops();
+    deliver_raw(&service, &[0x02, 7, 0x00]);
+
+    assert_eq!(*versions.borrow(), vec![None]);
+    assert_eq!(take_ops(), vec![Op::Close]);
+    assert_eq!(state(&service), State::Closed);
+    assert_eq!(fire_timers(), 1);
+    assert_eq!(take_ops(), vec![Op::Connect(String::from(URL))]);
+}
+
+/// An error handler which opens the service again is not overruled.
+#[test]
+fn unsupported_version_can_open_from_error_handler() {
+    let handler: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+
+    let service = Rc::new(
+        super::connect::<MockImpl>(Connect::url(String::from(URL)))
+            .on_error({
+                let handler = handler.clone();
+
+                move |_: Error| {
+                    let f = handler.borrow().clone();
+
+                    if let Some(f) = f {
+                        f();
+                    }
+                }
+            })
+            .build(),
+    );
+
+    take_ops();
+
+    let weak = Rc::downgrade(&service);
+
+    *handler.borrow_mut() = Some(Rc::new(move || {
+        if let Some(service) = weak.upgrade() {
+            service.open();
+        }
+    }));
+
+    deliver_raw(&service, V3_HELLO);
+    assert_eq!(take_ops(), vec![Op::Close, Op::Connect(String::from(URL))]);
+}
+
 /// Matching application versions open the connection as usual.
 #[test]
 fn matching_app_version_opens() {

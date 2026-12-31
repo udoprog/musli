@@ -79,6 +79,12 @@
 //! do not speak the same protocol is rejected before either of them has acted
 //! on anything the other said.
 //!
+//! A client which finds that the server speaks another version closes the
+//! connection and reports it as an unsupported version, with both versions. It
+//! does not reconnect, since that reaches the same server. A page usually
+//! responds by reloading. A page built on protocol version 3 or earlier does
+//! not learn this, and keeps reconnecting until it is reloaded by hand.
+//!
 //! This is what a header being unknown is measured against. A version bump is
 //! the deliberate way to change what the envelope may contain, so an unknown
 //! header arriving under a version we do accept means something has gone wrong
@@ -233,7 +239,9 @@
 //! 3. If the two differ the client closes the connection and reports it as
 //!    incompatible, with both versions, instead of opening it. It does not
 //!    reconnect, since that reaches the same server. A page usually responds
-//!    by reloading, which fetches the page the server is built with.
+//!    by reloading, which fetches the page the server is built with. If the
+//!    protocol differs as well, that is what it reports instead, see [the
+//!    protocol version](#the-protocol-version).
 //! 4. A server which is negotiated with by a client stating another version
 //!    refuses it with a close frame, and [`ws::Connect::connect`] fails with an
 //!    error for which [`ws::Error::is_incompatible`] holds.

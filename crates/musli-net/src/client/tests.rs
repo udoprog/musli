@@ -263,6 +263,7 @@ fn accessors_are_exclusive() {
         ),
         (Error::message("other"), [false; 5]),
         (Error::incompatible(1, 2), [false; 5]),
+        (Error::unsupported(3), [false; 5]),
         (
             Error::refused(Refused {
                 code: 4000,
@@ -877,4 +878,100 @@ async fn unknown_format_fails_negotiation() {
         .expect("Unknown negotiated MIME type must fail");
     assert!(error.is_decode(), "{error}");
     assert!(!error.is_connection_lost(), "{error}");
+}
+
+/// The hello of a server which speaks protocol version 3, where `broadcast`
+/// was an integer.
+const V3_HELLO: &[u8] = &[0x01, 3, 0x43, 0x03, 0x80, 0x00];
+
+fn assert_unsupported(error: &Error) {
+    assert_eq!(error.unsupported_version(), Some(3), "{error}");
+    assert!(error.is_incompatible());
+    assert_eq!(
+        error.to_string(),
+        std::format!(
+            "Server speaks protocol version 3, this client speaks {}",
+            api::VERSION
+        )
+    );
+}
+
+/// A server which speaks another version of the protocol stops the service for
+/// good, whether or not an application version is stated.
+#[tokio::test(start_paused = true)]
+async fn unsupported_version_stops_the_service() {
+    for app in [0, 7] {
+        let (builder, attempts) = connect_counted(|| {
+            Some(MockSocket {
+                incoming: VecDeque::from([Message::Binary(Bytes::from_static(V3_HELLO))]),
+                ..MockSocket::default()
+            })
+        });
+
+        let (errors, on_error) = collect_errors();
+        let mut service = builder.app_version(app).on_error(on_error).build();
+        let handle = service.handle().clone();
+
+        let (run, open) = tokio::join!(service.run(), handle.wait_until_open());
+        assert_unsupported(&run.unwrap_err());
+        assert_unsupported(&open.unwrap_err());
+
+        let state = State::UnsupportedVersion {
+            server: 3,
+            client: api::VERSION,
+        };
+
+        assert!(state.is_incompatible());
+        assert_eq!(handle.state(), state);
+
+        // Later calls fail the same way, without connecting again.
+        assert_unsupported(&service.run().await.unwrap_err());
+        assert_unsupported(&service.try_connect().await.unwrap_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        drop(service);
+        assert_eq!(handle.state(), state);
+        assert_unsupported(&handle.wait_until_open().await.unwrap_err());
+
+        assert!(errors.lock().unwrap().is_empty());
+    }
+}
+
+/// The version is checked once the connection is open as well, which fails
+/// what is pending.
+#[tokio::test]
+async fn unsupported_version_after_negotiation() {
+    let mut service = connect::<MockImpl>("mock://").build();
+    let mut rx = negotiating(&mut service).await;
+    negotiated(&mut service);
+
+    let post = service.message(Mode::Binary, Bytes::from_static(V3_HELLO));
+    service.post(post).await;
+
+    assert!(service.socket.is_none());
+    assert!(service.next_attempt.is_none());
+    assert!(matches!(
+        service.handle.state(),
+        State::UnsupportedVersion { server: 3, .. }
+    ));
+    assert!(rx.try_recv().unwrap().is_err());
+    assert_unsupported(&service.run().await.unwrap_err());
+}
+
+/// A message which states no version is malformed rather than from a server of
+/// another version, so the client reconnects.
+#[tokio::test]
+async fn unstated_version_reconnects() {
+    let (errors, on_error) = collect_errors();
+    let mut service = connect::<MockImpl>("mock://").on_error(on_error).build();
+    service.established(MockSocket::default());
+
+    let post = service.message(Mode::Binary, Bytes::from_static(&[0x02, 7, 0x00]));
+    service.post(post).await;
+
+    assert!(service.socket.is_none());
+    assert!(service.stopped.is_none());
+    assert!(service.next_attempt.is_some());
+    assert_eq!(service.handle.state(), State::Closed);
+    assert_eq!(errors.lock().unwrap().len(), 1);
 }
