@@ -3,3 +3,4 @@
 /perf.data*
 /Cargo.lock
 /benchmarks/
+/.kanban
