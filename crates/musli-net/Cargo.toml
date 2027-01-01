@@ -53,7 +53,7 @@ test = ["api", "json", "ws", "yew022", "yew023", "leptos08", "axum08", "tungsten
 musli-net-core = { version = "1.0.0-rc1", path = "../musli-net-core", default-features = false, optional = true }
 because = { version = "0.2.3", default-features = false, optional = true }
 
-musli = { path = "../musli", version = "0.2.1", default-features = false, optional = true }
+musli = { path = "../musli", version = "0.3.0", default-features = false, optional = true }
 http = { version = "1.6.0", default-features = false, optional = true }
 bytes = { version = "1.12.2", default-features = false, optional = true }
 mime = { version = "0.3.18", default-features = false, optional = true }
@@ -97,7 +97,7 @@ optional = true
 [dev-dependencies]
 anyhow = "1.0.105"
 axum08 = { package = "axum", version = "0.8.9", features = ["ws"] }
-musli = { path = "../musli", version = "0.2.1" }
+musli = { path = "../musli", version = "0.3.0" }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "test-util"] }
 tracing = "0.1.45"
 # Server side rendering lets the yew integration tests render components

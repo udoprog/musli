@@ -1,6 +1,6 @@
 [package]
 name = "musli"
-version = "0.2.1"
+version = "0.3.0"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2024"
 rust-version = "1.85"

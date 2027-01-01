@@ -373,7 +373,7 @@ facet-msgpack = [
 ]
 
 [dependencies]
-musli = { path = "../crates/musli", version = "0.2.1", default-features = false, optional = true, features = [] }
+musli = { path = "../crates/musli", version = "0.3.0", default-features = false, optional = true, features = [] }
 musli-zerocopy = { path = "../crates/musli-zerocopy", version = "0.1.5", default-features = false, features = [], optional = true }
 tests-generate = { path = "../tests-generate", default-features = false }
 tests-macros = { path = "../tests-macros" }
